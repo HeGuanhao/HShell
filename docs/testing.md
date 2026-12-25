@@ -13,6 +13,48 @@
 | 界面 | 100%、125%、150%、175% 缩放、编辑表单、局部与完整绘制像素比对、键盘消息优先级 |
 | 托盘 | Explorer 注册与移除、单击事件、显示、隐藏和退出三个菜单分支 |
 
+## v1.3.0 的验证和复测入口
+
+本轮数据见 [v1.3.0 Windows 对照报告](validation-1.3.md) 和 [分轮实测值](measurements-v1.3.csv)。下文较早版本的结果保留作历史记录。各轮测试使用临时凭据和回环服务。关闭其他占用较大的程序有助于减少计时波动。
+
+```powershell
+# 运行当前模块的回归，再检查锁定依赖的上游用例与 CVT 差异
+go vet -mod=readonly ./...
+.\build.ps1 -DesktopTests -OutputDirectory build\verification
+.\tools\check-dependencies.ps1
+
+# 使用相同测试代码、独立的进程比较两个版本，日志保存在输出的 build\bench-* 下
+.\tools\measure.ps1 -Repeat 3 -Churn -SoakSeconds 600
+
+# 单独检查历史行写入、连接循环和驻留
+$env:HSHELL_UI_TEST = '1'
+$env:GOMAXPROCS = '4'
+go test -mod=readonly -count=3 -run '^$' -bench '^BenchmarkHistory$' -benchtime=450ms ./native
+$env:HSHELL_CYCLES = '1500'
+go test -v -count=1 -timeout=12m -run '^TestSessionChurn$' ./native
+$env:HSHELL_LARGE_DIR = '1'
+go test -v -count=3 -timeout=3m -run '^TestSFTPLargeDirectoryAndFreshNavigation$' ./native
+$env:HSHELL_SOAK_SECONDS = '2400'
+go test -v -count=1 -timeout=45m -run '^TestSoak$' ./native
+
+# 仅维护者用项目现有密钥构建正式清单后，对旧版更新器逐个做临时安装
+.\tools\check-upgrade.ps1 -ReleaseDirectory build\releases\v1.3.0
+```
+
+如需 **8 小时或 24 小时** 驻留测试，分别设置 `HSHELL_SOAK_SECONDS` 为 `28800` 或 `86400`，使用上面的 `TestSoak`，将测试超时分别改为 `-timeout=9h` 或 `-timeout=25h`。如要在新旧两版各运行一次，可用 `.\tools\measure.ps1 -SoakSeconds 28800` 或 `86400`，总时长约为两倍加上多终端测量时间。脚本不会注册计划任务，不会启动已安装的 HShell。
+
+**控制测试峰值**　基线版本在 50 会话时可能占用超过 1 GiB 的私有提交量。请在任务管理器“性能 → 内存”中核对可用内存与提交余量，将矩阵、竞态检测和构建分开执行。若指定 `GOTMPDIR`，请对照时使用同一磁盘。仓库内临时目录宜用 `build\_tmp` 这样的下划线目录，避免 Go 在遍历包时读入编译中间文件。
+
+单独验证新版某一档时，设置 `HSHELL_UI_TEST=1`、`HSHELL_MATRIX=31` 后执行 `go test -v -p 1 -count=1 -timeout=155s -run '^TestWindowsMatrix$' ./native`。可将 31 替换为 1、10、30 或 50。对比数据采用 `tools/measure.ps1` 中的 `GOMAXPROCS`、`GOGC` 和 `GOMEMLIMIT`。需要复测中文连续输出时，设置 `HSHELL_BATCHES=100`，仅运行 `TestContinuousOutput`。
+
+- `TestCheckpointConcurrentCapacity` 保留 255 个断点名额，让三个任务竞争最后一项。验证正在原子改名的断点只计一次，已满时原有任务仍能推进，新任务不会覆盖已有记录。
+- `TestLateSFTPReplyKeepsStderrBounded` 让已取消的管道收到迟到的应答，确认所有读写协程退出后再释放桥接名额。
+- `TestCheckpointSurvivesProcessExit` 在测试临时目录内启动独立的 Go 测试进程，分别在上传和下载即将校验时退出，再启动新进程恢复。单独运行 `TestCheckpointChild` 会跳过，父测试会检查子进程退出码、实际传输字节数、文件内容与清理。
+- `TestBoundedQueueAndCrossTabReservations` 固定占满执行名额，使任务停留在可检测的排队状态，验证每标签和全局限制、跨标签目录和临时文件保护、撤销待办与工作协程退出。
+- `TestLongSearchAndDirectorySupersession` 使用合成目录，`TestSFTPLargeDirectoryAndFreshNavigation` 通过回环服务逐批生成 10 万条 SFTP 记录。真实服务器的读取时间还取决于 SSH 往返延迟及每次 READDIR 返回的条目数。
+- `TestSessionChurn` 只对当前测试进程汇总内核句柄类型。Windows 无法提供可选类型统计时，仍以总句柄数、GDI 和 USER 计数为准。持续增长需要再与工作线程数、事件、网络连接及实际堆做交叉检查。
+- 依赖复测使用 `go.sum` 锁定的原版 CVT 和 SFTP 测试源，运行前先比对模块校验值。首次运行可能需要下载模块。发布包不包含上游测试和演示代码。
+
 ## v1.2.1 新增验证
 
 - 用隐藏的原生测试窗口向自身发送 `WM_GETICON`。修复前 5 档 DPI 下的 15 组大小图标请求都返回空值。修复后在 100%、125%、150%、175%、200% 下，三种请求均返回对应尺寸。另用 `ExtractIconExW` 分别读取发布程序的第一个图标和快捷方式指定的资源 3，核对 16、32 像素图标的颜色与形状。不同 Windows 版本及其图标缓存可能影响任务管理器实际显示。
