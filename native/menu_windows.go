@@ -61,6 +61,7 @@ const (
 	cmdReleaseNotes
 	cmdUpdate
 	cmdAbout
+	cmdTaskManager
 )
 const sysAbout = 0x1ad0
 const (
@@ -91,7 +92,7 @@ var groups = []group{
 		{cmdNewFile, "新建文件…"}, {cmdMakeDir, "新建文件夹…"}, {cmdRenameFile, "重命名…\tF2"}, {cmdFileMode, "文件权限…"}, {cmdDeleteFile, "删除文件或空文件夹…\tDel"}, {},
 		{cmdRefresh, "刷新远程目录\tF5"}, {cmdCopyPath, "复制当前目录路径"}, {cmdFileSort, "排序方式…"}, {cmdTree, "目录树"}, {cmdHidden, "显示隐藏文件"},
 	}},
-	{"帮助(&H)", []entry{{cmdShortcuts, "快捷操作"}, {cmdNotices, "第三方许可"}, {}, {cmdReleaseNotes, "版本日志…"}, {cmdUpdate, "检查更新…"}, {cmdAbout, "关于 HShell"}}},
+	{"帮助(&H)", []entry{{cmdShortcuts, "快捷操作"}, {cmdNotices, "第三方许可"}, {cmdTaskManager, "打开任务管理器\tCtrl+Shift+Esc"}, {}, {cmdReleaseNotes, "版本日志…"}, {cmdUpdate, "检查更新…"}, {cmdAbout, "关于 HShell"}}},
 }
 var appendItem = user.NewProc("AppendMenuW")
 var checkItem = user.NewProc("CheckMenuItem")
@@ -397,6 +398,8 @@ func (a *desktop) command(id int) {
 		a.display(&popup{kind: "notices", title: "第三方许可", icon: "FileText"}, "notices")
 	case cmdReleaseNotes:
 		a.releaseHistory()
+	case cmdTaskManager:
+		a.openTaskManager()
 	case cmdAbout:
 		a.about()
 	case cmdUpdate:

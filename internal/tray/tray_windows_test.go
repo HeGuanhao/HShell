@@ -2,6 +2,7 @@ package tray
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -23,6 +24,14 @@ func expect(t *testing.T, events <-chan int, want int) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("tray callback timed out")
+	}
+}
+
+func TestTooltipIdentifiesProcess(t *testing.T) {
+	tip := tooltip(4294967295)
+	data, err := windows.UTF16FromString(tip)
+	if err != nil || len(data) > len(notifyData{}.Tip) || !strings.Contains(tip, "HShell 远程终端 · PID 4294967295") || strings.ContainsAny(tip, "@\\/") {
+		t.Fatal("tray tooltip must identify the process without including a path", tip)
 	}
 }
 

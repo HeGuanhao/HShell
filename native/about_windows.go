@@ -11,6 +11,7 @@ import (
 )
 
 const developer = "HeGuanhao"
+const developerLine = "开发者  " + developer + "   ·   Windows x64"
 
 type upgrade interface {
 	Version() string
@@ -311,7 +312,8 @@ func (a *desktop) drawAbout(r rect) {
 	c.text(rect{x + 73, y + 1, 107, 35}, "HShell", 24, bold, textColor, left)
 	c.box(rect{x + 170, y + 7, 76, 24}, pale, pale, 5)
 	c.text(rect{x + 170, y + 7, 76, 24}, "v"+version, 13, bold, blue, center)
-	c.text(rect{x + 74, y + 37, 341, 24}, "开发者  "+developer+"      ·      Windows x64", 13, normal, label, left)
+	c.text(rect{x + 74, y + 37, 240, 24}, developerLine, 13, normal, label, left)
+	a.drawProcess(rect{x + 325, y, r.w - 48 - 325, 66})
 	box := rect{x, y + 83, r.w - 48, 99}
 	c.box(box, rail, border, 7)
 	title, subtitle, detail := "版本更新", "启动时和手动检查时只获取版本信息与更新说明。", "发现新版后，由你决定是否下载。下载完成后会单独询问是否重启。"

@@ -15,6 +15,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/HeGuanhao/HShell/internal/brand"
 	"golang.org/x/sys/windows"
 )
 
@@ -146,6 +147,10 @@ func (i *Icon) Close() {
 	}
 }
 
+func tooltip(pid int) string {
+	return fmt.Sprintf("%s · PID %d\n单击显示窗口，右键打开菜单", brand.DisplayName, pid)
+}
+
 func (i *Icon) loop(started chan<- error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -192,7 +197,7 @@ func (i *Icon) loop(started chan<- error) {
 	}
 	i.data = notifyData{Size: uint32(unsafe.Sizeof(i.data)), Window: hwnd, ID: 1, Flags: 1 | 2 | 4 | nifGUID, Callback: wmTray, Icon: icon, GUID: identity(path)}
 	defer i.remove()
-	tip, _ := windows.UTF16FromString("HShell · 单击显示窗口，右键退出")
+	tip, _ := windows.UTF16FromString(tooltip(os.Getpid()))
 	copy(i.data.Tip[:], tip)
 	i.reconcile(true)
 	started <- nil

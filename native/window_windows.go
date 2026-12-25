@@ -15,6 +15,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/HeGuanhao/HShell/internal/brand"
 	"github.com/HeGuanhao/HShell/internal/profiles"
 	"github.com/HeGuanhao/HShell/internal/remote"
 	"github.com/HeGuanhao/HShell/internal/tray"
@@ -25,7 +26,7 @@ import (
 
 const (
 	appName        = "HShell"
-	version        = "1.2.0"
+	version        = "1.2.1"
 	appClass       = "HShell.Desktop.1"
 	appMutex       = "Local\\HShell.3d9045c6-8ba2-4517-9bf3-098439fa80d3"
 	wmWork         = 0x8000 + 40
@@ -68,7 +69,8 @@ type desktop struct {
 	wheelDelta                                    int
 	hwnd                                          win.HWND
 	inst                                          win.HINSTANCE
-	smallIcon                                     win.HICON
+	icons                                         windowIcons
+	process                                       processIdentity
 	tray                                          *tray.Icon
 	c                                             canvas
 	w, h                                          int
@@ -121,10 +123,7 @@ func systemCursor(id uintptr) win.HCURSOR {
 
 func (a *desktop) unregister() {
 	user.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(wide(appClass))), uintptr(a.inst))
-	if a.smallIcon != 0 {
-		user.NewProc("DestroyIcon").Call(uintptr(a.smallIcon))
-		a.smallIcon = 0
-	}
+	a.icons.close()
 }
 
 func main() {
@@ -196,7 +195,7 @@ func newDesktop(root string) (*desktop, error) {
 		return nil, err
 	}
 	prefs, prefErr := readPrefs(root)
-	a := &desktop{root: root, inst: win.GetModuleHandle(nil), book: book, profiles: book.List(), prefs: prefs, savedPrefs: prefs, prefsError: prefErr,
+	a := &desktop{root: root, process: localProcess(), inst: win.GetModuleHandle(nil), book: book, profiles: book.List(), prefs: prefs, savedPrefs: prefs, prefsError: prefErr,
 		updates: updateUI{lookup: update.Latest, download: downloadUpgrade},
 		fields:  map[string]*field{}, work: make(chan func(), 256), done: make(chan struct{})}
 	a.remote = remote.New(book, func(e remote.Event) { a.post(func() { a.receive(e) }) })
@@ -290,24 +289,20 @@ func (a *desktop) nextMessage(m *win.MSG) int32 {
 }
 
 func (a *desktop) create() error {
-	load := user.NewProc("LoadIconW")
-	icon, _, _ := load.Call(uintptr(a.inst), 3)
-	if icon == 0 {
-		icon, _, _ = load.Call(0, 32512)
+	dpi := max(96, win.GetDpiForWindow(win.GetDesktopWindow()))
+	large, small := a.windowIcon(iconBig, dpi), a.windowIcon(iconSmall, dpi)
+	if large == 0 {
+		// Shared system fallback is never stored in the owned icon cache.
+		h, _, _ := user.NewProc("LoadIconW").Call(0, 32512)
+		large = win.HICON(h)
 	}
-	small := uintptr(win.GetSystemMetrics(49)) // SM_CXSMICON
-	handle, _, _ := user.NewProc("LoadImageW").Call(uintptr(a.inst), 3, 1, small, small, 0)
-	a.smallIcon = win.HICON(handle)
 	name := wide(appClass)
 	wc := win.WNDCLASSEX{Style: win.CS_DBLCLKS, LpfnWndProc: windowCallback, HInstance: a.inst,
-		HCursor: systemCursor(32512), HIcon: win.HICON(icon), HIconSm: a.smallIcon, LpszClassName: name}
+		HCursor: systemCursor(32512), HIcon: large, HIconSm: small, LpszClassName: name}
 	wc.CbSize = uint32(unsafe.Sizeof(wc))
 	if win.RegisterClassEx(&wc) == 0 {
 		code := win.GetLastError()
-		if a.smallIcon != 0 {
-			user.NewProc("DestroyIcon").Call(uintptr(a.smallIcon))
-			a.smallIcon = 0
-		}
+		a.icons.close()
 		return fmt.Errorf("无法注册窗口类 (%d)", code)
 	}
 	currentDesktop = a
@@ -317,13 +312,9 @@ func (a *desktop) create() error {
 		area.Right = win.GetSystemMetrics(win.SM_CXSCREEN)
 		area.Bottom = win.GetSystemMetrics(win.SM_CYSCREEN)
 	}
-	dpi := int(win.GetDpiForWindow(win.GetDesktopWindow()))
-	if dpi < 96 {
-		dpi = 96
-	}
 	w, h := min(int32(1380*dpi/96), area.Right-area.Left-26), min(int32(860*dpi/96), area.Bottom-area.Top-24)
 	x, y := (area.Right+area.Left-w)/2, (area.Bottom+area.Top-h)/2
-	hwnd := win.CreateWindowEx(0, name, wide(appName), win.WS_OVERLAPPEDWINDOW|win.WS_CLIPCHILDREN, x, y, w, h, 0, 0, a.inst, nil)
+	hwnd := win.CreateWindowEx(0, name, wide(brand.DisplayName), win.WS_OVERLAPPEDWINDOW|win.WS_CLIPCHILDREN, x, y, w, h, 0, 0, a.inst, nil)
 	if hwnd == 0 {
 		code := win.GetLastError()
 		currentDesktop = nil
@@ -340,6 +331,7 @@ func (a *desktop) create() error {
 	}
 	a.wake = event
 	a.c.dpi = max(96, int(win.GetDpiForWindow(hwnd)))
+	a.setWindowIcons(uint32(a.c.dpi))
 	a.installMenu()
 	a.ready = true
 	win.DragAcceptFiles(hwnd, true)
@@ -519,6 +511,17 @@ func dispatchWindow(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 	}
 	x, y := a.c.logical(int32(int16(l))), a.c.logical(int32(int16(l>>16)))
 	switch msg {
+	case win.WM_GETICON:
+		// A caller can request an icon for a different monitor. Use a
+		// bounded set of standard scales; zero requests the current DPI.
+		dpi := a.icons.dpi
+		if l >= 96 && l <= 480 && l%24 == 0 {
+			dpi = uint32(l)
+		}
+		if h := a.windowIcon(w, dpi); h != 0 {
+			return uintptr(h)
+		}
+		return win.DefWindowProc(hwnd, msg, w, l)
 	case wmShow:
 		a.show()
 	case wmHide:
@@ -550,6 +553,7 @@ func dispatchWindow(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 		if l == 0 {
 			return 0
 		}
+		a.setWindowIcons(uint32(uint16(w)))
 		var bounds win.RECT
 		moveMemory.Call(uintptr(unsafe.Pointer(&bounds)), l, unsafe.Sizeof(bounds))
 		win.SetWindowPos(hwnd, 0, bounds.Left, bounds.Top, bounds.Right-bounds.Left, bounds.Bottom-bounds.Top, win.SWP_NOZORDER|win.SWP_NOACTIVATE)

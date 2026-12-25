@@ -163,7 +163,13 @@ func TestWorkQueueFairness(t *testing.T) {
 	for range 100 {
 		z.post(func() { z.feed(tab, block); done++ })
 	}
-	for _, r := range "你好" {
+	// The queue is per thread. A character for another window, or one posted
+	// to the thread itself, is not a keystroke for this terminal.
+	if win.PostMessage(0, win.WM_CHAR, 'X', 0) == 0 {
+		t.Fatal("thread message")
+	}
+	const text = "你好"
+	for _, r := range text {
 		if win.PostMessage(z.hwnd, win.WM_CHAR, uintptr(r), 0) == 0 {
 			t.Fatal("post input")
 		}
@@ -173,7 +179,10 @@ func TestWorkQueueFairness(t *testing.T) {
 		if z.nextMessage(&msg) <= 0 {
 			t.Fatal("message loop")
 		}
-		if msg.Message == win.WM_CHAR {
+		if msg.Message == win.WM_CHAR && msg.HWnd == z.hwnd {
+			if keys >= 2 || msg.WParam != uintptr([]rune(text)[keys]) {
+				t.Fatal("unexpected or reordered terminal input")
+			}
 			if done > 8 {
 				t.Errorf("key starved behind %d blocks", done)
 			}

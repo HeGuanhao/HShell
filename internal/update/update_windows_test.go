@@ -19,6 +19,7 @@ import (
 )
 
 type fixture struct {
+	version       string
 	key           ed25519.PublicKey
 	body          []byte
 	metadata      []byte
@@ -44,19 +45,19 @@ func signed(t *testing.T, data []byte, version string) *fixture {
 	}
 	m.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, msg))
 	b, _ := json.Marshal(m)
-	return &fixture{key: pub, metadata: b, body: data}
+	return &fixture{version: version, key: pub, metadata: b, body: data}
 }
 func (f *fixture) open(ctx context.Context, path string) (io.ReadCloser, error) {
 	if f.fallback && strings.HasPrefix(path, releaseURL) {
 		return nil, ErrNetwork
 	}
 	switch path {
-	case apiURL + "latest", apiURL + "tags/v1.1.0":
+	case apiURL + "latest", apiURL + "tags/v" + f.version:
 		return io.NopCloser(strings.NewReader(`{"assets":[{"id":1,"name":"HShell-update.json","url":"https://invalid.test/"},{"id":2,"name":"HShell.exe"}]}`)), nil
 	case releaseURL + "latest/download/" + ManifestFile, apiURL + "assets/1":
 		f.metadataOpens++
 		return io.NopCloser(bytes.NewReader(f.metadata)), nil
-	case releaseURL + "download/v1.1.0/" + Asset, apiURL + "assets/2":
+	case releaseURL + "download/v" + f.version + "/" + Asset, apiURL + "assets/2":
 		f.binaryOpens++
 		return io.NopCloser(bytes.NewReader(f.body)), nil
 	}
@@ -239,6 +240,61 @@ func TestPreserveOtherInstallation(t *testing.T) {
 	}
 	if e = p.Install(); !errors.Is(e, ErrBusy) || contents(t, path) != "MZanother-installation" {
 		t.Fatal("concurrent installation overwritten", e)
+	}
+}
+
+// The release channel ships a full, independently signed image. A skipped
+// version must not become a prerequisite or trigger multiple downloads.
+func TestSkipVersions(t *testing.T) {
+	for _, tt := range []struct{ from, to string }{
+		{"1.1.0", "1.2.1"}, {"1.9.9", "1.10.0"}, {"1.99.99", "2.0.0"},
+		{"1.1.0", "12.34.56"}, {"1.2.0", "1.2.65535"},
+	} {
+		for _, fallback := range []bool{false, true} {
+			channel := "direct"
+			if fallback {
+				channel = "api"
+			}
+			t.Run(tt.from+"-to-"+tt.to+"/"+channel, func(t *testing.T) {
+				path := target(t)
+				// A browser can append " (1)" to a second copy of an EXE.
+				renamed := filepath.Join(filepath.Dir(path), "HShell (1).exe")
+				if err := os.Rename(path, renamed); err != nil {
+					t.Fatal(err)
+				}
+				path = renamed
+				f := signed(t, []byte("MZrelease-"+tt.to), tt.to)
+				f.fallback = fallback
+				m, err := discover(t.Context(), tt.from, f.key, f.open)
+				if err != nil || m == nil || m.Version != tt.to || f.binaryOpens != 0 {
+					t.Fatal("failed metadata-only discovery", err)
+				}
+				unchanged(t, path)
+				p, err := download(t.Context(), tt.from, path, *m, f.key, f.open, nil)
+				if err != nil || p == nil {
+					t.Fatal("cannot stage", err)
+				}
+				defer p.Close()
+				if p.Version() != tt.to || f.metadataOpens != 1 || f.binaryOpens != 1 || contents(t, path) != "MZold" {
+					t.Fatal("unexpected extra download or premature install")
+				}
+				if err = p.Install(); err != nil {
+					t.Fatal(err)
+				}
+				if contents(t, path) != string(f.body) || contents(t, path+prevSuffix) != "MZold" {
+					t.Fatal("incomplete replacement")
+				}
+				cleanup(path, f.key)
+				if items, err := os.ReadDir(filepath.Dir(path)); err != nil || len(items) != 1 || items[0].Name() != "HShell (1).exe" {
+					t.Fatal("leftovers or name change", items, err)
+				}
+				for _, ver := range []string{tt.to, "65535.65535.65535"} {
+					if update, err := discover(t.Context(), ver, f.key, f.open); err != nil || update != nil || f.binaryOpens != 1 {
+						t.Fatal("attempted downgrade or reinstallation", err)
+					}
+				}
+			})
+		}
 	}
 }
 

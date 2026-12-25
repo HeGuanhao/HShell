@@ -80,6 +80,7 @@ func TestPreview(t *testing.T) {
 	z.snap("full-tab-hover")
 	z.mouseLeave()
 	z.mx, z.my = 0, 0
+	z.process = processIdentity{file: "HShell.exe", pid: "24680"}
 	z.command(cmdAbout)
 	z.snap("about")
 	z.snap("full-about")

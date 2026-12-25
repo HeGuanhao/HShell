@@ -7,6 +7,9 @@ import (
 	"math"
 )
 
+// DisplayName is also embedded as the EXE description in winres.json.
+const DisplayName = "HShell 远程终端"
+
 type rgb struct{ r, g, b float64 }
 
 func mix(a, b rgb, t float64) rgb {
@@ -19,7 +22,8 @@ func bar(x, y, ax, ay, bx, by, r float64) bool {
 	a, b := ax+dx*u-x, ay+dy*u-y
 	return a*a+b*b <= r*r
 }
-func shade(x, y float64, tiny bool) (rgb, bool) {
+func shade(x, y float64, size int) (rgb, bool) {
+	tiny := size <= 24
 	// A continuous rounded tile with a thin lower lip and a soft highlight.
 	dx, dy := math.Abs(x-128), math.Abs(y-128)
 	inset := 4.
@@ -49,14 +53,26 @@ func shade(x, y float64, tiny bool) (rgb, bool) {
 	if d > .78 && !tiny {
 		bg = mix(bg, rgb{0, 40, 146}, .50*(y/170-.5))
 	}
-	// Mark
+	// At 16–24 px a translucent stroke can disappear on the light blue
+	// highlight. Keep the chevron bright, and align both horizontal edges
+	// of the cursor with the pixel grid of the actual Windows icon.
 	white := rgb{255, 255, 255}
+	if tiny {
+		bg = mix(bg, rgb{0, 45, 166}, .21)
+		if bar(x, y, 59, 69, 122, 128, 18) || bar(x, y, 59, 187, 122, 128, 18) {
+			return white, true
+		}
+		step := 256 / float64(size)
+		weight := math.Round(float64(size) / 8)
+		baseline := step*math.Round(185/step-weight/2) + step*weight/2
+		if bar(x, y, 146, baseline, 204, baseline, step*weight/2) {
+			return rgb{119, 255, 242}, true
+		}
+		return bg, true
+	}
 	cyan := mix(rgb{42, 242, 230}, rgb{155, 255, 252}, x/215)
 
 	r := 15.5
-	if tiny {
-		r = 17
-	}
 	if bar(x, y, 64, 183, 124, 128, r) {
 		bg = mix(rgb{207, 246, 255}, rgb{91, 192, 255}, (x-60)/64)
 	}
@@ -87,7 +103,7 @@ func Render(size int) *image.NRGBA {
 			var count float64
 			for sy := range n {
 				for sx := range n {
-					value, ok := shade((float64(x*n+sx)+.5)*step, (float64(y*n+sy)+.5)*step, size <= 24)
+					value, ok := shade((float64(x*n+sx)+.5)*step, (float64(y*n+sy)+.5)*step, size)
 					if ok {
 						col.r += value.r
 						col.g += value.g
