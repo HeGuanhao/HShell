@@ -68,7 +68,7 @@ type session struct {
 	fileClient  *fileChannel
 	jobsMu      sync.Mutex
 	jobs        map[string]activeTransfer
-	deleting    string
+	changing    []string
 }
 
 var (

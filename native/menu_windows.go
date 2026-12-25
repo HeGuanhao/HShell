@@ -41,6 +41,14 @@ const (
 	cmdZoomReset
 	cmdUpload
 	cmdDownload
+	cmdPreviewFile
+	cmdEditFile
+	cmdArchive
+	cmdNewFile
+	cmdFileMode
+	cmdFileProperties
+	cmdFileSort
+	cmdRenameFile
 	cmdDeleteFile
 	cmdMakeDir
 	cmdRefresh
@@ -77,7 +85,12 @@ var groups = []group{
 	{"会话(&S)", []entry{{cmdClone, "在新标签打开相同连接"}, {cmdDisconnect, "断开连接"}, {cmdReconnect, "重连"}, {cmdReconnectAll, "重连所有…"}, {}, {cmdNext, "下一个标签\tCtrl+Tab"}, {cmdPrevious, "上一个标签\tCtrl+Shift+Tab"}, {cmdCloseTab, "关闭当前标签\tCtrl+Shift+W"}}},
 	{"编辑(&E)", []entry{{cmdCopy, "复制选区\tCtrl+Shift+C"}, {cmdPasteSelected, "粘贴选区\t右键"}, {cmdSelectionToCommand, "将选区放入命令栏"}, {cmdPaste, "粘贴剪贴板\tCtrl+V"}, {cmdSelectScreen, "选择当前屏幕"}, {cmdCopyOnSelect, "拖选即复制"}, {}, {cmdFind, "查找终端内容…\tCtrl+Shift+F"}, {cmdFocus, "聚焦命令栏\tCtrl+Shift+L"}, {cmdClear, "清除滚动历史"}}},
 	{"视图(&V)", []entry{{cmdSidebar, "监控侧栏"}, {cmdFiles, "文件面板"}, {cmdNumbers, "显示行号"}, {cmdBottom, "回到最新输出"}, {}, {cmdZoomIn, "放大终端字号\tCtrl++"}, {cmdZoomOut, "缩小终端字号\tCtrl+-"}, {cmdZoomReset, "还原终端字号\tCtrl+0"}}},
-	{"文件(&F)", []entry{{cmdUpload, "上传文件…"}, {cmdDownload, "下载所选文件…"}, {cmdDeleteFile, "删除所选文件…\tDel"}, {cmdMakeDir, "新建文件夹…"}, {cmdRefresh, "刷新远程目录"}, {cmdCopyPath, "复制当前目录路径"}, {}, {cmdTree, "目录树"}, {cmdHidden, "显示隐藏文件"}, {cmdTransfers, "传输队列"}}},
+	{"文件(&F)", []entry{
+		{cmdPreviewFile, "预览文件\tF3"}, {cmdEditFile, "编辑文件…\tF4"}, {cmdFileProperties, "属性…"}, {},
+		{cmdUpload, "上传文件…"}, {cmdDownload, "下载所选文件…"}, {cmdArchive, "打包传输为 ZIP…"}, {cmdTransfers, "传输队列"}, {},
+		{cmdNewFile, "新建文件…"}, {cmdMakeDir, "新建文件夹…"}, {cmdRenameFile, "重命名…\tF2"}, {cmdFileMode, "文件权限…"}, {cmdDeleteFile, "删除文件或空文件夹…\tDel"}, {},
+		{cmdRefresh, "刷新远程目录\tF5"}, {cmdCopyPath, "复制当前目录路径"}, {cmdFileSort, "排序方式…"}, {cmdTree, "目录树"}, {cmdHidden, "显示隐藏文件"},
+	}},
 	{"帮助(&H)", []entry{{cmdShortcuts, "快捷操作"}, {cmdNotices, "第三方许可"}, {}, {cmdReleaseNotes, "版本日志…"}, {cmdUpdate, "检查更新…"}, {cmdAbout, "关于 HShell"}}},
 }
 var appendItem = user.NewProc("AppendMenuW")
@@ -134,8 +147,8 @@ func (a *desktop) refreshVersionLabel() {
 		return
 	}
 	label := "关于 HShell"
-	if a.updates.available != "" {
-		label = "发现新版 v" + a.updates.available + "   ·   关于 HShell"
+	if v := a.updates.availableVersion(); v != "" {
+		label = "发现新版 v" + v + "   ·   关于 HShell"
 	} else if a.updates.pending != nil {
 		label = "更新已就绪   ·   关于 HShell"
 	}
@@ -179,10 +192,16 @@ func (a *desktop) canRun(id int) bool {
 		return a.prefs.Font < 25
 	case cmdZoomOut:
 		return a.prefs.Font > 11
-	case cmdUpload, cmdMakeDir, cmdCopyPath:
+	case cmdPreviewFile, cmdEditFile:
+		e, ok := a.selectedTarget()
+		return ok && e.Kind == "file"
+	case cmdFileProperties, cmdRenameFile:
+		_, ok := a.currentFile()
+		return path && ok && !a.files.tasks && !a.prefs.Folded
+	case cmdUpload, cmdMakeDir, cmdNewFile, cmdFileSort, cmdCopyPath:
 		return path
-	case cmdDeleteFile:
-		_, ok := a.deletionTarget()
+	case cmdDeleteFile, cmdFileMode, cmdArchive:
+		_, ok := a.selectedTarget()
 		return ok
 	case cmdDownload:
 		e, ok := a.currentFile()
@@ -331,6 +350,25 @@ func (a *desktop) command(id int) {
 	case cmdDownload:
 		if e, ok := a.currentFile(); ok {
 			a.download(e)
+		}
+	case cmdFileSort:
+		a.menu(a.sortChoices()...)
+	case cmdNewFile:
+		a.newFile()
+	case cmdPreviewFile, cmdEditFile, cmdFileProperties, cmdFileMode, cmdArchive, cmdRenameFile:
+		if e, ok := a.currentFile(); ok {
+			switch id {
+			case cmdPreviewFile, cmdEditFile:
+				a.openDocument(e, "", id == cmdEditFile, "")
+			case cmdFileProperties:
+				a.fileProperties(e)
+			case cmdFileMode:
+				a.permissions(e)
+			case cmdArchive:
+				a.archive(e)
+			case cmdRenameFile:
+				a.fileName(e.Name)
+			}
 		}
 	case cmdDeleteFile:
 		a.requestDeleteFile()

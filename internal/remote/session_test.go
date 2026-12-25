@@ -289,13 +289,13 @@ func TestDeleteFile(t *testing.T) {
 	refuse(l.Path, chosen)
 	s.jobsMu.Lock()
 	delete(s.jobs, "test")
-	s.deleting = target
+	s.changing = []string{target}
 	s.jobsMu.Unlock()
 	if err := f.m.Download("tab", target, filepath.Join(t.TempDir(), "test")); err == nil {
 		t.Fatal("download during deletion")
 	}
 	s.jobsMu.Lock()
-	s.deleting = ""
+	s.changing = nil
 	s.jobsMu.Unlock()
 	if len(list().Entries) != len(l.Entries) {
 		t.Fatal("changed a file during a rejected request")

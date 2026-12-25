@@ -13,6 +13,7 @@ import (
 )
 
 type Transfer struct {
+	source    Entry
 	ID        string `json:"id"`
 	Direction string `json:"direction"`
 	Name      string `json:"name"`
@@ -63,10 +64,10 @@ func (m *Manager) enqueue(id string, t Transfer) error {
 	t.State = "queued"
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.jobsMu.Lock()
-	if s.deleting == t.Remote {
+	if overlapsAny(t.Remote, s.changing) {
 		s.jobsMu.Unlock()
 		cancel()
-		return errors.New("正在删除该文件，请刷新目录后重试")
+		return errors.New("该路径正在修改，请刷新目录后重试")
 	}
 	if len(s.jobs) >= 100 {
 		s.jobsMu.Unlock()
@@ -148,6 +149,9 @@ func (j *job) run() error {
 	}
 	if err = j.ctx.Err(); err != nil {
 		return err
+	}
+	if j.Direction == "archive" {
+		return j.archive(fc.Client)
 	}
 	if j.Direction == "upload" {
 		return j.upload(fc.Client)

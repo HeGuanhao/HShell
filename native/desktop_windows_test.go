@@ -241,9 +241,10 @@ func TestFileDeletion(t *testing.T) {
 	_, sess := z.launch()
 	z.click("entry-文档", false)
 	z.press(win.VK_DELETE, z.hwnd, 0)
-	if z.modal != nil || z.canRun(cmdDeleteFile) {
-		t.Fatal("directories must not expose file deletion")
+	if z.modal == nil || z.modal.entry.Kind != "dir" || !strings.Contains(z.modal.title, "空文件夹") {
+		t.Fatal("folder deletion must explicitly require an empty directory")
 	}
+	z.dismissOrBack()
 	z.click("entry-readme.txt", false)
 	z.press(win.VK_DELETE, z.fieldsHandle("filter"), 0)
 	z.press(win.VK_DELETE, z.fieldsHandle("command"), 0)

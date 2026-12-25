@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path"
 	"slices"
 	"strings"
 	"unicode/utf16"
@@ -89,6 +90,17 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 		return true
 	}
 	if a.modal != nil {
+		if a.modal.kind == "document" {
+			if k == win.VK_ESCAPE {
+				a.dismissOrBack()
+				return true
+			}
+			if k == 'S' && ctrl && !alt {
+				a.saveDocument(a.modal)
+				return true
+			}
+			return false
+		}
 		switch k {
 		case win.VK_ESCAPE:
 			a.dismissOrBack()
@@ -108,7 +120,7 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 		return true
 	}
 	t := a.active
-	if t != nil && t.finding && k == win.VK_F3 && !ctrl && !alt {
+	if t != nil && t.finding && !a.fileFocus && k == win.VK_F3 && !ctrl && !alt {
 		if shift {
 			a.find(-1)
 		} else {
@@ -219,6 +231,21 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 		case win.VK_DELETE:
 			if !ctrl && !shift && !alt {
 				a.requestDeleteFile()
+			}
+		case win.VK_F3, win.VK_F4:
+			if ok && !alt && !ctrl && !shift && entry.RegularFile(a.files.list.Path) && !a.files.loading {
+				a.openDocument(entry, "", k == win.VK_F4, "")
+			}
+		case 'C':
+			if !ctrl || alt {
+				return false
+			}
+			if ok {
+				if shift {
+					a.copy(path.Join(a.files.list.Path, entry.Name))
+				} else {
+					a.copy(entry.Name)
+				}
 			}
 		case win.VK_F2:
 			if ok {
@@ -521,9 +548,9 @@ func (a *desktop) terminalMenu() {
 	if t.online() {
 		pasteAction = a.paste
 	}
-	a.menu(menuItem{"复制选区    Ctrl+Shift+C", copyAction}, menuItem{"粘贴选区    右键", pasteSelection}, menuItem{"将选区放入命令栏", toCommand}, menuItem{"粘贴剪贴板    Ctrl+V", pasteAction}, menuItem{},
-		menuItem{"查找    Ctrl+Shift+F", func() { a.toggleFind(true) }},
-		menuItem{"清除滚动历史", a.clearScrollback})
+	a.menu(menuAction("复制选区    Ctrl+Shift+C", copyAction), menuAction("粘贴选区    右键", pasteSelection), menuAction("将选区放入命令栏", toCommand), menuAction("粘贴剪贴板    Ctrl+V", pasteAction), menuItem{},
+		menuAction("查找    Ctrl+Shift+F", func() { a.toggleFind(true) }),
+		menuAction("清除滚动历史", a.clearScrollback))
 }
 func (a *desktop) moveScroll(y int) {
 	if t := a.active; t != nil && t.term != nil {

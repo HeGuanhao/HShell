@@ -28,6 +28,11 @@ type popup struct {
 	challenge                            challenge
 	old, dir                             string
 	entry                                remote.Entry
+	newFile                              bool
+	doc                                  *remote.Document
+	editText                             bool
+	localCopy                            string
+	perm                                 uint32
 }
 
 func blank() profiles.Profile {
@@ -57,7 +62,10 @@ func (a *desktop) dismissOrBack() {
 	if a.modal == nil {
 		return
 	}
-	if a.modal.kind == "delete-file" && a.modal.busy {
+	if a.unsavedDocument() && !a.modal.busy && !a.confirm("放弃修改", "当前文件有尚未保存的修改，确定放弃并关闭吗？") {
+		return
+	}
+	if a.modal.busy && (a.modal.kind == "delete-file" || a.modal.kind == "permissions" || a.modal.doc != nil || a.modal.kind == "name") {
 		return
 	}
 	if a.modal.kind == "trust" {
@@ -118,7 +126,7 @@ func (a *desktop) manager() {
 	a.display(&popup{kind: "manager", title: "连接管理", icon: "FolderOpen"}, "lookup")
 }
 func (a *desktop) profileMenu(p profiles.Profile) {
-	a.menu(menuItem{"连接", func() { a.connect(p, "", nil) }}, menuItem{"编辑", func() { a.editor(p, nil) }}, menuItem{"删除记录", func() { a.deleteProfile(p) }})
+	a.menu(menuAction("连接", func() { a.connect(p, "", nil) }), menuAction("编辑", func() { a.editor(p, nil) }), menuAction("删除记录", func() { a.deleteProfile(p) }))
 }
 func (a *desktop) deleteProfile(p profiles.Profile) {
 	if !a.confirm("删除连接记录", "确认从本机删除「"+p.Name+"」和已保存的凭据吗？\n\n现有 SSH 会话会保留，服务器上的文件不受影响。") {
@@ -240,7 +248,9 @@ func (a *desktop) submitDialog(launch bool) {
 		d.busy = true
 		go func() {
 			var err error
-			if d.old == "" {
+			if d.newFile {
+				err = a.remote.CreateFile(d.tab.id, d.dir, next)
+			} else if d.old == "" {
 				err = a.remote.Mkdir(d.tab.id, d.dir, next)
 			} else {
 				err = a.remote.Rename(d.tab.id, d.dir, d.old, next)
@@ -265,7 +275,7 @@ func (a *desktop) submitDialog(launch bool) {
 		if len(matches) > 0 {
 			a.connect(matches[min(len(matches)-1, d.top)], "", nil)
 		}
-	case "trust", "session", "delete-file": // Require an explicit click on the confirmation.
+	case "trust", "session", "delete-file", "document", "permissions": // Require an explicit click on the confirmation.
 	default:
 		a.dismissOrBack()
 	}
@@ -299,6 +309,12 @@ func (a *desktop) drawDialog() {
 		width, height = 462, 225
 	case "credential":
 		width, height = 416, 221
+	case "document":
+		width, height = min(a.w-42, 980), min(690, a.h-36)
+	case "permissions":
+		width, height = 546, 427
+	case "properties":
+		width, height = 588, 352
 	case "delete-file":
 		width, height = 558, 284
 	case "name":
@@ -336,22 +352,40 @@ func (a *desktop) drawDialog() {
 		c.symbol(rect{r.x + 20, r.y + 15, 18, 18}, d.icon, tint)
 	}
 	c.text(rect{r.x + 48, r.y, w - 112, 49}, d.title, 15, bold, textColor, left)
-	if d.kind != "delete-file" || !d.busy {
+	if !d.busy || (d.kind == "document" && d.doc == nil) {
 		a.tool("dialog-close", rect{r.right() - 44, r.y + 10, 29, 29}, "X", "关闭", label, a.dismissOrBack)
 	}
 	body := rect{r.x + 22, r.y + 62, w - 44, r.h - 122}
 	switch d.kind {
+	case "document":
+		a.drawDocument(r, d)
+		return
+	case "permissions":
+		a.drawPermissions(body, d)
+	case "properties":
+		initial := ""
+		if a.fields["notices"] == nil {
+			initial = fileDetails(d)
+		}
+		a.field("notices", body.pad(0, 6), initial, "", textColor, white, mono, 14, false)
 	case "about":
 		a.drawAbout(r)
 		return
 	case "delete-file":
-		c.text(rect{body.x, body.y, body.w, 25}, "确定要永久删除这个文件吗？", 15, bold, textColor, left)
-		c.text(rect{body.x, body.y + 28, body.w, 22}, "文件不会进入回收站，删除后无法撤销。", 13, normal, red, left)
+		question, warning := "确定要永久删除这个文件吗？", "文件不会进入回收站，删除后无法撤销。"
+		if d.entry.Kind == "dir" {
+			question, warning = "确定要删除这个空文件夹吗？", "只删除空文件夹。含有文件或子目录时会停止。"
+		}
+		c.text(rect{body.x, body.y, body.w, 25}, question, 15, bold, textColor, left)
+		c.text(rect{body.x, body.y + 28, body.w, 22}, warning, 13, normal, red, left)
 		box := rect{body.x, body.y + 60, body.w, body.h - 66}
 		c.box(box, white, border, 6)
 		initial := ""
 		if a.fields["notices"] == nil {
-			initial = "服务器    " + login(d.tab.p) + "\r\n文件路径  " + path.Join(d.dir, d.entry.Name) + "\r\n文件大小  " + pretty(d.entry.Size)
+			initial = "服务器    " + login(d.tab.p) + "\r\n文件路径  " + path.Join(d.dir, d.entry.Name)
+			if d.entry.Kind != "dir" {
+				initial += "\r\n文件大小  " + pretty(d.entry.Size)
+			}
 		}
 		a.field("notices", box.pad(11, 9), initial, "", textColor, white, mono, 13, false)
 	case "session":
@@ -387,9 +421,32 @@ func (a *desktop) drawDialog() {
 	c.fill(foot, rail)
 	c.fill(rect{foot.x, foot.y, foot.w, 1}, border)
 	x, y := r.right()-22, foot.y+11
+	if d.kind == "properties" {
+		a.link("copy-properties", rect{r.x + 18, y, 136, 33}, "复制属性", "Copy", blue, func() { a.copy(fileDetails(d)) })
+		a.button("close-properties", rect{x - 82, y, 82, 33}, "关闭", "", false, a.dismiss)
+		return
+	}
+	if d.kind == "permissions" {
+		var apply, cancel func()
+		title := "应用权限"
+		if !d.busy {
+			cancel = a.dismiss
+			if mode, ok := parsePermissions(a.value("mode")); ok && mode != d.entry.Perm {
+				apply = func() { a.applyPermissions(d) }
+			}
+		} else {
+			title = "应用中…"
+		}
+		a.button("cancel", rect{x - 203, y, 80, 33}, "取消", "", false, cancel)
+		a.button("apply-permissions", rect{x - 110, y, 110, 33}, title, "", true, apply)
+		return
+	}
 	if d.kind == "delete-file" {
 		var cancel, confirm func()
 		caption := "删除文件"
+		if d.entry.Kind == "dir" {
+			caption = "删除空目录"
+		}
 		if d.busy {
 			caption = "正在删除…"
 		} else {
@@ -528,7 +585,7 @@ func (a *desktop) selectBox(r rect, id, title, value string, options []string, s
 	a.area(id, box, title, func() {
 		var choices []menuItem
 		for i, s := range options {
-			choices = append(choices, menuItem{s, func() { set(i); a.invalidate() }})
+			choices = append(choices, menuAction(s, func() { set(i); a.invalidate() }))
 		}
 		a.menu(choices...)
 	})

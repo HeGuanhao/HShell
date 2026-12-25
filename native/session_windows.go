@@ -151,6 +151,8 @@ type sessionTab struct {
 	term               *cvt.Emulator
 	mouseModes         map[ansi.Mode]bool
 	path, draft        string
+	fileSort           int
+	fileDesc           bool
 	history            history
 	selection, block   bool
 	picked             string
@@ -296,6 +298,7 @@ func (a *desktop) activate(t *sessionTab) {
 	a.set("filter", "")
 	a.set("query", "")
 	if t != nil {
+		a.files.sort, a.files.desc = t.fileSort, t.fileDesc
 		t.history.recalling = true
 		a.set("command", t.draft)
 		t.history.recalling = false

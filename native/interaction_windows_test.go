@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -330,7 +331,7 @@ type pendingDouble struct{ closed, installed bool }
 
 func (p *pendingDouble) Close()          { p.closed = true }
 func (p *pendingDouble) Install() error  { p.installed = true; return nil }
-func (p *pendingDouble) Version() string { return "1.2.0" }
+func (p *pendingDouble) Version() string { return "1.3.0" }
 
 func TestStartupVersion(t *testing.T) {
 	z := newStudio(t)
@@ -341,16 +342,18 @@ func TestStartupVersion(t *testing.T) {
 	for len(changes) < 10 {
 		changes = append(changes, "新增｜测试日志分页")
 	}
-	sample := &update.Manifest{Version: "1.2.0", Changes: changes}
-	z.checkAtStartup(func(ctx context.Context, ver string) (*update.Manifest, error) {
+	sample := &update.Manifest{Version: "1.3.0", Changes: changes, Size: 7696384}
+	z.updates.lookup = func(ctx context.Context, ver string) (*update.Manifest, error) {
 		if ver != version || ctx.Err() != nil {
 			return nil, update.ErrNetwork
 		}
 		return sample, nil
-	})
+	}
+	z.checkAtStartup()
 	z.wait("signed startup summary", func() bool { return z.updates.checked })
-	z.checkAtStartup(func(context.Context, string) (*update.Manifest, error) { panic("second probe") })
-	if z.updates.available != sample.Version || z.updates.pending != nil || z.updates.cancel != nil || z.modal != nil || !strings.Contains(z.notice, sample.Summary()) {
+	z.updates.lookup = func(context.Context, string) (*update.Manifest, error) { panic("second probe") }
+	z.checkAtStartup()
+	if z.updates.availableVersion() != sample.Version || z.updates.pending != nil || z.updates.cancel != nil || z.modal != nil || !strings.Contains(z.notice, sample.Summary()) {
 		t.Fatal("startup must only announce verified changes", z.notice)
 	}
 	z.snap("full-update-alert-demo")
@@ -366,7 +369,7 @@ func TestStartupVersion(t *testing.T) {
 	z.click("notes-previous", false)
 	z.click("release-history", false)
 	h := z.value("notices")
-	if !strings.Contains(h, "v1.0.0") || !strings.Contains(h, version) || !strings.Contains(h, "v1.2.0") || !strings.Contains(h, "托盘") {
+	if !strings.Contains(h, "v1.0.0") || !strings.Contains(h, version) || !strings.Contains(h, "v"+sample.Version) || !strings.Contains(h, "托盘") {
 		t.Fatal("incomplete version history")
 	}
 	z.click("dialog-close", false)
@@ -384,9 +387,10 @@ func TestStartupVersion(t *testing.T) {
 }
 func TestStartupOffline(t *testing.T) {
 	z := newStudio(t)
-	z.checkAtStartup(func(context.Context, string) (*update.Manifest, error) {
+	z.updates.lookup = func(context.Context, string) (*update.Manifest, error) {
 		return nil, fmt.Errorf("system details")
-	})
+	}
+	z.checkAtStartup()
 	z.wait("offline check", func() bool { return z.updates.checked })
 	if z.updates.failed != update.ErrNetwork.Error() || z.modal != nil || z.notice != "" || z.updates.pending != nil || z.updates.release != nil {
 		t.Fatal("offline startup must remain unobtrusive")
@@ -402,7 +406,7 @@ func TestRestartRequiresConsent(t *testing.T) {
 	z := newStudio(t)
 	p := &pendingDouble{}
 	z.updates.release = &update.Manifest{Version: p.Version(), Changes: []string{"概览｜优化连接体验", "修复｜改进会话恢复", "优化｜改善高分屏显示"}}
-	z.finishCheck(p, nil)
+	z.finishDownload(p, nil)
 	if z.closing || z.updates.restart || p.installed || !z.showingAbout() {
 		t.Fatal("an idle client must ask before restarting")
 	}
@@ -444,7 +448,8 @@ func TestRestartWaitsForVisibleWindow(t *testing.T) {
 	z.settings()
 	active := z.modal
 	p := &pendingDouble{}
-	z.finishCheck(p, nil)
+	z.updates.release = &update.Manifest{Version: p.Version()}
+	z.finishDownload(p, nil)
 	if z.closing || z.updates.restart || !z.updates.askRestart || z.modal != active {
 		t.Fatal("hidden window or dialog interrupted")
 	}
@@ -462,20 +467,107 @@ func TestRestartWaitsForVisibleWindow(t *testing.T) {
 	z.updates.pending = nil
 }
 
+func TestManualCheckRequiresDownloadConsent(t *testing.T) {
+	z := newStudio(t)
+	var checks, downloads atomic.Int32
+	p := &pendingDouble{}
+	z.updates.lookup = func(ctx context.Context, current string) (*update.Manifest, error) {
+		n := checks.Add(1)
+		if current != version {
+			return nil, update.ErrIntegrity
+		}
+		return &update.Manifest{Version: p.Version(), Changes: []string{"概览｜可在文件列表查看新版功能", "新增｜补充文件操作菜单"}, Size: 7696384, Signature: fmt.Sprint(n)}, nil
+	}
+	z.updates.download = func(ctx context.Context, m update.Manifest, progress update.Progress) (upgrade, error) {
+		downloads.Add(1)
+		if m.Signature != "3" {
+			return nil, update.ErrIntegrity
+		}
+		return p, nil
+	}
+	waitForResult := func() {
+		t.Helper()
+		z.wait("metadata only", func() bool { return z.updates.checked })
+		z.render()
+		if !z.showingAbout() || z.updates.availableVersion() != p.Version() || downloads.Load() != 0 || z.updates.pending != nil || z.updates.total != 0 || z.updates.restart || z.closing {
+			t.Fatal("checking must not download, install or restart")
+		}
+	}
+	z.command(cmdUpdate)
+	waitForResult()
+	first := z.updates.release
+	z.click("close-about", false)
+	z.startDownload(first)
+	if z.modal != nil || z.updates.cancel != nil {
+		t.Fatal("declined update was authorized")
+	}
+	z.command(cmdUpdate)
+	waitForResult()
+	z.press(win.VK_RETURN, z.hwnd, 0)
+	if z.updates.cancel != nil || z.updates.pending != nil {
+		t.Fatal("Enter authorized a download")
+	}
+	z.dismiss()
+	z.about()
+	z.click("recheck-update", false)
+	waitForResult()
+	z.startDownload(first)
+	z.press(win.VK_ESCAPE, z.hwnd, 0)
+	if z.modal != nil || z.updates.cancel != nil || downloads.Load() != 0 || checks.Load() != 3 {
+		t.Fatal("stale confirmation or Escape started an update")
+	}
+	z.about()
+	z.snap("full-confirm-update")
+	z.click("download-update", false)
+	z.wait("approved download", func() bool { return z.updates.cancel == nil })
+	if downloads.Load() != 1 || checks.Load() != 3 || z.updates.pending != p || p.installed || z.updates.restart || z.closing {
+		t.Fatal("must stage approved release once, then ask separately before restart")
+	}
+	z.click("close-about", false)
+	p.Close()
+	z.updates.pending = nil
+}
+
+func TestCloseDuringUpdateCheck(t *testing.T) {
+	z := newStudio(t)
+	result := make(chan struct{})
+	z.updates.lookup = func(ctx context.Context, current string) (*update.Manifest, error) {
+		select {
+		case <-result:
+			return &update.Manifest{Version: "1.3.0", Size: 1024, Changes: releaseEntries[0].Changes}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	z.updates.download = func(context.Context, update.Manifest, update.Progress) (upgrade, error) {
+		panic("closed dialog downloaded an update")
+	}
+	z.about()
+	z.click("check-update", false)
+	z.click("dialog-close", false)
+	close(result)
+	z.wait("closed lookup", func() bool { return z.updates.checked })
+	if z.modal != nil || z.updates.cancel != nil || z.updates.pending != nil || z.updates.availableVersion() == "" {
+		t.Fatal("checking reopened a closed dialog or downloaded")
+	}
+}
+
 func TestAboutUpdates(t *testing.T) {
 	z := newStudio(t)
 	z.about()
 	if !z.showingAbout() {
 		t.Fatal("About did not open")
 	}
-	z.startCheck(func(_ context.Context, report update.Progress) (upgrade, error) {
+	z.updates.lookup = func(context.Context, string) (*update.Manifest, error) {
 		return nil, fmt.Errorf("untrusted URL: %w", update.ErrIntegrity)
-	})
+	}
+	z.click("check-update", false)
 	z.wait("reject unsigned update", func() bool { return z.updates.checked })
 	if z.updates.failed != update.ErrIntegrity.Error() {
 		t.Fatal("untrusted diagnostic text")
 	}
-	z.startCheck(func(_ context.Context, report update.Progress) (upgrade, error) { return nil, nil })
+	z.updates.lookup = func(context.Context, string) (*update.Manifest, error) { return nil, nil }
+	z.click("check-update", false)
 	z.wait("latest", func() bool { return z.updates.checked })
 	if z.updates.failed != "" || z.closing {
 		t.Fatal("no updates")
@@ -489,8 +581,11 @@ func TestAboutUpdates(t *testing.T) {
 	p := &pendingDouble{}
 	started := make(chan struct{})
 	proceed := make(chan struct{})
-	z.startCheck(func(ctx context.Context, report update.Progress) (upgrade, error) {
-		report(update.Manifest{Version: p.Version(), Changes: releaseEntries[0].Changes}, 25, 100)
+	z.updates.release = &update.Manifest{Version: p.Version(), Changes: releaseEntries[0].Changes, Size: 100}
+	var downloads atomic.Int32
+	z.updates.download = func(ctx context.Context, approved update.Manifest, report update.Progress) (upgrade, error) {
+		downloads.Add(1)
+		report(25, 100)
 		close(started)
 		select {
 		case <-proceed:
@@ -498,15 +593,17 @@ func TestAboutUpdates(t *testing.T) {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-	})
+	}
+	z.click("download-update", false)
 	<-started
 	z.wait("progress", func() bool { return z.updates.received == 25 })
-	z.startCheck(func(context.Context, update.Progress) (upgrade, error) { panic("duplicate update") })
+	z.startDownload(z.updates.release)
+	z.checkUpdate()
 	z.render()
 	close(proceed)
 	z.wait("verified package", func() bool { return z.updates.pending != nil })
 	z.render()
-	if !s.online() || z.closing || p.closed || p.installed || z.updates.restart {
+	if downloads.Load() != 1 || !s.online() || z.closing || p.closed || p.installed || z.updates.restart {
 		t.Fatal("update disturbed a session")
 	}
 	z.snap("full-restart-demo")

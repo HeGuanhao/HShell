@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -26,7 +27,7 @@ const (
 )
 
 type opener func(context.Context, string) (io.ReadCloser, error)
-type Progress func(release Manifest, received, total int64)
+type Progress func(received, total int64)
 
 // Latest fetches signed metadata only. It cannot create a staging file,
 // download an executable, interrupt a session or install an update.
@@ -36,16 +37,16 @@ func Latest(ctx context.Context, current string) (*Manifest, error) {
 	return discover(ctx, current, releaseKey(), openHTTPS)
 }
 
-// Check is called only by the About dialog. No credentials or connection
-// metadata are used. Installation is always limited to this exact executable.
-func Check(ctx context.Context, current string, progress Progress) (*Pending, error) {
+// Download stages only the signed release explicitly approved in About.
+// It never looks up "latest": a newer publication needs its own consent.
+func Download(ctx context.Context, current string, approved Manifest, progress Progress) (*Pending, error) {
 	target, err := os.Executable()
 	if err != nil {
 		return nil, ErrDisk
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
-	return check(ctx, current, target, releaseKey(), openHTTPS, progress)
+	return download(ctx, current, target, approved, releaseKey(), openHTTPS, progress)
 }
 
 func readSmall(ctx context.Context, openURL opener, url string, n int64) ([]byte, error) {
@@ -126,12 +127,14 @@ func discover(ctx context.Context, current string, key ed25519.PublicKey, openUR
 	return &m, nil
 }
 
-func check(ctx context.Context, current, target string, key ed25519.PublicKey, openURL opener, progress Progress) (*Pending, error) {
-	next, err := discover(ctx, current, key, openURL)
-	if err != nil || next == nil {
+func download(ctx context.Context, current, target string, m Manifest, key ed25519.PublicKey, openURL opener, progress Progress) (*Pending, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	m := *next
+	m.Changes = slices.Clone(m.Changes)
+	if newer, err := m.newer(current); err != nil || !newer || m.verify(key) != nil {
+		return nil, ErrIntegrity
+	}
 	if !strings.HasSuffix(strings.ToLower(target), ".exe") {
 		return nil, ErrDisk
 	}
@@ -140,7 +143,7 @@ func check(ctx context.Context, current, target string, key ed25519.PublicKey, o
 		return nil, ErrBusy
 	}
 	if progress != nil {
-		progress(m, 0, m.Size)
+		progress(0, m.Size)
 	}
 	f, err := newTemp(target)
 	if err != nil {
@@ -187,7 +190,7 @@ func stream(ctx context.Context, src io.Reader, dst *os.File, m Manifest, progre
 			}
 			h.Write(buf[:k])
 			if progress != nil && time.Since(last) >= 160*time.Millisecond && n < m.Size {
-				progress(m, n, m.Size)
+				progress(n, m.Size)
 				last = time.Now()
 			}
 		}
@@ -212,7 +215,7 @@ func stream(ctx context.Context, src io.Reader, dst *os.File, m Manifest, progre
 		return ErrDisk
 	}
 	if progress != nil {
-		progress(m, n, n)
+		progress(n, n)
 	}
 	return nil
 }

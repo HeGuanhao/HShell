@@ -62,6 +62,12 @@ func (a *desktop) transfer(session string, next remote.Transfer) {
 				win.SetTimer(a.hwnd, reloadTimer, 260, 0)
 			}
 		}
+		if next.Direction == "archive" {
+			title = "打包下载完成 · "
+			if next.Message != "" {
+				title = next.Message + " · "
+			}
+		}
 		a.toast(title+next.Name, false)
 	case "failed":
 		a.toast(next.Name+" · "+next.Message, true)
@@ -268,38 +274,58 @@ func (a *desktop) filterFiles() {
 	if !found {
 		f.selected = ""
 	}
-	if f.desc || f.sort != 0 {
-		slices.SortStableFunc(f.shown, func(i, j int) int {
-			l, r := f.list.Entries[i], f.list.Entries[j]
-			if (l.Kind == "dir") != (r.Kind == "dir") {
-				if l.Kind == "dir" {
-					return -1
-				}
-				return 1
-			}
-			n := 0
-			switch f.sort {
-			case 1:
-				n = cmp.Compare(l.Size, r.Size)
-			case 2:
-				n = cmp.Compare(l.Kind, r.Kind)
-			case 3:
-				n = cmp.Compare(l.Modified, r.Modified)
-			case 4:
-				n = cmp.Compare(l.Mode, r.Mode)
-			case 5:
-				n = cmp.Compare(l.Owner, r.Owner)
-			default:
-				n = strings.Compare(l.Name, r.Name)
-			}
-			if f.desc {
-				return -n
-			}
-			return n
-		})
+	// Sort the filtered indices, never the source snapshot or the tree cache.
+	keys := make([]string, 0)
+	if f.sort == 2 {
+		keys = make([]string, len(f.list.Entries))
+		for _, i := range f.shown {
+			keys[i] = fileType(f.list.Entries[i])
+		}
 	}
+	slices.SortFunc(f.shown, func(i, j int) int {
+		l, r := f.list.Entries[i], f.list.Entries[j]
+		if (l.Kind == "dir") != (r.Kind == "dir") {
+			if l.Kind == "dir" {
+				return -1
+			}
+			return 1
+		}
+		var n int
+		switch f.sort {
+		case 1:
+			if l.Kind != "dir" {
+				n = cmp.Compare(l.Size, r.Size)
+			}
+		case 2:
+			n = strings.Compare(keys[i], keys[j])
+		case 3:
+			n = cmp.Compare(l.Modified, r.Modified)
+		case 4:
+			n = strings.Compare(l.Mode, r.Mode)
+		case 5:
+			n = strings.Compare(l.Owner, r.Owner)
+		}
+		if n == 0 {
+			n = compareNames(l.Name, r.Name)
+		}
+		if f.desc {
+			return -n
+		}
+		return n
+	})
 	a.invalidate()
 }
+func (a *desktop) sortFiles(column int, desc bool) {
+	if column < 0 || column >= len(fileColumns) {
+		return
+	}
+	a.files.sort, a.files.desc = column, desc
+	if t := a.active; t != nil {
+		t.fileSort, t.fileDesc = column, desc
+	}
+	a.filterFiles()
+}
+
 func (a *desktop) currentFile() (remote.Entry, bool) {
 	f := &a.files
 	if f.selected != "" {
@@ -380,47 +406,32 @@ func (a *desktop) download(e remote.Entry) {
 		}
 	}()
 }
-func (a *desktop) fileMenu(e remote.Entry) {
-	var items []menuItem
-	if e.Kind == "dir" || e.Kind == "link" {
-		items = append(items, menuItem{"打开目录", func() { a.openFile(e) }})
-	}
-	if e.Kind != "dir" && e.Kind != "special" {
-		items = append(items, menuItem{"下载文件", func() { a.download(e) }})
-	}
-	items = append(items, menuItem{"复制路径", func() { a.copy(path.Join(a.files.list.Path, e.Name)) }}, menuItem{"重命名    F2", func() { a.fileName(e.Name) }})
-	if e.Deletable(a.files.list.Path) {
-		items = append(items, menuItem{"删除文件…    Del", func() {
-			if selected, ok := a.currentFile(); ok && selected == e {
-				a.requestDeleteFile()
-			}
-		}})
-	}
-	a.menu(items...)
-}
-
-func (a *desktop) deletionTarget() (remote.Entry, bool) {
+func (a *desktop) selectedTarget() (remote.Entry, bool) {
 	f := &a.files
 	if !a.active.online() || f.loading || f.tasks || a.prefs.Folded || f.editingPath {
 		return remote.Entry{}, false
 	}
 	e, ok := a.currentFile()
-	return e, ok && e.Deletable(f.list.Path)
+	return e, ok && e.SafeTarget(f.list.Path)
 }
 
 func (a *desktop) requestDeleteFile() {
-	e, ok := a.deletionTarget()
+	e, ok := a.selectedTarget()
 	if !ok || a.modal != nil {
 		return
 	}
-	a.display(&popup{kind: "delete-file", title: "删除远程文件", icon: "Trash2", tab: a.active, dir: a.files.list.Path, entry: e}, "terminal")
+	title := "删除远程文件"
+	if e.Kind == "dir" {
+		title = "删除远程空文件夹"
+	}
+	a.display(&popup{kind: "delete-file", title: title, icon: "Trash2", tab: a.active, dir: a.files.list.Path, entry: e}, "terminal")
 }
 
 func (a *desktop) applyDeleteFile(d *popup) {
 	if a.modal != d || d.kind != "delete-file" || d.busy {
 		return
 	}
-	e, ok := a.deletionTarget()
+	e, ok := a.selectedTarget()
 	if !ok || a.active != d.tab || a.files.list.Path != d.dir || e != d.entry {
 		a.dismiss()
 		a.toast("会话、目录或文件已变化，请重新选择", true)
@@ -429,7 +440,14 @@ func (a *desktop) applyDeleteFile(d *popup) {
 	d.busy = true
 	a.invalidate()
 	go func() {
-		err := a.remote.DeleteFile(d.tab.id, d.dir, d.entry)
+		var err error
+		title := "已删除远程文件 · "
+		if d.entry.Kind == "dir" {
+			title = "已删除空文件夹 · "
+			err = a.remote.DeleteEmptyDir(d.tab.id, d.dir, d.entry)
+		} else {
+			err = a.remote.DeleteFile(d.tab.id, d.dir, d.entry)
+		}
 		a.post(func() {
 			if a.modal == d {
 				a.dismiss()
@@ -437,7 +455,7 @@ func (a *desktop) applyDeleteFile(d *popup) {
 			if err != nil {
 				a.warn(err)
 			} else {
-				a.toast("已删除远程文件 · "+d.entry.Name, false)
+				a.toast(title+d.entry.Name, false)
 			}
 			if d.tab == a.active && a.files.list.Path == d.dir {
 				a.files.selected = ""
@@ -525,7 +543,11 @@ func (a *desktop) drawFiles(r rect) {
 	})
 	fieldTool("up", "ArrowUp", "上级目录", usable && f.list.Path != "/", a.fileUp)
 	fieldTool("homeDir", "House", "主目录", t.online(), func() { a.loadFiles(".", "go") })
-	pr := rect{x + 4, y + 6, r.right() - x - 275, 27}
+	wideTools := r.w >= 800
+	pr := rect{x + 4, y + 6, r.right() - x - 333, 27}
+	if wideTools {
+		pr.w -= 58
+	}
 	compact := pr.w < 180
 	if compact {
 		pr.w += 72
@@ -559,18 +581,24 @@ func (a *desktop) drawFiles(r rect) {
 			x += 65
 		}
 	}
+	if wideTools {
+		fieldTool("new-file", "SquarePlus", "新建空白文件", usable, a.newFile)
+		fieldTool("edit-file", "SquarePen", "编辑文本 · F4", usable && has && selected.RegularFile(f.list.Path), func() { a.openDocument(selected, "", true, "") })
+	}
 	fieldTool("mkdir", "FolderPlus", "新建文件夹", usable, func() { a.fileName("") })
 	var remove func()
-	if _, ok := a.deletionTarget(); ok {
+	if _, ok := a.selectedTarget(); ok {
 		remove = a.requestDeleteFile
 	}
-	a.tool("delete-file", rect{x, y + 6, 27, 27}, "Trash2", "删除所选文件 · Del", red, remove)
+	a.tool("delete-file", rect{x, y + 6, 27, 27}, "Trash2", "删除所选文件或空文件夹 · Del", red, remove)
 	x += 29
 	eye := "EyeOff"
 	if a.prefs.ShowHidden {
 		eye = "Eye"
 	}
 	fieldTool("hidden", eye, "切换隐藏文件", t.online(), func() { a.prefs.ShowHidden = !a.prefs.ShowHidden; a.filterFiles(); a.prefsChanged() })
+	fieldTool("sort-files", "ArrowDownUp", "排序方式", usable, func() { a.menu(a.sortChoices()...) })
+	fieldTool("more-files", "Ellipsis", "更多文件操作", usable, a.moreFileActions)
 	y += 40
 	area := rect{r.x, y, r.w, r.bottom() - y}
 	if !a.prefs.NoTree {

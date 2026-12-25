@@ -30,6 +30,9 @@ func (a *desktop) field(key string, r rect, initial, placeholder string, fg, bg 
 		if secret {
 			flags |= win.ES_PASSWORD
 		}
+		if key == "document" {
+			flags = win.WS_CHILD | win.WS_TABSTOP | win.WS_VSCROLL | win.WS_HSCROLL | win.ES_MULTILINE | win.ES_AUTOVSCROLL | win.ES_AUTOHSCROLL | win.ES_WANTRETURN
+		}
 		if key == "notices" {
 			flags = win.WS_CHILD | win.WS_TABSTOP | win.WS_VSCROLL | win.ES_MULTILINE | win.ES_AUTOVSCROLL | win.ES_READONLY
 		}
@@ -44,6 +47,12 @@ func (a *desktop) field(key string, r rect, initial, placeholder string, fg, bg 
 		limit := uintptr(4096)
 		if key == "command" || key == "secret" || key == "notices" {
 			limit = 65536
+		}
+		if key == "document" {
+			limit = 1<<20 - 1
+		}
+		if key == "mode" {
+			limit = 3
 		}
 		if key == "query" || key == "filter" {
 			limit = 128
@@ -112,7 +121,7 @@ func isDialogField(name string) bool {
 func (a *desktop) focus(key string) {
 	if f := a.fields[key]; f != nil && f.shown {
 		win.SetFocus(f.hwnd)
-		if key != "command" && key != "notices" {
+		if key != "command" && key != "notices" && key != "document" {
 			win.SendMessage(f.hwnd, win.EM_SETSEL, 0, ^uintptr(0))
 		}
 		return
@@ -183,6 +192,13 @@ func (a *desktop) changed(hwnd win.HWND) {
 		}
 	}
 	switch key {
+	case "mode":
+		if d := a.modal; d != nil && d.kind == "permissions" && !d.busy {
+			if mode, ok := parsePermissions(a.value("mode")); ok {
+				d.perm = mode
+			}
+			a.invalidate()
+		}
 	case "lookup":
 		if a.modal != nil {
 			a.modal.top = 0
@@ -214,32 +230,67 @@ func (a *desktop) clearModalFields() {
 }
 
 type menuItem struct {
-	title string
-	do    func()
+	title   string
+	do      func()
+	sub     []menuItem
+	checked bool
+}
+
+func menuAction(title string, fn func()) menuItem      { return menuItem{title: title, do: fn} }
+func submenu(title string, items ...menuItem) menuItem { return menuItem{title: title, sub: items} }
+
+// Every command in a native popup, including the nested ones, has a unique
+// index. Windows frees attached submenus when the owner menu is destroyed.
+func createMenuTree(items []menuItem, actions *[]func()) win.HMENU {
+	menu := win.CreatePopupMenu()
+	if menu == 0 {
+		return 0
+	}
+	for _, item := range items {
+		var flags, id uintptr
+		switch {
+		case item.title == "":
+			flags = menuSeparator
+		case len(item.sub) > 0:
+			sub := createMenuTree(item.sub, actions)
+			if sub == 0 {
+				win.DestroyMenu(menu)
+				return 0
+			}
+			flags, id = menuPopup, uintptr(sub)
+		case item.do == nil:
+			flags = menuGray
+		default:
+			*actions = append(*actions, item.do)
+			id = uintptr(len(*actions))
+		}
+		if item.checked {
+			flags |= menuChecked
+		}
+		if !appendNative(menu, flags, id, item.title) {
+			if flags&menuPopup != 0 {
+				win.DestroyMenu(win.HMENU(id))
+			}
+			win.DestroyMenu(menu)
+			return 0
+		}
+	}
+	return menu
 }
 
 func (a *desktop) menu(items ...menuItem) {
 	defer a.nativeLoop()()
-	menu := win.CreatePopupMenu()
+	var actions []func()
+	menu := createMenuTree(items, &actions)
 	if menu == 0 {
 		return
 	}
 	defer win.DestroyMenu(menu)
-	appendMenu := user.NewProc("AppendMenuW")
-	for i, item := range items {
-		flag := uintptr(0)
-		if item.title == "" {
-			flag = 0x800
-		} else if item.do == nil {
-			flag = 1
-		}
-		appendMenu.Call(uintptr(menu), flag, uintptr(i+1), uintptr(unsafe.Pointer(wide(item.title))))
-	}
 	var p win.POINT
 	win.GetCursorPos(&p)
 	command := int(win.TrackPopupMenu(menu, 0x100|0x80|0x02, p.X, p.Y, 0, a.hwnd, nil))
-	if command > 0 && command <= len(items) && items[command-1].do != nil && !a.closing {
-		items[command-1].do()
+	if command > 0 && command <= len(actions) && !a.closing {
+		actions[command-1]()
 	}
 }
 

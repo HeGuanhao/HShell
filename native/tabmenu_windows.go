@@ -130,7 +130,7 @@ func (a *desktop) tabContext(t *sessionTab) {
 		items = append(items, item)
 	}
 	a.menu(append(items, menuItem{},
-		menuItem{"再开一个会话", func() { a.reconnectCopy(t) }},
-		menuItem{"关闭标签", func() { a.closeTab(t, true) }},
+		menuAction("再开一个会话", func() { a.reconnectCopy(t) }),
+		menuAction("关闭标签", func() { a.closeTab(t, true) }),
 	)...)
 }

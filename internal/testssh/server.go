@@ -54,7 +54,7 @@ func Start(allowed ssh.PublicKey) (*Server, error) {
 	}
 	s := &Server{Listener: listener, Password: rand.Text(), Port: listener.Addr().(*net.TCPAddr).Port,
 		Fingerprint: ssh.FingerprintSHA256(signer.PublicKey()), Sizes: make(chan [2]int, 64), Inputs: make(chan string, 16),
-		fs: sftp.InMemHandler(), conns: map[net.Conn]bool{}}
+		fs: memoryFS(), conns: map[net.Conn]bool{}}
 	s.config = &ssh.ServerConfig{PasswordCallback: func(c ssh.ConnMetadata, p []byte) (*ssh.Permissions, error) {
 		if c.User() == "demo" && subtle.ConstantTimeCompare(p, []byte(s.Password)) == 1 {
 			return nil, nil

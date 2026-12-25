@@ -19,15 +19,14 @@ type upgrade interface {
 }
 
 type updateUI struct {
-	available        string
+	lookup           func(context.Context, string) (*update.Manifest, error)
+	download         func(context.Context, update.Manifest, update.Progress) (upgrade, error)
 	release          *update.Manifest
 	askRestart       bool
-	probed           bool
 	cancel           context.CancelFunc
 	pending          upgrade
 	checked, restart bool
 	failed           string
-	version          string
 	received, total  int64
 }
 
@@ -119,20 +118,28 @@ func (a *desktop) about() {
 }
 func (a *desktop) showingAbout() bool { return a.modal != nil && a.modal.kind == "about" }
 
-// A real launch performs one background lookup, after the first paint.
-// The version label is retained for the lifetime of the process. No reminder
-// or polling timer is scheduled and no update is staged without a click.
-func (a *desktop) checkAtStartup(lookup func(context.Context, string) (*update.Manifest, error)) {
+// Automatic and manual checks share this metadata-only path. Only the
+// separate download action can create a pending installer.
+func (a *desktop) checkAtStartup() {
+	if !a.updates.checked {
+		a.checkUpdate()
+	}
+}
+
+func (a *desktop) checkUpdate() {
 	u := &a.updates
-	if u.probed || u.checked || u.cancel != nil || u.pending != nil || a.closing {
+	if u.cancel != nil || u.pending != nil || a.closing || a.exiting {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	u.probed = true
 	u.cancel = cancel
+	u.checked, u.failed, u.release = false, "", nil
+	u.received, u.total = 0, 0
+	a.refreshVersionLabel()
+	a.invalidate()
 	go func() {
 		defer cancel()
-		newer, err := lookup(ctx, version)
+		newer, err := u.lookup(ctx, version)
 		a.post(func() {
 			u.cancel = nil
 			u.checked = true
@@ -140,26 +147,33 @@ func (a *desktop) checkAtStartup(lookup func(context.Context, string) (*update.M
 				u.failed = updateMessage(err)
 			} else if newer != nil {
 				u.release = newer
-				u.available = newer.Version
-				if a.showingAbout() {
-					a.modal.top = 0
-				}
-				a.refreshVersionLabel()
 				if !a.hidden && a.modal == nil && a.notice == "" {
 					a.toast(u.notification(), false)
 					win.SetTimer(a.hwnd, toastTimer, 8500, 0)
 				}
 			}
+			if a.showingAbout() {
+				a.down = ""
+				a.modal.top = 0
+			}
+			a.refreshVersionLabel()
 			a.invalidate()
 		})
 	}()
 }
 
-func (u *updateUI) notification() string {
-	if u.available == "" || u.release == nil {
+func (u *updateUI) availableVersion() string {
+	if u.release == nil || u.pending != nil || u.cancel != nil || u.failed != "" {
 		return ""
 	}
-	return "发现新版 v" + u.available + "    " + u.release.Summary() + "    查看详情  ›"
+	return u.release.Version
+}
+
+func (u *updateUI) notification() string {
+	if u.availableVersion() == "" {
+		return ""
+	}
+	return "发现新版 v" + u.release.Version + "    " + u.release.Summary() + "    查看详情  ›"
 }
 
 func updateMessage(err error) string {
@@ -171,37 +185,32 @@ func updateMessage(err error) string {
 	return update.ErrNetwork.Error()
 }
 
-func (a *desktop) checkUpdate() {
-	a.startCheck(func(ctx context.Context, progress update.Progress) (upgrade, error) {
-		p, err := update.Check(ctx, version, progress)
-		if p == nil {
-			return nil, err
-		}
-		return p, nil
-	})
+func downloadUpgrade(ctx context.Context, approved update.Manifest, progress update.Progress) (upgrade, error) {
+	p, err := update.Download(ctx, version, approved, progress)
+	if p == nil {
+		return nil, err
+	}
+	return p, err
 }
 
-func (a *desktop) startCheck(check func(context.Context, update.Progress) (upgrade, error)) {
+// The button captures the displayed manifest. A stale click from a previous
+// check, a hidden dialog or a second click cannot authorize another download.
+func (a *desktop) startDownload(approved *update.Manifest) {
 	u := &a.updates
-	if u.cancel != nil || u.pending != nil || a.closing {
+	if approved == nil || approved != u.release || u.availableVersion() == "" || !a.showingAbout() || a.hidden || a.closing || a.exiting {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	*u = updateUI{cancel: cancel, probed: true, available: u.available, release: u.release}
+	u.cancel = cancel
+	u.received, u.total = 0, approved.Size
+	a.down = ""
+	a.refreshVersionLabel()
 	a.invalidate()
 	go func() {
 		defer cancel()
-		p, err := check(ctx, func(m update.Manifest, n, total int64) {
+		p, err := u.download(ctx, *approved, func(n, total int64) {
 			a.post(func() {
-				if u.release == nil || u.release.Version != m.Version {
-					u.release = &m
-					u.available = m.Version
-					if a.showingAbout() {
-						a.modal.top = 0
-					}
-					a.refreshVersionLabel()
-				}
-				u.version, u.received, u.total = m.Version, n, total
+				u.received, u.total = n, total
 				if a.showingAbout() {
 					a.invalidate()
 				}
@@ -212,7 +221,7 @@ func (a *desktop) startCheck(check func(context.Context, update.Progress) (upgra
 		delivered := make(chan struct{})
 		a.post(func() {
 			close(delivered)
-			a.finishCheck(p, err)
+			a.finishDownload(p, err)
 		})
 		select {
 		case <-delivered:
@@ -228,10 +237,12 @@ func (a *desktop) startCheck(check func(context.Context, update.Progress) (upgra
 	}()
 }
 
-func (a *desktop) finishCheck(p upgrade, err error) {
+func (a *desktop) finishDownload(p upgrade, err error) {
 	u := &a.updates
 	u.cancel = nil
-	u.checked = true
+	if err == nil && (p == nil || u.release == nil || p.Version() != u.release.Version) {
+		err = update.ErrIntegrity
+	}
 	if err != nil {
 		if p != nil {
 			p.Close()
@@ -240,23 +251,12 @@ func (a *desktop) finishCheck(p upgrade, err error) {
 		if !a.showingAbout() {
 			a.toast(u.failed, true)
 		}
-	} else if p != nil {
+	} else {
 		u.pending = p
-		u.available = ""
-		a.refreshVersionLabel()
 		u.askRestart = true
 		a.offerRestart()
-	} else {
-		u.available = ""
-		u.release = nil
-		if a.showingAbout() {
-			a.modal.top = 0
-		}
-		a.refreshVersionLabel()
-		if !a.showingAbout() {
-			a.toast("当前已是最新版本", false)
-		}
 	}
+	a.refreshVersionLabel()
 	a.invalidate()
 }
 
@@ -314,21 +314,23 @@ func (a *desktop) drawAbout(r rect) {
 	c.text(rect{x + 74, y + 37, 341, 24}, "开发者  "+developer+"      ·      Windows x64", 13, normal, label, left)
 	box := rect{x, y + 83, r.w - 48, 99}
 	c.box(box, rail, border, 7)
-	title, subtitle, detail := "版本更新", "每次启动自动检查，点击更新后才下载。", "下载完成后会询问是否立即重启。选择稍后可继续工作。"
+	title, subtitle, detail := "版本更新", "启动时和手动检查时只获取版本信息与更新说明。", "发现新版后，由你决定是否下载。下载完成后会单独询问是否重启。"
 	icon, tint := "ShieldCheck", blue
 	caption, button, fn := "检查更新", "RefreshCw", a.checkUpdate
+	actionID, later := "check-update", "关闭"
 	switch {
 	case u.pending != nil:
 		title, subtitle, detail = "v"+u.pending.Version()+" 已验证，是否现在重启 HShell？", a.restartImpact(), "选择“稍后”可继续使用，正常退出时安装，不会自动重启。"
 		icon, tint = "CheckCircle2", green
 		caption, button, fn = "现在重启", "RotateCcw", a.restartForUpdate
+		actionID, later = "restart-update", "稍后"
 	case u.cancel != nil:
 		caption, fn = "检查中…", nil
-		title, subtitle, detail = "正在检查新版本…", "正在连接 GitHub Releases。", "关闭此窗口不会中断检查。"
+		title, subtitle, detail = "正在检查新版本…", "正在获取版本和更新说明。", "检查不会下载或安装更新。"
 		icon = "RefreshCw"
 		if u.total > 0 {
 			caption = "下载中…"
-			title = "正在下载 v" + u.version
+			title = "正在下载 v" + u.release.Version
 			subtitle = fmt.Sprintf("%.1f / %.1f MiB    %d%%", float64(u.received)/(1<<20), float64(u.total)/(1<<20), u.received*100/u.total)
 			detail = ""
 			track := rect{box.x + 42, box.y + 71, box.w - 64, 6}
@@ -340,11 +342,19 @@ func (a *desktop) drawAbout(r rect) {
 		}
 	case u.failed != "":
 		icon, tint = "TriangleAlert", red
-		title, subtitle, detail = "未能更新", u.failed, "当前程序和已有连接不受影响。"
+		title, subtitle, detail = "检查更新失败", u.failed, "当前程序和已有连接不受影响。"
+		if u.total > 0 {
+			title = "下载更新失败"
+		}
 		caption = "重新检查"
-	case u.available != "":
-		title, subtitle, detail = "发现 HShell v"+u.available, u.release.Summary(), "下载完成后会询问是否立即重启。选择稍后可继续工作。"
-		icon, caption, button = "ArrowDownToLine", "立即更新", "Download"
+	case u.availableVersion() != "":
+		approved := u.release
+		title = fmt.Sprintf("是否下载 HShell v%s 更新？（%.2f MiB）", approved.Version, float64(approved.Size)/(1<<20))
+		subtitle = approved.Summary()
+		detail = "选择“暂不更新”不会下载或安装。下载完成后会单独询问是否重启。"
+		icon, caption, button = "ArrowDownToLine", "下载更新", "Download"
+		actionID, later = "download-update", "暂不更新"
+		fn = func() { a.startDownload(approved) }
 	case u.checked:
 		title, subtitle, detail = "当前已是最新版本", "HShell v"+version+"   ·   Windows x64", "更新清单已通过签名验证。"
 		icon, tint = "CheckCircle2", green
@@ -358,9 +368,8 @@ func (a *desktop) drawAbout(r rect) {
 	by := r.bottom() - 50
 	c.fill(rect{r.x + 1, by - 12, r.w - 2, 1}, border)
 	a.link("release-history", rect{x - 5, by, 133, 33}, "全部版本日志", "Clock3", blue, a.releaseHistory)
-	actionID, later := "check-update", "关闭"
-	if u.pending != nil {
-		actionID, later = "restart-update", "稍后"
+	if actionID == "download-update" {
+		a.link("recheck-update", rect{r.right() - 355, by, 103, 33}, "重新检查", "RefreshCw", label, a.checkUpdate)
 	}
 	a.button("close-about", rect{r.right() - 243, by, 82, 33}, later, "", false, a.dismiss)
 	a.button(actionID, rect{r.right() - 151, by, 127, 33}, caption, button, true, fn)

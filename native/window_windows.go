@@ -25,7 +25,7 @@ import (
 
 const (
 	appName        = "HShell"
-	version        = "1.1.1"
+	version        = "1.2.0"
 	appClass       = "HShell.Desktop.1"
 	appMutex       = "Local\\HShell.3d9045c6-8ba2-4517-9bf3-098439fa80d3"
 	wmWork         = 0x8000 + 40
@@ -197,7 +197,8 @@ func newDesktop(root string) (*desktop, error) {
 	}
 	prefs, prefErr := readPrefs(root)
 	a := &desktop{root: root, inst: win.GetModuleHandle(nil), book: book, profiles: book.List(), prefs: prefs, savedPrefs: prefs, prefsError: prefErr,
-		fields: map[string]*field{}, work: make(chan func(), 256), done: make(chan struct{})}
+		updates: updateUI{lookup: update.Latest, download: downloadUpgrade},
+		fields:  map[string]*field{}, work: make(chan func(), 256), done: make(chan struct{})}
 	a.remote = remote.New(book, func(e remote.Event) { a.post(func() { a.receive(e) }) })
 	return a, nil
 }
@@ -219,7 +220,7 @@ func (a *desktop) run(show, withTray bool) error {
 	if show {
 		win.ShowWindow(hwnd, win.SW_SHOWNORMAL)
 		win.UpdateWindow(hwnd)
-		a.checkAtStartup(update.Latest)
+		a.checkAtStartup()
 	}
 	var msg win.MSG
 	for {
@@ -479,6 +480,13 @@ func (a *desktop) quit() {
 	}
 	a.exiting = true
 	defer func() { a.exiting = false }()
+	if d := a.modal; d != nil && d.busy && d.doc != nil {
+		a.toast("正在保存文件，请稍后退出", true)
+		return
+	}
+	if a.unsavedDocument() && !a.confirm("退出 HShell", "当前文件有尚未保存的修改，确定放弃修改并退出吗？") {
+		return
+	}
 	// The update dialog already describes the affected sessions and transfers.
 	if n := a.remote.Count(); n > 0 && !a.updates.restart {
 		if a.hidden {

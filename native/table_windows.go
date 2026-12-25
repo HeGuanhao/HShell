@@ -30,6 +30,74 @@ func fileSymbol(e remote.Entry) string {
 
 var kinds = map[string]string{"dir": "文件夹", "link": "符号链接", "file": "文件", "special": "特殊文件"}
 
+var fileColumns = []string{"文件名", "大小", "类型", "修改时间", "权限", "用户 / 组"}
+
+func fileType(e remote.Entry) string {
+	if e.Kind != "file" {
+		return kinds[e.Kind]
+	}
+	ext := path.Ext(e.Name)
+	if ext == e.Name || len(ext) < 2 || len(ext) > 10 {
+		return "文件"
+	}
+	switch strings.ToLower(ext) {
+	case ".txt":
+		return "文本文档"
+	case ".conf", ".cfg", ".ini":
+		return "配置文件"
+	case ".log":
+		return "日志文件"
+	case ".yaml", ".yml":
+		return "YAML 文件"
+	case ".sh":
+		return "Shell 脚本"
+	case ".py":
+		return "Python 脚本"
+	}
+	return strings.ToUpper(ext[1:]) + " 文件"
+}
+
+// Compare digit runs by length and value, without integer overflow or a
+// lower-case allocation on every comparison (e.g. app-2 before app-10).
+func compareNames(a, b string) int {
+	originalA, originalB := a, b
+	for len(a) > 0 && len(b) > 0 {
+		x, y := a[0], b[0]
+		if x >= '0' && x <= '9' && y >= '0' && y <= '9' {
+			i, j := 1, 1
+			for i < len(a) && a[i] >= '0' && a[i] <= '9' {
+				i++
+			}
+			for j < len(b) && b[j] >= '0' && b[j] <= '9' {
+				j++
+			}
+			p, q := strings.TrimLeft(a[:i], "0"), strings.TrimLeft(b[:j], "0")
+			if len(p) != len(q) {
+				return len(p) - len(q)
+			}
+			if n := strings.Compare(p, q); n != 0 {
+				return n
+			}
+			a, b = a[i:], b[j:]
+			continue
+		}
+		if x >= 'A' && x <= 'Z' {
+			x += 'a' - 'A'
+		}
+		if y >= 'A' && y <= 'Z' {
+			y += 'a' - 'A'
+		}
+		if x != y {
+			return int(x) - int(y)
+		}
+		a, b = a[1:], b[1:]
+	}
+	if len(a) != len(b) {
+		return len(a) - len(b)
+	}
+	return strings.Compare(originalA, originalB)
+}
+
 func (a *desktop) drawTable(r rect) {
 	c, f := &a.c, &a.files
 	level := c.clip(r)
@@ -54,13 +122,18 @@ func (a *desktop) drawTable(r rect) {
 		widths[0] -= n
 	}
 	x := r.x
-	for i, name := range []string{"文件名", "大小", "类型", "修改时间", "权限", "用户 / 组"} {
+	for i, name := range fileColumns {
 		w := widths[i]
 		if w == 0 {
 			continue
 		}
 		box := rect{x, r.y, w, 27}
-		c.text(box.pad(11, 0), name, 12, normal, label, left)
+		tint := label
+		if i == f.sort {
+			tint = blue
+			c.fill(box, pale)
+		}
+		c.text(box.pad(11, 0), name, 12, normal, tint, left)
 		c.fill(rect{box.right() - 1, r.y + 7, 1, 13}, border)
 		if i == f.sort {
 			icon := "ChevronUp"
@@ -70,19 +143,23 @@ func (a *desktop) drawTable(r rect) {
 			c.symbol(rect{x + c.measure(name, 12, normal) + 15, r.y + 7, 13, 13}, icon, blue)
 		}
 		if a.active.online() {
-			a.area("sort"+name, box, "按"+name+"排序", func() {
-				if f.sort == i {
-					f.desc = !f.desc
-				} else {
-					f.sort = i
-					f.desc = false
-				}
-				a.filterFiles()
-			})
+			desc := f.sort == i && !f.desc
+			dir := "升序"
+			if desc {
+				dir = "降序"
+			}
+			a.area("sort"+name, box, "按"+name+dir+"排列", func() { a.sortFiles(i, desc) }).menu = func() { a.menu(a.sortChoices()...) }
 		}
 		x += w
 	}
 	body := rect{r.x, r.y + 28, r.w, r.h - 28}
+	if a.active.online() && f.list.Path != "" && !f.loading {
+		a.area("files-blank", body, "", func() { f.selected = ""; a.invalidate() }).menu = func() {
+			f.selected = ""
+			a.invalidate()
+			a.fileMenu(remote.Entry{})
+		}
+	}
 	if !a.active.online() || len(f.shown) == 0 || f.error != "" {
 		msg := "此目录为空"
 		switch {
@@ -112,7 +189,7 @@ func (a *desktop) drawTable(r rect) {
 			c.fill(row, 0xf3f8ff)
 		}
 		c.fill(rect{r.x, y + 28, r.w, 1}, 0xf0f3f8)
-		kind := kinds[e.Kind]
+		kind := fileType(e)
 		tint := dim
 		size := pretty(e.Size)
 		if e.Kind == "dir" {
@@ -183,12 +260,19 @@ func (a *desktop) drawTransfers(r rect) {
 		if j.Direction == "upload" {
 			icon, color = "ArrowUp", green
 		}
+		if j.Direction == "archive" {
+			icon = "FileArchive"
+		}
 		c.symbol(rect{r.x + 15, y + 17, 18, 18}, icon, color)
 		w := r.w * 39 / 100
 		c.text(rect{r.x + 45, y + 3, w - 53, 23}, j.Name, 13, bold, textColor, left)
 		c.text(rect{r.x + 45, y + 26, w - 53, 21}, j.host+" · "+j.Remote, 11, normal, dim, left)
 		length := r.w * 28 / 100
-		c.text(rect{r.x + w, y + 5, length, 23}, pretty(j.Completed)+" / "+pretty(j.Total), 12, normal, label, left)
+		amount := pretty(j.Completed) + " / " + pretty(j.Total)
+		if j.Direction == "archive" {
+			amount = "已打包 " + pretty(j.Completed)
+		}
+		c.text(rect{r.x + w, y + 5, length, 23}, amount, 12, normal, label, left)
 		bar := rect{r.x + w, y + 33, length, 5}
 		c.fill(bar, faint)
 		done := clamp(int(float64(j.Completed)*float64(length)/float64(max(1, j.Total))), 0, length)
@@ -196,10 +280,16 @@ func (a *desktop) drawTransfers(r rect) {
 		switch j.State {
 		case "done":
 			status = "已完成"
+			if j.Message != "" {
+				status += " · " + j.Message
+			}
 			done = length
 			color = green
 		case "running":
 			status = "传输中"
+			if j.Direction == "archive" {
+				status = "正在打包"
+			}
 			if j.Total > 0 {
 				status = fmt.Sprintf("传输中 · %.0f%%", float64(j.Completed)*100/float64(j.Total))
 			}

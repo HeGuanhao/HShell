@@ -25,6 +25,7 @@ type Entry struct {
 	Modified int64  `json:"modified"`
 	Mode     string `json:"mode"`
 	Owner    string `json:"owner"`
+	Perm     uint32 `json:"perm"`
 }
 
 type Listing struct {
@@ -168,7 +169,7 @@ func (m *Manager) List(id, dir string) (Listing, error) {
 }
 
 func fileEntry(f fs.FileInfo) Entry {
-	entry := Entry{Name: f.Name(), Kind: "file", Size: f.Size(), Modified: f.ModTime().UnixMilli(), Mode: f.Mode().String()}
+	entry := Entry{Name: f.Name(), Kind: "file", Size: f.Size(), Modified: f.ModTime().UnixMilli(), Mode: f.Mode().String(), Perm: uint32(f.Mode().Perm())}
 	switch {
 	case f.IsDir():
 		entry.Kind = "dir"
@@ -184,8 +185,12 @@ func fileEntry(f fs.FileInfo) Entry {
 }
 
 // Only accept a single, unambiguous name from a canonical directory listing.
-func (e Entry) Deletable(dir string) bool {
-	if e.Kind != "file" || !validName(e.Name) || checkPath(dir) != nil || dir != path.Clean(dir) || len(dir)+len(e.Name) > 32767 {
+func (e Entry) RegularFile(dir string) bool {
+	return e.Kind == "file" && e.SafeTarget(dir)
+}
+
+func (e Entry) SafeTarget(dir string) bool {
+	if (e.Kind != "file" && e.Kind != "dir") || !validName(e.Name) || checkPath(dir) != nil || dir != path.Clean(dir) || len(dir)+len(e.Name) > 32767 {
 		return false
 	}
 	unsafe := func(r rune) bool {
@@ -212,24 +217,11 @@ func (w fileDeleteWriter) Write(p []byte) (int, error) {
 
 func (s *session) deleteFile(ctx context.Context, dir string, expected Entry) error {
 	target := path.Join(dir, expected.Name)
-	s.jobsMu.Lock()
-	if s.deleting != "" {
-		s.jobsMu.Unlock()
-		return errors.New("请等待上一次删除完成")
+	unlock, err := s.reserveChange(target)
+	if err != nil {
+		return err
 	}
-	for _, j := range s.jobs {
-		if j.remote == target {
-			s.jobsMu.Unlock()
-			return errors.New("该文件正在传输，请等待传输完成")
-		}
-	}
-	s.deleting = target
-	s.jobsMu.Unlock()
-	defer func() {
-		s.jobsMu.Lock()
-		s.deleting = ""
-		s.jobsMu.Unlock()
-	}()
+	defer unlock()
 
 	channel, err := s.client.NewSession()
 	if err != nil {
@@ -254,25 +246,14 @@ func (s *session) deleteFile(ctx context.Context, dir string, expected Entry) er
 		return err
 	}
 	defer c.Close()
-	canonical, err := c.RealPath(dir)
-	if err != nil || canonical != dir {
-		return errors.New("远程目录已变化或无法访问，请刷新后重试")
-	}
-	info, err := c.Lstat(target)
-	if err != nil {
-		return fmt.Errorf("无法核对文件，请刷新目录: %w", err)
-	}
-	if fileEntry(info) != expected {
-		return errors.New("文件信息已变化，已取消删除，请刷新后重新选择")
-	}
-	if err := ctx.Err(); err != nil {
+	if _, err = verifyEntry(ctx, c, dir, expected); err != nil {
 		return err
 	}
 	return c.Remove(target)
 }
 
 func (m *Manager) DeleteFile(id, dir string, expected Entry) error {
-	if !expected.Deletable(dir) {
+	if !expected.RegularFile(dir) {
 		return errors.New("仅可删除当前目录中名称有效的普通文件")
 	}
 	s, err := m.ready(id)
@@ -297,28 +278,34 @@ func available(c *sftp.Client, p string) error {
 }
 
 func (m *Manager) Mkdir(id, dir, name string) error {
-	if !validName(name) || checkPath(dir) != nil {
-		return errors.New("目录名或路径无效")
-	}
-	_, err := fileOp(m, id, func(_ context.Context, c *sftp.Client) (bool, error) {
-		return true, c.Mkdir(path.Join(dir, name))
+	return m.change(id, dir, Entry{Name: name, Kind: "dir"}, func(ctx context.Context, c *sftp.Client, target string) error {
+		if err := verifyCanonicalPath(ctx, c, dir); err != nil {
+			return err
+		}
+		return c.Mkdir(target)
 	})
-	return err
 }
 
 func (m *Manager) Rename(id, dir, from, to string) error {
-	if !validName(from) || !validName(to) || checkPath(dir) != nil {
+	source := Entry{Name: from, Kind: "file"}
+	if !source.SafeTarget(dir) || !(Entry{Name: to, Kind: "file"}).SafeTarget(dir) {
 		return errors.New("文件名或路径无效")
 	}
 	if from == to {
 		return nil
 	}
-	_, err := fileOp(m, id, func(_ context.Context, c *sftp.Client) (bool, error) {
-		target := path.Join(dir, to)
-		if err := available(c, target); err != nil {
-			return false, err
+	target := path.Join(dir, to)
+	// Reserve both paths, including their children if a directory is renamed.
+	return m.change(id, dir, source, func(ctx context.Context, c *sftp.Client, original string) error {
+		if err := verifyCanonicalPath(ctx, c, dir); err != nil {
+			return err
 		}
-		return true, c.Rename(path.Join(dir, from), target)
-	})
-	return err
+		if err := available(c, target); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return c.Rename(original, target)
+	}, target)
 }

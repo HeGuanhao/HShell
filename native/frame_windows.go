@@ -266,7 +266,7 @@ func (a *desktop) drawToolbar() {
 		a.tool("tabs", rect{x, 8, 28, 28}, "Ellipsis", "所有会话", label, func() {
 			var entries []menuItem
 			for _, tab := range a.tabs {
-				entries = append(entries, menuItem{strings.ReplaceAll(tab.p.Name, "&", "&&"), func() { a.activate(tab) }})
+				entries = append(entries, menuAction(strings.ReplaceAll(tab.p.Name, "&", "&&"), func() { a.activate(tab) }))
 			}
 			a.menu(entries...)
 		})
@@ -321,7 +321,7 @@ func (a *desktop) drawWelcome(r rect) {
 	}
 	c.logo(&c.homeLogo, x, y, 39)
 	c.text(rect{x + 54, y - 4, width - 54, 47}, appName, 31, bold, white, left)
-	if v := a.updates.available; v != "" {
+	if v := a.updates.availableVersion(); v != "" {
 		caption := "发现新版 v" + v
 		flag := rect{x + 180, y + 6, min(c.measure(caption, 13, bold)+49, width-180), 28}
 		if flag.w > 103 {

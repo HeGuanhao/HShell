@@ -19,11 +19,12 @@ import (
 )
 
 type fixture struct {
-	key         ed25519.PublicKey
-	body        []byte
-	metadata    []byte
-	binaryOpens int
-	fallback    bool
+	key           ed25519.PublicKey
+	body          []byte
+	metadata      []byte
+	metadataOpens int
+	binaryOpens   int
+	fallback      bool
 }
 
 func signed(t *testing.T, data []byte, version string) *fixture {
@@ -53,6 +54,7 @@ func (f *fixture) open(ctx context.Context, path string) (io.ReadCloser, error) 
 	case apiURL + "latest", apiURL + "tags/v1.1.0":
 		return io.NopCloser(strings.NewReader(`{"assets":[{"id":1,"name":"HShell-update.json","url":"https://invalid.test/"},{"id":2,"name":"HShell.exe"}]}`)), nil
 	case releaseURL + "latest/download/" + ManifestFile, apiURL + "assets/1":
+		f.metadataOpens++
 		return io.NopCloser(bytes.NewReader(f.metadata)), nil
 	case releaseURL + "download/v1.1.0/" + Asset, apiURL + "assets/2":
 		f.binaryOpens++
@@ -120,14 +122,79 @@ func TestSignedReleaseNotes(t *testing.T) {
 	}
 }
 
+// Only tests combine the two steps to exercise installer error handling.
+func stageTestUpdate(ctx context.Context, current, path string, key ed25519.PublicKey, open opener, progress Progress) (*Pending, error) {
+	approved, err := discover(ctx, current, key, open)
+	if err != nil || approved == nil {
+		return nil, err
+	}
+	return download(ctx, current, path, *approved, key, open, progress)
+}
+
+func TestCheckOnlyAndDownloadApprovedVersion(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		path := target(t)
+		f := signed(t, []byte("MZupdated"), "1.1.0")
+		f.fallback = fallback
+		var approved *Manifest
+		for i := 1; i <= 3; i++ {
+			var err error
+			approved, err = discover(t.Context(), "1.0.0", f.key, f.open)
+			if err != nil || approved == nil || approved.Version != "1.1.0" || f.metadataOpens != i || f.binaryOpens != 0 {
+				t.Fatal("a check must read only metadata", err, f.metadataOpens, f.binaryOpens)
+			}
+			unchanged(t, path)
+		}
+		// Even if latest changes, download only the version that was displayed.
+		f.metadata = signed(t, []byte("MZdifferent"), "1.1.1").metadata
+		p, err := download(t.Context(), "1.0.0", path, *approved, f.key, f.open, nil)
+		if err != nil || p == nil {
+			t.Fatal("approved version could not be staged", err)
+		}
+		p.Close()
+		if p.Version() != "1.1.0" || f.metadataOpens != 3 || f.binaryOpens != 1 {
+			t.Fatal("download changed the approved release")
+		}
+		unchanged(t, path)
+	}
+}
+
+func TestRejectInvalidApprovalBeforeDownload(t *testing.T) {
+	path := target(t)
+	f := signed(t, []byte("MZnew"), "1.1.0")
+	m, err := discover(t.Context(), "1.0.0", f.key, f.open)
+	if err != nil || m == nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		current string
+		change  func(*Manifest)
+	}{
+		{"1.1.0", func(*Manifest) {}},
+		{"2.0.0", func(*Manifest) {}},
+		{"1.0.0", func(x *Manifest) { x.Version = "1.1.2" }},
+		{"1.0.0", func(x *Manifest) { x.Size++ }},
+		{"1.0.0", func(x *Manifest) { x.Changes = []string{"概览｜不同的更新", "新增｜其他内容"} }},
+		{"1.0.0", func(x *Manifest) { *x = Manifest{} }},
+	} {
+		bad := *m
+		test.change(&bad)
+		p, err := download(t.Context(), test.current, path, bad, f.key, f.open, nil)
+		if p != nil || !errors.Is(err, ErrIntegrity) || f.binaryOpens != 0 {
+			t.Fatal("unapproved target reached the network", err)
+		}
+		unchanged(t, path)
+	}
+}
+
 func TestSignedInstallAndCleanup(t *testing.T) {
 	for _, alt := range []bool{false, true} {
 		path := target(t)
 		f := signed(t, []byte("MZupdated"), "1.1.0")
 		f.fallback = alt
 		var progress []int64
-		p, e := check(t.Context(), "1.0.1", path, f.key, f.open, func(release Manifest, n, total int64) {
-			if release.Version != "1.1.0" || release.Summary() != "改善终端显示" || total != 9 {
+		p, e := stageTestUpdate(t.Context(), "1.0.1", path, f.key, f.open, func(n, total int64) {
+			if total != 9 {
 				t.Fatal("wrong progress")
 			}
 			progress = append(progress, n)
@@ -162,7 +229,7 @@ func TestSignedInstallAndCleanup(t *testing.T) {
 func TestPreserveOtherInstallation(t *testing.T) {
 	path := target(t)
 	f := signed(t, []byte("MZnew"), "1.1.0")
-	p, e := check(t.Context(), "1.0.0", path, f.key, f.open, nil)
+	p, e := stageTestUpdate(t.Context(), "1.0.0", path, f.key, f.open, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -179,7 +246,7 @@ func TestNoUpgrade(t *testing.T) {
 	path := target(t)
 	for _, v := range []string{"1.1.0", "1.1.1", "1.11.0", "2.0.0"} {
 		f := signed(t, []byte("MZnew"), "1.1.0")
-		if p, e := check(t.Context(), v, path, f.key, f.open, nil); p != nil || e != nil || f.binaryOpens != 0 {
+		if p, e := discover(t.Context(), v, f.key, f.open); p != nil || e != nil || f.binaryOpens != 0 {
 			t.Fatal("not newer", v, p, e)
 		}
 	}
@@ -219,7 +286,7 @@ func TestRejectTamperingAndCancellation(t *testing.T) {
 			case "oversized":
 				f.metadata = append(f.metadata, bytes.Repeat([]byte(" "), maxMetadata)...)
 			}
-			p, e := check(ctx, "1.0.0", path, f.key, f.open, func(Manifest, int64, int64) {
+			p, e := stageTestUpdate(ctx, "1.0.0", path, f.key, f.open, func(int64, int64) {
 				if which == "during" {
 					cancel()
 				}
@@ -245,7 +312,7 @@ func TestCancelOrBusy(t *testing.T) {
 	path := target(t)
 	f := signed(t, []byte("MZnew"), "1.1.0")
 	for _, suffix := range []string{"", prevSuffix, receiptSuffix, "locked"} {
-		p, e := check(t.Context(), "1.0.0", path, f.key, f.open, nil)
+		p, e := stageTestUpdate(t.Context(), "1.0.0", path, f.key, f.open, nil)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -296,7 +363,7 @@ func TestRunningExecutableSwap(t *testing.T) {
 			t.Fatal("test path mismatch")
 		}
 		f := signed(t, []byte("MZtemporary"), "1.1.0")
-		p, e := check(t.Context(), "1.0.0", exe, f.key, f.open, nil)
+		p, e := stageTestUpdate(t.Context(), "1.0.0", exe, f.key, f.open, nil)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -348,7 +415,7 @@ func TestPublisherArtifacts(t *testing.T) {
 		}
 		return nil, ErrIntegrity
 	}
-	p, e := check(t.Context(), "0.0.0", path, releaseKey(), open, nil)
+	p, e := stageTestUpdate(t.Context(), "0.0.0", path, releaseKey(), open, nil)
 	if e != nil || p == nil {
 		t.Fatalf("signed release did not verify: %v", e)
 	}
@@ -382,20 +449,21 @@ func TestPublicRelease(t *testing.T) {
 	if latest, e := Latest(ctx, ver); e != nil || latest != nil {
 		t.Fatal("startup found an unexpected update", e)
 	}
-	if p, e := check(ctx, ver, path, releaseKey(), openHTTPS, nil); p != nil || e != nil {
-		if p != nil {
-			p.Close()
+	previous := "1.0.0"
+	entries := History()
+	for i, v := range entries {
+		if v.Version == ver && i+1 < len(entries) {
+			previous = entries[i+1].Version
+			break
 		}
-		t.Fatal("current release check", e)
 	}
-	previous := "1.1.0"
-	if ver == previous {
-		previous = "1.0.0"
+	latest, e := Latest(ctx, previous)
+	if e != nil || latest == nil || latest.Version != ver || latest.Summary() == "" {
+		t.Fatal("previous version did not see the signed update notice", e)
 	}
-	if latest, e := Latest(ctx, previous); e != nil || latest == nil || latest.Version != ver || latest.Summary() == "" {
-		t.Fatal("previous version did not see the signed startup notice", e)
-	}
-	p, e := check(ctx, previous, path, releaseKey(), openHTTPS, nil)
+	unchanged(t, path)
+	t.Log("metadata only", previous, "to", ver, latest.Summary())
+	p, e := download(ctx, previous, path, *latest, releaseKey(), openHTTPS, nil)
 	if e != nil || p == nil {
 		t.Fatal("live signed download", e)
 	}

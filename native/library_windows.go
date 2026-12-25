@@ -126,9 +126,10 @@ func (a *desktop) drawShortcuts(r rect) {
 			{"增大、减小、恢复字号", "Ctrl + 加号 / 减号 / 0"},
 			{"选择整行", "单击行号"},
 			{"打开目录或下载文件", "双击 / Enter"},
-			{"返回上级目录", "Backspace"},
+			{"预览 / 编辑 / 保存", "F3 / F4 / Ctrl+S"},
+			{"复制文件名 / 路径", "Ctrl+C / Ctrl+Shift+C"},
+			{"上级目录 / 编辑路径", "Backspace / Ctrl+L"},
 			{"刷新 / 重命名 / 删除文件", "F5 / F2 / Del"},
-			{"编辑路径", "Ctrl+L"},
 		},
 	}
 	for i, list := range columns {
@@ -140,10 +141,10 @@ func (a *desktop) drawShortcuts(r rect) {
 				y += 31
 				continue
 			}
-			c.text(rect{x, y, 178, 27}, row[0], 12, normal, label, left)
-			c.text(rect{x + 148, y, w - 149, 27}, row[1], 13, mono, textColor, right)
-			c.fill(rect{x, y + 26, w, 1}, faint)
-			y += 27
+			c.text(rect{x, y, 178, 25}, row[0], 12, normal, label, left)
+			c.text(rect{x + 148, y, w - 149, 25}, row[1], 13, mono, textColor, right)
+			c.fill(rect{x, y + 24, w, 1}, faint)
+			y += 25
 		}
 	}
 }
