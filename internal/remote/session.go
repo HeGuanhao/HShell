@@ -1,0 +1,504 @@
+// Package remote manages SSH lifetimes. A new connection attempt always gets
+// a fresh ID, so delayed events cannot mutate a tab after a reconnect.
+package remote
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/HeGuanhao/HShell/internal/profiles"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/transform"
+)
+
+type Event struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	Data any    `json:"data"`
+}
+
+type HostCheck struct {
+	Address     string `json:"address"`
+	Algorithm   string `json:"algorithm"`
+	Previous    string `json:"previous"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+type Manager struct {
+	mu       sync.RWMutex
+	sessions map[string]*session
+	closing  bool
+	wg       sync.WaitGroup
+	book     *profiles.Store
+	emit     func(Event)
+	slots    chan struct{}
+}
+
+type session struct {
+	id          string
+	profile     profiles.Profile
+	owner       *Manager
+	ctx         context.Context
+	cancel      context.CancelCauseFunc
+	active      atomic.Bool
+	fileSlots   chan struct{}
+	answer      chan bool
+	pending     atomic.Bool
+	client      *ssh.Client
+	shell       *ssh.Session
+	stdin       io.WriteCloser
+	inputMu     sync.Mutex
+	outputMu    sync.Mutex
+	chunks      chan []byte
+	drained     chan struct{}
+	outstanding chan struct{}
+	monitoring  atomic.Bool
+	previous    *rawSample
+	fileMu      sync.Mutex
+	fileClient  *fileChannel
+	jobsMu      sync.Mutex
+	jobs        map[string]context.CancelFunc
+}
+
+var (
+	errClosed = errors.New("会话已断开")
+	errStop   = errors.New("已手动断开")
+	errSecret = errors.New("需要私钥口令，请输入后重试")
+)
+
+func New(book *profiles.Store, emit func(Event)) *Manager {
+	return &Manager{book: book, emit: emit, sessions: make(map[string]*session), slots: make(chan struct{}, 3)}
+}
+
+func (m *Manager) Open(id, profileID, secret string, cols, rows int) error {
+	p, secret, err := m.book.Resolve(profileID, secret)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closing {
+		return errClosed
+	}
+	if _, exists := m.sessions[id]; id == "" || len(id) > 128 || exists {
+		return errors.New("会话标识无效或已使用")
+	}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	s := &session{id: id, profile: p, owner: m, ctx: ctx, cancel: cancel, answer: make(chan bool, 1),
+		fileSlots: make(chan struct{}, 6), chunks: make(chan []byte, 4), drained: make(chan struct{}), outstanding: make(chan struct{}, 8), jobs: make(map[string]context.CancelFunc)}
+	m.sessions[id] = s
+	m.wg.Add(1)
+	go s.run(secret, cols, rows)
+	return nil
+}
+
+func (m *Manager) get(id string) *session {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.sessions[id]
+}
+
+func (m *Manager) ready(id string) (*session, error) {
+	s := m.get(id)
+	if s == nil || !s.active.Load() || s.ctx.Err() != nil {
+		return nil, errClosed
+	}
+	return s, nil
+}
+
+func (m *Manager) Count() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return len(m.sessions)
+}
+
+func (m *Manager) Stop(id string) {
+	if s := m.get(id); s != nil {
+		s.cancel(errStop)
+	}
+}
+
+func (m *Manager) Shutdown() {
+	m.mu.Lock()
+	m.closing = true
+	for _, s := range m.sessions {
+		s.cancel(errStop)
+	}
+	m.mu.Unlock()
+	done := make(chan struct{})
+	go func() { m.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+	}
+}
+
+func (s *session) send(kind string, data any) {
+	s.owner.emit(Event{ID: s.id, Kind: kind, Data: data})
+}
+
+func (s *session) run(secret string, cols, rows int) {
+	var err error
+	defer s.owner.wg.Done()
+	defer func() {
+		if recover() != nil {
+			err = errors.New("此会话发生内部错误，请重新连接")
+		}
+		s.active.Store(false)
+		if cause := context.Cause(s.ctx); cause != nil {
+			err = cause
+		}
+		s.cancel(err)
+		s.owner.mu.Lock()
+		delete(s.owner.sessions, s.id)
+		shuttingDown := s.owner.closing
+		s.owner.mu.Unlock()
+		if shuttingDown {
+			return
+		}
+		if errors.Is(err, errSecret) {
+			s.send("passphrase", err.Error())
+			return
+		}
+		if err == nil {
+			s.send("closed", "远程会话已结束")
+		} else {
+			s.send("closed", friendly(err))
+		}
+	}()
+	err = s.connect(secret, cols, rows)
+}
+
+func friendly(err error) string {
+	msg := err.Error()
+	var missing *ssh.ExitMissingError
+	var exit *ssh.ExitError
+	switch {
+	case errors.As(err, &missing), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), strings.Contains(msg, "connection reset by peer"), strings.Contains(msg, "forcibly closed"):
+		return "SSH 连接意外中断，请检查网络后重新连接"
+	case errors.As(err, &exit):
+		return fmt.Sprintf("远程会话已结束，退出码 %d", exit.ExitStatus())
+	case strings.Contains(msg, "unable to authenticate"):
+		return "登录失败，请检查用户名、密码或私钥"
+	case strings.Contains(msg, "connection refused"), strings.Contains(msg, "actively refused"):
+		return "服务器拒绝连接，请检查 SSH 服务和端口"
+	case strings.Contains(msg, "i/o timeout"):
+		return "连接超时，请检查网络、服务器地址和端口"
+	case strings.Contains(msg, "no such host"), strings.Contains(msg, "No such host is known"):
+		return "无法解析该主机名，请检查地址或 DNS"
+	case strings.Contains(msg, "no common algorithm"):
+		return "服务器和客户端没有共同支持的 SSH 算法，请检查服务端配置"
+	}
+	if len(msg) > 1024 {
+		return msg[:1024] + "…"
+	}
+	return msg
+}
+
+func authentication(p profiles.Profile, secret string) ([]ssh.AuthMethod, error) {
+	if p.Auth == "password" {
+		return []ssh.AuthMethod{ssh.Password(secret), ssh.KeyboardInteractive(func(_, _ string, q []string, echo []bool) ([]string, error) {
+			if len(q) != 1 || len(echo) != 1 || echo[0] {
+				return nil, errors.New("服务器要求额外的交互验证")
+			}
+			return []string{secret}, nil
+		})}, nil
+	}
+	f, err := os.Open(p.KeyPath)
+	if err != nil {
+		return nil, fmt.Errorf("无法读取私钥: %w", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return nil, errors.New("私钥文件无效或超过 1 MiB")
+	}
+	key, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	signer, err := ssh.ParsePrivateKey(key)
+	var missing *ssh.PassphraseMissingError
+	if errors.As(err, &missing) {
+		if secret == "" {
+			return nil, errSecret
+		}
+		signer, err = ssh.ParsePrivateKeyWithPassphrase(key, []byte(secret))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("私钥格式或口令有误: %w", err)
+	}
+	return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil
+}
+
+func (s *session) checkHost(conn net.Conn, key ssh.PublicKey) error {
+	addr := s.profile.Address()
+	fp := ssh.FingerprintSHA256(key)
+	old := s.owner.book.Fingerprint(addr)
+	if old == fp {
+		return nil
+	}
+	// User interaction has its own deadline, independent of network timeouts.
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		return err
+	}
+	s.pending.Store(true)
+	defer s.pending.Store(false)
+	s.send("host", HostCheck{addr, key.Type(), old, fp})
+	select {
+	case <-s.ctx.Done():
+		return context.Cause(s.ctx)
+	case <-time.After(2 * time.Minute):
+		return errors.New("等待确认主机指纹超时")
+	case accepted := <-s.answer:
+		if !accepted {
+			return errors.New("未信任主机指纹，已中止连接")
+		}
+		if err := s.owner.book.Trust(addr, old, fp); err != nil {
+			return err
+		}
+	}
+	return conn.SetDeadline(time.Now().Add(20 * time.Second))
+}
+
+func (m *Manager) Answer(id string, accept bool) error {
+	s := m.get(id)
+	if s == nil || !s.pending.CompareAndSwap(true, false) {
+		return errors.New("指纹确认已失效")
+	}
+	s.answer <- accept
+	return nil
+}
+
+func dimension(n, limit int) int { return min(max(n, 2), limit) }
+func (s *session) connect(secret string, cols, rows int) error {
+	p := s.profile
+	auth, err := authentication(p, secret)
+	if err != nil {
+		return err
+	}
+	dialer := net.Dialer{Timeout: 12 * time.Second, KeepAlive: 20 * time.Second}
+	conn, err := dialer.DialContext(s.ctx, "tcp", p.Address())
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(s.ctx, func() { conn.Close() })
+	defer stop()
+	if err = conn.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
+		return err
+	}
+	config := &ssh.ClientConfig{
+		User: p.User, Auth: auth,
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error { return s.checkHost(conn, key) },
+	}
+	c, channels, requests, err := ssh.NewClientConn(conn, p.Address(), config)
+	if err != nil {
+		return err
+	}
+	s.client = ssh.NewClient(c, channels, requests)
+	shell, err := s.client.NewSession()
+	if err != nil {
+		return fmt.Errorf("无法建立 SSH 通道: %w", err)
+	}
+	s.shell = shell
+	s.stdin, err = shell.StdinPipe()
+	if err != nil {
+		return err
+	}
+	// The terminal emulator accepts UTF-8 bytes. For legacy hosts, keep decoder state across
+	// reads so a split GB18030 sequence still produces exactly one character.
+	var stdout, stderr io.WriteCloser
+	if p.Encoding == "gb18030" {
+		stdout = transform.NewWriter(s, simplifiedchinese.GB18030.NewDecoder())
+		stderr = transform.NewWriter(s, simplifiedchinese.GB18030.NewDecoder())
+		shell.Stdout = stdout
+		shell.Stderr = stderr
+	} else {
+		shell.Stdout = s
+		shell.Stderr = s
+	}
+	if err = shell.RequestPty("xterm-256color", dimension(rows, 1000), dimension(cols, 2000),
+		ssh.TerminalModes{ssh.ECHO: 1, ssh.TTY_OP_ISPEED: 38400, ssh.TTY_OP_OSPEED: 38400}); err != nil {
+		return fmt.Errorf("服务器无法分配伪终端: %w", err)
+	}
+	if err = shell.Shell(); err != nil {
+		return fmt.Errorf("无法启动远程 Shell: %w", err)
+	}
+	if err = conn.SetDeadline(time.Time{}); err != nil {
+		return err
+	}
+	if e := s.owner.book.Touch(p); e != nil {
+		s.send("warning", "无法更新最近连接时间: "+e.Error())
+	}
+	s.active.Store(true)
+	s.send("ready", p.Address())
+	go s.keepAlive()
+	go s.pump()
+	err = shell.Wait()
+	if stdout != nil {
+		stdout.Close()
+		stderr.Close()
+	}
+	close(s.chunks)
+	<-s.drained
+	return err
+}
+
+func (s *session) keepAlive() {
+	tick := time.NewTicker(20 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-tick.C:
+			timer := time.AfterFunc(12*time.Second, func() { s.cancel(errors.New("服务器长时间未响应，请重新连接")) })
+			_, _, err := s.client.SendRequest("keepalive@openssh.com", true, nil)
+			timer.Stop()
+			if err != nil {
+				s.cancel(errors.New("SSH 连接已断开，请重新连接"))
+				return
+			}
+		}
+	}
+}
+
+// Write is called by both SSH copy goroutines. Take ownership of the bytes
+// before returning to SSH, with room for just four pending reads.
+func (s *session) Write(buf []byte) (int, error) {
+	s.outputMu.Lock()
+	defer s.outputMu.Unlock()
+	written := 0
+	for len(buf) > 0 {
+		n := min(len(buf), 32*1024)
+		select {
+		case <-s.ctx.Done():
+			return written, errClosed
+		case s.chunks <- bytes.Clone(buf[:n]):
+			written += n
+			buf = buf[n:]
+		}
+	}
+	return written, nil
+}
+
+// Coalesce rapid, small writes for at most 5 ms. With eight outstanding
+// batches per tab, a saturated renderer can never create an unbounded dispatch queue.
+// Drain the tail before sending the end-of-session event.
+func (s *session) pump() {
+	defer close(s.drained)
+	defer func() {
+		if recover() != nil {
+			s.cancel(errors.New("终端输出中断，请重新连接"))
+		}
+	}()
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
+	var batch []byte
+	flush := func() bool {
+		if len(batch) == 0 {
+			return true
+		}
+		timer.Stop()
+		select {
+		case <-s.ctx.Done():
+			return false
+		case s.outstanding <- struct{}{}:
+			s.send("output", batch)
+			batch = nil
+			return true
+		}
+	}
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-timer.C:
+			if !flush() {
+				return
+			}
+		case chunk, ok := <-s.chunks:
+			if !ok {
+				flush()
+				return
+			}
+			if len(chunk)+len(batch) > 32*1024 && !flush() {
+				return
+			}
+			if len(batch) == 0 {
+				batch = chunk
+				timer.Reset(5 * time.Millisecond)
+			} else {
+				batch = append(batch, chunk...)
+			}
+			if len(batch) >= 24*1024 && !flush() {
+				return
+			}
+		}
+	}
+}
+
+func (m *Manager) Ack(id string) {
+	if s := m.get(id); s != nil {
+		select {
+		case <-s.outstanding:
+		default:
+		}
+	}
+}
+
+func (m *Manager) Input(id, data string) error {
+	s, err := m.ready(id)
+	if err != nil {
+		return err
+	}
+	if len(data) > 256*1024 {
+		return errors.New("单次输入过大，请分段粘贴")
+	}
+	if s.profile.Encoding == "gb18030" {
+		data, err = simplifiedchinese.GB18030.NewEncoder().String(data)
+		if err != nil {
+			return err
+		}
+	}
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
+	_, err = io.WriteString(s.stdin, data)
+	return err
+}
+
+// Binary carries the legacy xterm mouse protocol without transcoding its coordinates.
+func (m *Manager) Binary(id string, data []byte) error {
+	s, err := m.ready(id)
+	if err != nil {
+		return err
+	}
+	if len(data) > 4096 {
+		return errors.New("终端控制序列过长")
+	}
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
+	_, err = s.stdin.Write(data)
+	return err
+}
+
+func (m *Manager) Resize(id string, cols, rows int) error {
+	s, err := m.ready(id)
+	if err != nil {
+		return err
+	}
+	return s.shell.WindowChange(dimension(rows, 1000), dimension(cols, 2000))
+}

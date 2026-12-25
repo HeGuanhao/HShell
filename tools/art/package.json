@@ -1,0 +1,8 @@
+{
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "lucide-preact": "^0.539.0",
+    "preact": "^10.27.2",
+    "preact-render-to-string": "^6.6.1"
+  }
+}

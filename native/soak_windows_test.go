@@ -1,0 +1,90 @@
+package main
+
+import (
+	"os"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/lxn/win"
+	"golang.org/x/sys/windows"
+)
+
+// Drive actual Windows timers and the normal desktop callback, with a hidden
+// test window. The test itself only repaints when the app invalidates its
+// backing surface. The loopback server runs in this same process.
+func TestSoak(t *testing.T) {
+	seconds, _ := strconv.Atoi(os.Getenv("HSHELL_SOAK_SECONDS"))
+	if seconds < 20 {
+		t.Skip("set HSHELL_SOAK_SECONDS to 20 or more")
+	}
+	z := newStudio(t)
+	_, tab := z.launch()
+	z.queueSample(1)
+	check := uint32(min(60000, seconds*1000/4))
+	const checkpoint = 901
+	if win.SetTimer(z.hwnd, checkpoint, check, 0) == 0 {
+		t.Fatal("timer")
+	}
+	defer win.KillTimer(z.hwnd, checkpoint)
+	initial := processCPU(t, windows.CurrentProcess())
+	start := time.Now()
+	phase := 0
+	var samples int
+	var msg win.MSG
+	var base testFootprint
+	hidden := false
+	since := time.Time{}
+	for {
+		if z.nextMessage(&msg) <= 0 {
+			t.Fatal("message loop stopped")
+		}
+		if msg.Message == win.WM_TIMER && msg.WParam == checkpoint {
+			phase++
+			duration := time.Since(start)
+			elapsed := duration.Round(time.Second)
+			cpu := processCPU(t, windows.CurrentProcess()) - initial
+			fp := readFootprint()
+			t.Logf("after %s cpu=%v samples=%d tray=%t %s", elapsed, cpu, samples, hidden, fp)
+			if phase == 1 {
+				base = fp
+			}
+			if fp.gdi > base.gdi+6 || fp.handles > base.handles+30 || fp.goroutines > base.goroutines+12 || fp.heap > base.heap+14 {
+				t.Fatalf("unexpected resource growth: %s", fp)
+			}
+			if !tab.online() || tab.stats == nil || len(tab.traffic) > 30 || z.remote.Count() != 1 {
+				t.Fatalf("session lost: %s %s", tab.msg, tab.sampleError)
+			}
+			if elapsed >= time.Duration(seconds)*time.Second {
+				if samples < 2 {
+					t.Fatal("missing monitor timer")
+				}
+				break
+			}
+			if phase%5 == 3 {
+				z.visibility(false)
+				hidden = true
+				since = time.Now()
+			} else if hidden {
+				if time.Since(since) < time.Second {
+					t.Fatal("invalid tray interval")
+				}
+				z.visibility(true)
+				z.dimensions(1364, 821, 96)
+				hidden = false
+			}
+			continue
+		}
+		if msg.Message == win.WM_TIMER && msg.WParam == sampleTimer {
+			if hidden && time.Since(since) > time.Second {
+				t.Fatal("sample timer fired during tray interval")
+			}
+			samples++
+		}
+		win.TranslateMessage(&msg)
+		win.DispatchMessage(&msg)
+		if !hidden && msg.Message == wmWork && tab.online() && !tab.sampling {
+			z.render()
+		}
+	}
+}

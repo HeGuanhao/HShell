@@ -1,0 +1,571 @@
+// HShell is a single-window, native Windows SSH and SFTP client.
+// The Win32 message thread owns all terminal buffers, state and drawing objects.
+// SSH and disk workers only hand it immutable results through the dispatch queue.
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync/atomic"
+	"time"
+	"unsafe"
+
+	"github.com/HeGuanhao/HShell/internal/profiles"
+	"github.com/HeGuanhao/HShell/internal/remote"
+	"github.com/HeGuanhao/HShell/internal/tray"
+	"github.com/lxn/win"
+	"golang.org/x/sys/windows"
+)
+
+const (
+	appName      = "HShell"
+	version      = "1.0.0"
+	appClass     = "HShell.Desktop.1"
+	appMutex     = "Local\\HShell.3d9045c6-8ba2-4517-9bf3-098439fa80d3"
+	wmWork       = 0x8000 + 40
+	wmShow       = wmWork + 1
+	wmHide       = wmWork + 2
+	wmDPIChanged = 0x02e0
+	drawTimer    = 1
+	sampleTimer  = 2
+	toastTimer   = 3
+	sizeTimer    = 4
+	reloadTimer  = 5
+	prefsTimer   = 6
+)
+
+type layout struct {
+	left, term, files, command, tree, table, scroll, modal, book, transfers rect
+}
+type zone struct {
+	rect
+	id, tip            string
+	click, twice, menu func()
+}
+type desktop struct {
+	fileFocus                                     bool
+	wheelDelta                                    int
+	hwnd                                          win.HWND
+	inst                                          win.HINSTANCE
+	icon                                          win.HICON
+	tray                                          *tray.Icon
+	c                                             canvas
+	w, h                                          int
+	loc                                           layout
+	root                                          string
+	book                                          *profiles.Store
+	remote                                        *remote.Manager
+	profiles                                      []profiles.Profile
+	prefs                                         preferences
+	tabs                                          []*sessionTab
+	active                                        *sessionTab
+	firstTab                                      int
+	files                                         fileView
+	transfers                                     []task
+	queues                                        []challenge
+	modal                                         *popup
+	fields                                        map[string]*field
+	focusNext                                     string
+	paintDialog                                   bool
+	areas                                         []zone
+	hot, down, drag                               string
+	mx, my                                        int
+	hoverCursor                                   win.HCURSOR
+	hidden, closing, painting, frameQueued, ready bool
+	onlyOutput                                    bool
+	exiting                                       bool
+	notice                                        string
+	badNotice                                     bool
+	monitorScroll                                 int
+	surrogate                                     uint16
+	work                                          chan func()
+	done                                          chan struct{}
+	stopping                                      atomic.Bool
+}
+type challenge struct {
+	id    string
+	check remote.HostCheck
+}
+
+var currentDesktop *desktop
+var windowCallback = windows.NewCallback(dispatchWindow)
+var loadCursor = user.NewProc("LoadCursorW")
+var moveMemory = windows.NewLazySystemDLL("ntdll.dll").NewProc("RtlMoveMemory")
+
+// Windows resource identifiers are small integers, not pointers into the Go heap.
+func systemCursor(id uintptr) win.HCURSOR {
+	cursor, _, _ := loadCursor.Call(0, id)
+	return win.HCURSOR(cursor)
+}
+
+func (a *desktop) unregister() {
+	user.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(wide(appClass))), uintptr(a.inst))
+}
+
+func main() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	root, err := os.UserCacheDir()
+	if err == nil {
+		err = runDesktop(filepath.Join(root, appName))
+	}
+	if err != nil {
+		win.MessageBox(0, wide("无法启动 HShell\n\n"+err.Error()), wide(appName), win.MB_ICONERROR)
+	}
+}
+
+func runDesktop(root string) error {
+	lock, err := windows.CreateMutex(nil, false, wide(appMutex))
+	if lock != 0 {
+		defer windows.CloseHandle(lock)
+	}
+	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		for range 40 {
+			if hwnd := win.FindWindow(wide(appClass), nil); hwnd != 0 {
+				win.PostMessage(hwnd, wmShow, 0, 0)
+				return nil
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		return errors.New("HShell 已在启动或退出，请稍后再试")
+	}
+	if err != nil {
+		return err
+	}
+	a, err := newDesktop(root)
+	if err != nil {
+		return err
+	}
+	return a.run(true, true)
+}
+func newDesktop(root string) (*desktop, error) {
+	book, err := profiles.Load(filepath.Join(root, "connections.json"))
+	if err != nil {
+		return nil, err
+	}
+	a := &desktop{root: root, inst: win.GetModuleHandle(nil), book: book, profiles: book.List(), prefs: readPrefs(root),
+		fields: map[string]*field{}, work: make(chan func(), 256), done: make(chan struct{})}
+	a.remote = remote.New(book, func(e remote.Event) { a.post(func() { a.receive(e) }) })
+	return a, nil
+}
+
+func (a *desktop) run(show, withTray bool) error {
+	if err := a.create(); err != nil {
+		return err
+	}
+	defer a.shutdown()
+	hwnd := a.hwnd
+	if withTray {
+		t, err := tray.Start(func() { win.PostMessage(hwnd, wmShow, 0, 0) }, func() { win.PostMessage(hwnd, wmHide, 0, 0) }, func() { win.PostMessage(hwnd, win.WM_CLOSE, 0, 0) })
+		if err == nil {
+			a.tray = t
+		}
+	}
+	if show {
+		win.ShowWindow(hwnd, win.SW_SHOWNORMAL)
+		win.UpdateWindow(hwnd)
+	}
+	var msg win.MSG
+	for {
+		ok := a.nextMessage(&msg)
+		if ok < 0 {
+			return errors.New("Windows 消息队列已关闭")
+		}
+		if ok == 0 {
+			break
+		}
+		if (msg.Message == win.WM_KEYDOWN || msg.Message == win.WM_SYSKEYDOWN) && a.key(int(msg.WParam), msg.HWnd) {
+			continue
+		}
+		win.TranslateMessage(&msg)
+		win.DispatchMessage(&msg)
+	}
+	return nil
+}
+
+// Sent work can otherwise keep Windows from synthesising low-priority
+// WM_PAINT / WM_TIMER messages, or delay Ctrl+C behind a stream of logs.
+// Check for one priority message between consecutive work packets, then
+// resume the ordinary queue. A filtered PeekMessage may also yield WM_QUIT.
+func (a *desktop) nextMessage(m *win.MSG) int32 {
+	if m.Message == wmWork && len(a.work) > 0 {
+		if win.PeekMessage(m, 0, win.WM_KEYFIRST, win.WM_KEYLAST, win.PM_REMOVE) ||
+			win.PeekMessage(m, 0, win.WM_MOUSEFIRST, win.WM_MOUSELAST, win.PM_REMOVE) ||
+			win.PeekMessage(m, 0, win.WM_TIMER, win.WM_TIMER, win.PM_REMOVE) ||
+			win.PeekMessage(m, 0, win.WM_PAINT, win.WM_PAINT, win.PM_REMOVE) {
+			if m.Message == win.WM_QUIT {
+				return 0
+			}
+			return 1
+		}
+	}
+	return int32(win.GetMessage(m, 0, 0, 0))
+}
+
+func (a *desktop) create() error {
+	load := user.NewProc("LoadIconW")
+	icon, _, _ := load.Call(uintptr(a.inst), 3)
+	if icon == 0 {
+		icon, _, _ = load.Call(0, 32512)
+	}
+	a.icon = win.HICON(icon)
+	name := wide(appClass)
+	wc := win.WNDCLASSEX{Style: win.CS_DBLCLKS, LpfnWndProc: windowCallback, HInstance: a.inst,
+		HCursor: systemCursor(32512), HIcon: a.icon, HIconSm: a.icon, LpszClassName: name}
+	wc.CbSize = uint32(unsafe.Sizeof(wc))
+	if win.RegisterClassEx(&wc) == 0 {
+		return fmt.Errorf("无法注册窗口类 (%d)", win.GetLastError())
+	}
+	currentDesktop = a
+	a.c.dpi = 96
+	var area win.RECT
+	if ok, _, _ := user.NewProc("SystemParametersInfoW").Call(0x30, 0, uintptr(unsafe.Pointer(&area)), 0); ok == 0 {
+		area.Right = win.GetSystemMetrics(win.SM_CXSCREEN)
+		area.Bottom = win.GetSystemMetrics(win.SM_CYSCREEN)
+	}
+	dpi := int(win.GetDpiForWindow(win.GetDesktopWindow()))
+	if dpi < 96 {
+		dpi = 96
+	}
+	w, h := min(int32(1380*dpi/96), area.Right-area.Left-26), min(int32(860*dpi/96), area.Bottom-area.Top-24)
+	x, y := (area.Right+area.Left-w)/2, (area.Bottom+area.Top-h)/2
+	hwnd := win.CreateWindowEx(0, name, wide(appName), win.WS_OVERLAPPEDWINDOW|win.WS_CLIPCHILDREN, x, y, w, h, 0, 0, a.inst, nil)
+	if hwnd == 0 {
+		code := win.GetLastError()
+		currentDesktop = nil
+		a.unregister()
+		return fmt.Errorf("无法创建窗口 (%d)", code)
+	}
+	a.hwnd = hwnd
+	a.c.dpi = max(96, int(win.GetDpiForWindow(hwnd)))
+	a.ready = true
+	win.DragAcceptFiles(hwnd, true)
+	return nil
+}
+
+func (a *desktop) shutdown() {
+	if a.stopping.Swap(true) {
+		return
+	}
+	close(a.done)
+	a.tray.Close()
+	for _, t := range a.tabs {
+		t.close()
+	}
+	a.remote.Shutdown()
+	a.c.close()
+	currentDesktop = nil
+	a.unregister()
+}
+
+func (a *desktop) post(fn func()) {
+	if a.stopping.Load() {
+		return
+	}
+	select {
+	case a.work <- fn:
+		for win.PostMessage(a.hwnd, wmWork, 0, 0) == 0 {
+			select {
+			case <-a.done:
+				return
+			case <-time.After(15 * time.Millisecond):
+			}
+		}
+	case <-a.done:
+	}
+}
+
+func (a *desktop) invalidate() {
+	if a.ready && !a.hidden && !a.closing {
+		win.InvalidateRect(a.hwnd, nil, false)
+	}
+}
+func (a *desktop) schedule()       { a.scheduleFrame(false) }
+func (a *desktop) scheduleOutput() { a.scheduleFrame(true) }
+func (a *desktop) scheduleFrame(output bool) {
+	if a.frameQueued {
+		a.onlyOutput = a.onlyOutput && output
+		return
+	}
+	a.onlyOutput = output
+	if a.hidden || a.closing {
+		return
+	}
+	a.frameQueued = win.SetTimer(a.hwnd, drawTimer, 22, 0) != 0
+	if !a.frameQueued {
+		a.invalidate()
+	}
+}
+func (a *desktop) toast(s string, bad bool) {
+	if len(s) > 768 {
+		s = s[:768] + "…"
+	}
+	a.notice = s
+	a.badNotice = bad
+	delay := uint32(2100)
+	if bad {
+		delay = 4800
+	}
+	win.SetTimer(a.hwnd, toastTimer, delay, 0)
+	a.invalidate()
+}
+func (a *desktop) warn(err error) {
+	if err != nil {
+		a.toast(err.Error(), true)
+	}
+}
+func (a *desktop) confirm(title, question string) bool {
+	return win.MessageBox(a.hwnd, wide(question), wide(title+" · HShell"), win.MB_YESNO|win.MB_ICONQUESTION|win.MB_DEFBUTTON2|win.MB_SETFOREGROUND) == win.IDYES
+}
+func (a *desktop) visibility(visible bool) {
+	a.hidden = !visible
+	if !visible {
+		// The image surfaces are cheap to rebuild when the user restores the window.
+		if !a.painting {
+			a.c.release()
+			a.c.harbor.release()
+		}
+		win.KillTimer(a.hwnd, sampleTimer)
+		win.KillTimer(a.hwnd, drawTimer)
+		a.frameQueued = false
+		return
+	}
+	a.invalidate()
+	win.SetTimer(a.hwnd, sizeTimer, 75, 0)
+	a.queueSample(100)
+}
+func (a *desktop) show() {
+	if win.IsIconic(a.hwnd) {
+		win.ShowWindow(a.hwnd, win.SW_RESTORE)
+	} else {
+		win.ShowWindow(a.hwnd, win.SW_SHOW)
+	}
+	win.SetForegroundWindow(a.hwnd)
+	a.visibility(true)
+}
+func (a *desktop) hide() {
+	if !a.tray.Available() {
+		a.toast("系统托盘暂不可用，请使用窗口最小化按钮", true)
+		return
+	}
+	a.visibility(false)
+	win.ShowWindow(a.hwnd, win.SW_HIDE)
+}
+func (a *desktop) quit() {
+	if a.closing || a.exiting {
+		return
+	}
+	a.exiting = true
+	defer func() { a.exiting = false }()
+	if n := a.remote.Count(); n > 0 {
+		if a.hidden {
+			a.show()
+		}
+		if !a.confirm("退出", fmt.Sprintf("当前有 %d 个 SSH 会话。退出将断开会话并停止未完成的传输。\n\n确定退出 HShell 吗？", n)) {
+			return
+		}
+	}
+	a.closing = true
+	a.savePrefs()
+	win.DestroyWindow(a.hwnd)
+}
+
+func dispatchWindow(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
+	a := currentDesktop
+	if a == nil {
+		return win.DefWindowProc(hwnd, msg, w, l)
+	}
+	if msg == win.WM_GETMINMAXINFO {
+		// Only write the two minimum dimensions in the Windows-owned structure.
+		if l != 0 {
+			sz := win.POINT{X: min(a.c.px(860), win.GetSystemMetrics(win.SM_CXSCREEN)), Y: min(a.c.px(600), win.GetSystemMetrics(win.SM_CYSCREEN))}
+			moveMemory.Call(l+unsafe.Offsetof(win.MINMAXINFO{}.PtMinTrackSize), uintptr(unsafe.Pointer(&sz)), unsafe.Sizeof(sz))
+		}
+		return 0
+	}
+	if !a.ready || hwnd != a.hwnd {
+		return win.DefWindowProc(hwnd, msg, w, l)
+	}
+	x, y := a.c.logical(int32(int16(l))), a.c.logical(int32(int16(l>>16)))
+	switch msg {
+	case wmShow:
+		a.show()
+	case wmHide:
+		a.hide()
+	case wmWork:
+		select {
+		case fn := <-a.work:
+			if !a.closing {
+				fn()
+			}
+		default:
+		}
+	case win.WM_CLOSE:
+		a.quit()
+	case win.WM_DESTROY:
+		a.ready = false
+		win.PostQuitMessage(0)
+	case win.WM_ERASEBKGND:
+		return 1
+	case win.WM_PAINT:
+		var ps win.PAINTSTRUCT
+		dc := win.BeginPaint(hwnd, &ps)
+		if dc != 0 {
+			a.paint(dc, ps.RcPaint)
+			win.EndPaint(hwnd, &ps)
+		}
+	case wmDPIChanged:
+		if l == 0 {
+			return 0
+		}
+		var bounds win.RECT
+		moveMemory.Call(uintptr(unsafe.Pointer(&bounds)), l, unsafe.Sizeof(bounds))
+		win.SetWindowPos(hwnd, 0, bounds.Left, bounds.Top, bounds.Right-bounds.Left, bounds.Bottom-bounds.Top, win.SWP_NOZORDER|win.SWP_NOACTIVATE)
+		a.invalidate()
+	case win.WM_SIZE:
+		if w == 1 /* SIZE_MINIMIZED */ {
+			a.visibility(false)
+		} else {
+			if a.hidden && win.IsWindowVisible(hwnd) {
+				a.visibility(true)
+			}
+			a.invalidate()
+			win.SetTimer(hwnd, sizeTimer, 75, 0)
+		}
+	case win.WM_SETFOCUS, win.WM_KILLFOCUS:
+		a.invalidate()
+	case win.WM_CTLCOLOREDIT, win.WM_CTLCOLORSTATIC:
+		if r := a.editColor(win.HWND(l), win.HDC(w)); r != 0 {
+			return r
+		}
+		return win.DefWindowProc(hwnd, msg, w, l)
+	case win.WM_COMMAND:
+		if uint16(w>>16) == win.EN_CHANGE {
+			a.changed(win.HWND(l))
+		}
+	case win.WM_CHAR:
+		a.character(uint16(w))
+	case 0x10d: // WM_IME_STARTCOMPOSITION
+		a.positionIME()
+		return win.DefWindowProc(hwnd, msg, w, l)
+	case win.WM_LBUTTONDOWN, win.WM_LBUTTONDBLCLK, win.WM_LBUTTONUP, win.WM_MOUSEMOVE, win.WM_RBUTTONUP, win.WM_MBUTTONUP:
+		a.pointer(msg, x, y)
+	case win.WM_CAPTURECHANGED:
+		a.drag = ""
+	case win.WM_MOUSEWHEEL:
+		p := win.POINT{X: int32(int16(l)), Y: int32(int16(l >> 16))}
+		win.ScreenToClient(hwnd, &p)
+		a.wheel(a.c.logical(p.X), a.c.logical(p.Y), int(int16(w>>16)))
+	case win.WM_SETCURSOR:
+		if uint16(l) == 1 && a.hoverCursor != 0 {
+			win.SetCursor(a.hoverCursor)
+			return 1
+		}
+		return win.DefWindowProc(hwnd, msg, w, l)
+	case win.WM_DROPFILES:
+		a.drop(win.HDROP(w))
+	case win.WM_TIMER:
+		win.KillTimer(hwnd, w)
+		switch w {
+		case drawTimer:
+			a.frameQueued = false
+			if a.onlyOutput && a.canPaintOutput() {
+				update := a.outputRect()
+				win.InvalidateRect(hwnd, &update, false)
+			} else {
+				a.invalidate()
+			}
+		case sampleTimer:
+			a.sample()
+		case toastTimer:
+			a.notice = ""
+			a.invalidate()
+		case sizeTimer:
+			a.resizeTerminal()
+		case reloadTimer:
+			a.reloadFiles()
+		case prefsTimer:
+			a.savePrefs()
+		}
+	default:
+		return win.DefWindowProc(hwnd, msg, w, l)
+	}
+	return 0
+}
+
+func (a *desktop) canPaintOutput() bool {
+	return a.active.online() && a.active.term != nil && a.modal == nil && !a.active.finding &&
+		a.notice == "" && a.loc.term.h > 58 && a.c.dc != 0 && a.ready && !a.hidden && !a.closing
+}
+func (a *desktop) outputRect() win.RECT {
+	r := a.loc.term
+	r.h -= 44
+	return a.c.bounds(r)
+}
+
+// The terminal can receive thousands of lines per second. Reuse the already
+// painted file tree and monitor until they actually change. Windows merges
+// update regions, so any simultaneous full repaint takes the normal path.
+func (a *desktop) paint(dc win.HDC, invalid win.RECT) {
+	if a.painting || a.hidden {
+		return
+	}
+	a.painting = true
+	defer func() { a.painting = false }()
+	var r win.RECT
+	win.GetClientRect(a.hwnd, &r)
+	dpi := max(96, int(win.GetDpiForWindow(a.hwnd)))
+	if a.canPaintOutput() && a.c.w == r.Right && a.c.h == r.Bottom && a.c.dpi == dpi && invalid == a.outputRect() {
+		box := a.loc.term
+		box.h -= 44
+		theme := schemes[a.prefs.Theme]
+		a.c.fill(box, theme.bg)
+		a.drawOutput(a.loc.term, theme)
+		win.BitBlt(dc, invalid.Left, invalid.Top, invalid.Right-invalid.Left, invalid.Bottom-invalid.Top, a.c.dc, invalid.Left, invalid.Top, win.SRCCOPY)
+		return
+	}
+	if !a.c.size(dc, r.Right, r.Bottom, dpi) {
+		return
+	}
+	a.w = a.c.logical(r.Right)
+	a.h = a.c.logical(r.Bottom)
+	a.render()
+	win.BitBlt(dc, 0, 0, r.Right, r.Bottom, a.c.dc, 0, 0, win.SRCCOPY)
+}
+
+func (a *desktop) render() {
+	clear(a.areas)
+	a.areas = a.areas[:0]
+	a.loc = layout{}
+	for _, f := range a.fields {
+		f.visible = false
+	}
+	a.nextChallenge()
+	a.drawFrame()
+	if a.modal != nil {
+		clear(a.areas)
+		a.areas = a.areas[:0]
+		a.paintDialog = true
+		a.drawDialog()
+		a.paintDialog = false
+	}
+	if a.notice != "" {
+		c := &a.c
+		w := min(a.w-76, max(180, c.measure(a.notice, 13, normal)+54))
+		r := rect{(a.w - w) / 2, 55, w, 38}
+		if a.modal != nil {
+			r.y = max(4, a.loc.modal.y-45)
+		}
+		c.box(r, white, border, 8)
+		icon, tint := "CheckCircle2", green
+		if a.badNotice {
+			icon, tint = "TriangleAlert", red
+		}
+		c.symbol(rect{r.x + 12, r.y + 10, 18, 18}, icon, tint)
+		c.text(rect{r.x + 39, r.y, r.w - 50, r.h}, a.notice, 13, normal, textColor, left)
+	}
+	a.commitFields()
+}

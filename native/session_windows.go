@@ -1,0 +1,498 @@
+package main
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"charm.land/cvt"
+	"github.com/HeGuanhao/HShell/internal/profiles"
+	"github.com/HeGuanhao/HShell/internal/remote"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/lxn/win"
+)
+
+type preferences struct {
+	Font, Scrollback, Interval, Left, Bottom         int
+	Theme                                            int
+	NoMonitor, NoSidebar, Folded, ShowHidden, NoTree bool
+}
+
+func defaultPrefs() preferences {
+	return preferences{Font: 15, Scrollback: 1000, Interval: 4, Left: 246, Bottom: 245}
+}
+func readPrefs(root string) preferences {
+	p := defaultPrefs()
+	data, e := os.ReadFile(filepath.Join(root, "settings.json"))
+	if e != nil || len(data) > 4096 || json.Unmarshal(data, &p) != nil {
+		return defaultPrefs()
+	}
+	if !slices.Contains([]int{500, 1000, 2000, 3000, 5000}, p.Scrollback) {
+		p.Scrollback = 1000
+	}
+	if !slices.Contains([]int{3, 4, 5, 10, 15, 30, 60}, p.Interval) {
+		p.Interval = 4
+	}
+	p.Font = clamp(p.Font, 11, 25)
+	p.Theme = clamp(p.Theme, 0, 2)
+	p.Left = clamp(p.Left, 204, 2000)
+	p.Bottom = clamp(p.Bottom, 165, 2400)
+	return p
+}
+func (a *desktop) savePrefs() {
+	path := filepath.Join(a.root, "settings.json")
+	data, _ := json.Marshal(a.prefs)
+	old, e := os.ReadFile(path)
+	if string(old) == string(data) || errors.Is(e, os.ErrNotExist) && a.prefs == defaultPrefs() {
+		return
+	}
+	if e = os.MkdirAll(a.root, 0700); e != nil {
+		a.warn(e)
+		return
+	}
+	f, e := os.CreateTemp(a.root, ".settings-*")
+	if e != nil {
+		a.warn(e)
+		return
+	}
+	defer os.Remove(f.Name())
+	_, e = f.Write(data)
+	if closeErr := f.Close(); e == nil {
+		e = closeErr
+	}
+	if e == nil {
+		e = os.Rename(f.Name(), path)
+	}
+	a.warn(e)
+}
+func (a *desktop) prefsChanged() {
+	win.SetTimer(a.hwnd, prefsTimer, 450, 0)
+	win.SetTimer(a.hwnd, sizeTimer, 55, 0)
+	a.invalidate()
+}
+
+// Command-field history deliberately never receives the terminal key stream.
+// Memory is bounded both by count and by bytes, independently for each tab.
+type history struct {
+	lines         []string
+	total, offset int
+	draft         string
+	recalling     bool
+}
+
+func (h *history) reset() { h.offset = 0; h.draft = "" }
+func (h *history) push(s string) {
+	h.reset()
+	if strings.TrimSpace(s) == "" || len(s) > 16384 || len(h.lines) > 0 && s == h.lines[len(h.lines)-1] {
+		return
+	}
+	h.lines = append(h.lines, s)
+	h.total += len(s)
+	for len(h.lines) > 100 || h.total > 65536 {
+		h.total -= len(h.lines[0])
+		h.lines[0] = ""
+		h.lines = h.lines[1:]
+	}
+}
+func (h *history) step(delta int, current string) string {
+	if len(h.lines) == 0 {
+		return current
+	}
+	if h.offset == 0 {
+		if delta < 0 {
+			return current
+		}
+		h.draft = current
+	}
+	h.offset = clamp(h.offset+delta, 0, len(h.lines))
+	if h.offset == 0 {
+		return h.draft
+	}
+	return h.lines[len(h.lines)-h.offset]
+}
+func (a *desktop) sendCommand() {
+	t := a.active
+	if !t.online() {
+		return
+	}
+	cmd := a.value("command")
+	if strings.TrimSpace(cmd) == "" {
+		return
+	}
+	if strings.ContainsAny(cmd, "\n\r\x1b") && !a.confirm("确认发送", "内容包含换行或控制符，确定发送吗？") {
+		return
+	}
+	if !t.online() || a.active != t {
+		return
+	}
+	t.term.SetScrollOffset(0)
+	t.term.SendText(cmd + "\r")
+	t.history.push(cmd)
+	a.set("command", "")
+	t.draft = ""
+	a.focus("command")
+	a.invalidate()
+}
+
+type sessionTab struct {
+	id                   string
+	p                    profiles.Profile
+	state, msg           string
+	term                 *cvt.Emulator
+	mouseModes           map[ansi.Mode]bool
+	path, draft          string
+	history              history
+	selection            bool
+	start, end           uv.Position
+	finding              bool
+	findQuery            string
+	findIndex, findTotal int
+	stats                *remote.Stats
+	traffic              []rate
+	sampling             bool
+	sampleError          string
+	resizing             bool
+	lastCols, lastRows   int
+}
+type rate struct{ rx, tx int64 }
+
+func (t *sessionTab) online() bool { return t != nil && t.state == "online" }
+func (t *sessionTab) close() {
+	if t.term != nil {
+		_ = t.term.Close()
+	}
+	t.history = history{}
+	t.draft = ""
+	t.traffic = nil
+	t.stats = nil
+}
+func (t *sessionTab) mouseOn() bool { return t.online() && len(t.mouseModes) > 0 }
+func newSession(p profiles.Profile, cols, rows, scroll int) *sessionTab {
+	e := cvt.NewEmulator(cols, rows)
+	e.SetScrollbackSize(scroll)
+	// HShell is a text terminal. Ignore inline images and never allow a remote
+	// program to access the Windows clipboard via escape sequences.
+	e.RegisterApcHandler(func([]byte) bool { return true })
+	e.RegisterDcsHandler(ansi.Command(0, 0, 'q'), func(ansi.Params, []byte) bool { return true })
+	e.RegisterOscHandler(52, func([]byte) bool { return true })
+	t := &sessionTab{id: rand.Text(), p: p, state: "opening", term: e, lastCols: cols, lastRows: rows, mouseModes: make(map[ansi.Mode]bool), path: p.StartDir}
+	e.SetCallbacks(cvt.Callbacks{
+		EnableMode: func(m ansi.Mode) {
+			switch m {
+			case ansi.ModeMouseX10, ansi.ModeMouseNormal, ansi.ModeMouseHighlight, ansi.ModeMouseButtonEvent, ansi.ModeMouseAnyEvent:
+				t.mouseModes[m] = true
+			}
+		},
+		DisableMode: func(m ansi.Mode) { delete(t.mouseModes, m) },
+		AltScreen:   func(bool) { t.selection = false },
+	})
+	return t
+}
+
+// CVT uses a synchronous pipe for DSR replies, keys and bracketed paste.
+// Drain it independently of network writes. A stalled SSH link must neither
+// stall the Windows message loop nor allow a growing input backlog.
+func (a *desktop) pumpInput(t *sessionTab) {
+	id, e := t.id, t.term
+	data := make(chan string, 96)
+	go func() {
+		for chunk := range data {
+			var err error
+			if strings.HasPrefix(chunk, "\x1b[M") && !utf8.ValidString(chunk) {
+				err = a.remote.Binary(id, []byte(chunk))
+			} else {
+				err = a.remote.Input(id, chunk)
+			}
+			if err != nil {
+				a.remote.Stop(id)
+				a.post(func() {
+					if t.online() {
+						a.warn(err)
+					}
+				})
+				return
+			}
+		}
+	}()
+	go func() {
+		defer close(data)
+		buf := make([]byte, 32768)
+		carry := 0
+		for {
+			n, err := e.Read(buf[carry:])
+			if n > 0 {
+				n += carry
+				end := n
+				if n == len(buf) && buf[n-1] >= utf8.RuneSelf {
+					i := n - 1
+					for i > n-utf8.UTFMax && !utf8.RuneStart(buf[i]) {
+						i--
+					}
+					if !utf8.FullRune(buf[i:n]) {
+						end = i
+					}
+				}
+				select {
+				case data <- string(buf[:end]):
+				default:
+					a.remote.Stop(id)
+					// Posting can block on the UI's bounded queue. Keep this pipe reader
+					// available while the UI finishes its current large write.
+					go a.post(func() { a.toast("SSH 输入积压过多，已断开该会话以避免误发命令", true) })
+					// Keep draining until the UI observes the disconnect and closes CVT.
+					for {
+						if _, err = e.Read(buf); err != nil {
+							return
+						}
+					}
+				}
+				carry = copy(buf, buf[end:n])
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+}
+
+func (a *desktop) tabByID(id string) *sessionTab {
+	for _, t := range a.tabs {
+		if t.id == id {
+			return t
+		}
+	}
+	return nil
+}
+func (a *desktop) activate(t *sessionTab) {
+	if t == a.active {
+		return
+	}
+	if old := a.active; old.online() {
+		old.draft = a.value("command")
+		old.finding = false
+	}
+	a.active = t
+	a.fileFocus = false
+	a.files = fileView{}
+	a.monitorScroll = 0
+	a.set("filter", "")
+	a.set("query", "")
+	if t != nil {
+		t.history.recalling = true
+		a.set("command", t.draft)
+		t.history.recalling = false
+		a.focus("terminal")
+		a.resizeTerminal()
+		if t.online() {
+			a.loadFiles(t.path, "reload")
+		}
+	} else {
+		a.set("command", "")
+	}
+	a.queueSample(60)
+	a.invalidate()
+}
+func (a *desktop) connect(p profiles.Profile, secret string, replace *sessionTab) {
+	if p.Auth == "password" && secret == "" && !p.Remembered {
+		a.credential(p, replace)
+		return
+	}
+	a.dismiss()
+	cols, rows := a.cellCount()
+	t := newSession(p, cols, rows, a.prefs.Scrollback)
+	idx := slices.Index(a.tabs, replace)
+	if idx >= 0 {
+		replace.close()
+		a.remote.Stop(replace.id)
+		a.tabs[idx] = t
+	} else {
+		a.tabs = append(a.tabs, t)
+	}
+	a.activate(t)
+	a.pumpInput(t)
+	if err := a.remote.Open(t.id, p.ID, secret, cols, rows); err != nil {
+		t.close()
+		t.state = "closed"
+		t.msg = err.Error()
+	}
+	a.invalidate()
+}
+func (a *desktop) reconnect(t *sessionTab, edit bool) {
+	if t == nil {
+		return
+	}
+	for _, p := range a.profiles {
+		if p.ID == t.p.ID {
+			if edit {
+				a.editor(p, t)
+			} else {
+				a.connect(p, "", t)
+			}
+			return
+		}
+	}
+	a.toast("连接记录已删除，请新建连接", true)
+}
+func (a *desktop) closeTab(t *sessionTab, ask bool) {
+	if t == nil {
+		return
+	}
+	if ask && t.online() && !a.confirm("关闭会话", "确认断开「"+t.p.Name+"」并停止这个会话的传输吗？") {
+		return
+	}
+	idx := slices.Index(a.tabs, t)
+	if idx < 0 {
+		return
+	}
+	t.state = "closed"
+	t.close()
+	a.remote.Stop(t.id)
+	a.tabs = slices.Delete(a.tabs, idx, idx+1)
+	if a.active == t {
+		var next *sessionTab
+		if len(a.tabs) > 0 {
+			next = a.tabs[min(idx, len(a.tabs)-1)]
+		}
+		a.activate(next)
+	}
+	a.firstTab = clamp(a.firstTab, 0, len(a.tabs)-1)
+	a.discardChallenge(t.id)
+	a.invalidate()
+}
+func (a *desktop) receive(e remote.Event) {
+	if e.Kind == "transfer" {
+		a.transfer(e.ID, e.Data.(remote.Transfer))
+		return
+	}
+	t := a.tabByID(e.ID)
+	if e.Kind == "output" {
+		defer a.remote.Ack(e.ID)
+		if t == nil || t.state == "closed" {
+			return
+		}
+		a.feed(t, e.Data.([]byte))
+		return
+	}
+	if t == nil {
+		return
+	}
+	switch e.Kind {
+	case "host":
+		a.queues = append(a.queues, challenge{e.ID, e.Data.(remote.HostCheck)})
+		a.nextChallenge()
+	case "ready":
+		t.state = "online"
+		a.profiles = a.book.List()
+		if t == a.active {
+			a.resizeTerminal()
+			a.queueSample(25)
+			a.loadFiles(t.path, "reload")
+			if a.modal == nil {
+				a.focus("terminal")
+			}
+		}
+	case "warning":
+		a.toast(e.Data.(string), true)
+	case "closed", "passphrase":
+		t.state = "closed"
+		t.msg = e.Data.(string)
+		t.close()
+		if t == a.active {
+			a.files = fileView{}
+			a.set("command", "")
+			a.queueSample(100)
+		}
+		a.discardChallenge(t.id)
+		if e.Kind == "passphrase" && a.modal == nil {
+			a.credential(t.p, t)
+		}
+	}
+	a.invalidate()
+}
+func (a *desktop) feed(t *sessionTab, b []byte) {
+	defer func() {
+		if recover() != nil {
+			a.remote.Stop(t.id)
+			t.state = "closed"
+			t.msg = "终端输出异常，请重新连接"
+			t.close()
+			t.term = nil
+			a.invalidate()
+		}
+	}()
+	_, _ = t.term.Write(b)
+	if t == a.active {
+		a.scheduleOutput()
+	}
+}
+func (a *desktop) canSample() bool {
+	return !a.hidden && !a.prefs.NoMonitor && !a.prefs.NoSidebar && a.active.online() && !a.closing
+}
+func (a *desktop) queueSample(ms int) {
+	win.KillTimer(a.hwnd, sampleTimer)
+	if a.canSample() {
+		win.SetTimer(a.hwnd, sampleTimer, uint32(ms), 0)
+	}
+}
+func (a *desktop) sample() {
+	t := a.active
+	if !a.canSample() || t.sampling {
+		return
+	}
+	t.sampling = true
+	go func() {
+		values, err := a.remote.Sample(t.id)
+		a.post(func() {
+			t.sampling = false
+			if a.active != t || !a.canSample() {
+				return
+			}
+			delay := a.prefs.Interval
+			if err != nil {
+				t.sampleError = err.Error()
+				delay = max(delay, 30)
+			} else {
+				t.stats = &values
+				t.sampleError = ""
+				if len(t.traffic) >= 30 {
+					copy(t.traffic, t.traffic[1:])
+					t.traffic = t.traffic[:29]
+				}
+				t.traffic = append(t.traffic, rate{values.RX, values.TX})
+			}
+			a.queueSample(delay * 1000)
+			a.invalidate()
+		})
+	}()
+}
+func pretty(n int64) string {
+	if n < 0 {
+		return "—"
+	}
+	v := float64(n)
+	for _, unit := range []string{"B", "KB", "MB", "GB", "TB", "PB"} {
+		if v < 1024 || unit == "PB" {
+			if v < 100 && v != float64(int64(v)) {
+				return fmt.Sprintf("%.1f %s", v, unit)
+			}
+			return fmt.Sprintf("%.0f %s", v, unit)
+		}
+		v /= 1024
+	}
+	return "—"
+}
+func when(ms int64) string {
+	if ms == 0 {
+		return "—"
+	}
+	return time.UnixMilli(ms).Format("2006-01-02 15:04")
+}
+func login(p profiles.Profile) string { return p.User + "@" + p.Address() }

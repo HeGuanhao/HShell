@@ -1,0 +1,118 @@
+package main
+
+import (
+	"fmt"
+	"strconv"
+)
+
+func (a *desktop) drawManager(r rect) {
+	c, d := &a.c, a.modal
+	x, y, w := r.x+20, r.y+63, r.w-40
+	c.box(rect{x, y, 327, 34}, white, border, 5)
+	c.symbol(rect{x + 10, y + 9, 16, 16}, "Search", dim)
+	a.field("lookup", rect{x + 35, y + 7, 284, 21}, d.lookup, "查找名称、主机、用户名或分组", textColor, white, normal, 13, false)
+	a.button("new-row", rect{x + w - 111, y, 111, 34}, "新建连接", "Plus", true, a.newConnection)
+	y += 47
+	c.fill(rect{r.x + 1, y, r.w - 2, 33}, panel)
+	for i, v := range []string{"连接名称", "登录地址", "最近连接", "操作"} {
+		q := []int{0, 223, 487, 643}[i]
+		c.text(rect{x + q, y, 130, 33}, v, 12, normal, dim, left)
+	}
+	y += 33
+	box := rect{x, y, w, r.bottom() - y - 42}
+	a.loc.book = box
+	count := max(1, box.h/53)
+	matches := a.filteredProfiles()
+	d.top = clamp(d.top, 0, len(matches)-count)
+	if len(matches) == 0 {
+		msg := "没有匹配的连接记录"
+		if len(a.profiles) == 0 {
+			msg = "还没有连接记录，点击右上角新建连接"
+		}
+		c.text(box, msg, 13, normal, dim, center)
+	}
+	for i := d.top; i < min(d.top+count, len(matches)); i++ {
+		p := matches[i]
+		id := "profile-" + p.ID
+		row := rect{r.x + 1, y, r.w - 2, 53}
+		if id == a.hot || i == d.top && a.value("lookup") != "" {
+			c.fill(row, 0xf1f7ff)
+		}
+		c.fill(rect{row.x, row.bottom() - 1, row.w, 1}, faint)
+		c.symbol(rect{x + 1, y + 18, 18, 18}, "Server", blue)
+		n := row.h
+		if p.Group != "" {
+			n = 34
+			c.text(rect{x + 28, y + 26, 179, 20}, p.Group, 11, normal, dim, left)
+		}
+		c.text(rect{x + 28, y, 179, n}, p.Name, 13, bold, textColor, left)
+		c.text(rect{x + 223, y, 252, 53}, login(p), 13, mono, label, left)
+		last := when(p.LastUsed)
+		if p.LastUsed == 0 {
+			last = "尚未连接"
+		}
+		c.text(rect{x + 487, y, 141, 53}, last, 12, normal, label, left)
+		launch := func() { a.connect(p, "", nil) }
+		z := a.area(id, row, login(p), nil)
+		z.twice = launch
+		z.menu = func() { a.profileMenu(p) }
+		a.link(id+"-go", rect{x + 636, y + 11, 49, 31}, "连接", "", blue, launch)
+		a.tool(id+"-edit", rect{x + 688, y + 12, 30, 30}, "SquarePen", "编辑连接", label, func() { a.editor(p, nil) })
+		a.tool(id+"-delete", rect{x + 727, y + 12, 30, 30}, "Trash2", "删除记录", red, func() { a.deleteProfile(p) })
+		y += 53
+	}
+	a.scrollMark(rect{box.x, box.y, box.w + 17, box.h}, len(matches), count, d.top)
+	c.fill(rect{r.x + 1, r.bottom() - 42, r.w - 2, 1}, border)
+	c.text(rect{x, r.bottom() - 41, w, 40}, fmt.Sprintf("%d 条连接记录   ·   双击记录即可连接     Enter 连接首条结果", len(a.profiles)), 12, normal, dim, left)
+}
+func (a *desktop) drawSettings(r rect) {
+	c, d := &a.c, a.modal
+	p := &d.prefs
+	x, y, w := r.x, r.y, (r.w-16)/2
+	themes := []string{"深海蓝", "石墨黑", "浅色"}
+	a.selectBox(rect{x, y, w, 56}, "theme", "终端配色", themes[p.Theme], themes, func(i int) { p.Theme = i })
+	combo := func(x, y int, id, title, unit string, values []int, target *int) {
+		list := make([]string, len(values))
+		for i, v := range values {
+			list[i] = strconv.Itoa(v) + unit
+		}
+		a.selectBox(rect{x, y, w, 56}, id, title, strconv.Itoa(*target)+unit, list, func(i int) { *target = values[i] })
+	}
+	combo(x+w+16, y, "font", "终端字号", " px", []int{11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25}, &p.Font)
+	y += 68
+	combo(x, y, "history", "每个会话保留的滚动行数", " 行", []int{500, 1000, 2000, 3000, 5000}, &p.Scrollback)
+	combo(x+w+16, y, "interval", "监控间隔", " 秒", []int{3, 4, 5, 10, 15, 30, 60}, &p.Interval)
+	y += 70
+	a.check("disable-monitor", rect{x, y, r.w, 25}, "关闭 Linux 系统监控", &p.NoMonitor)
+	y += 36
+	c.box(rect{x, y, r.w, 70}, pale, pale, 5)
+	for i, line := range []string{
+		"只在内存中保留当前数据和最近 30 个网络采样点。",
+		"隐藏监控栏、最小化或收进托盘后暂停采样，文件传输仍会继续。",
+		"滚动行数越少，持续输出时的内存占用越低。",
+	} {
+		c.text(rect{x + 10, y + 5 + i*20, r.w - 20, 20}, line, 12, normal, label, left)
+	}
+}
+func (a *desktop) drawShortcuts(r rect) {
+	c := &a.c
+	columns := [][][2]string{
+		{{"终端", ""}, {"选词并复制", "双击"}, {"粘贴", "右键 / Ctrl+V"}, {"打开操作菜单", "Shift+右键"}, {"复制选区", "Ctrl+Shift+C"}, {"无选区时中断命令", "Ctrl+C"}, {"查找终端内容", "Ctrl+Shift+F"}, {"放大、缩小、重置字号", "Ctrl + 加号 / 减号 / 0"}, {"命令输入栏", ""}, {"聚焦输入栏", "Ctrl+Shift+L"}, {"上一条 / 下一条", "↑ / ↓"}, {"发送命令 / 返回终端", "Enter / Esc"}},
+		{{"连接与标签", ""}, {"新建连接", "Ctrl+Shift+N"}, {"连接管理", "Ctrl+Shift+O"}, {"切换标签", "Ctrl+Tab"}, {"反向切换标签", "Ctrl+Shift+Tab"}, {"关闭当前标签", "Ctrl+Shift+W"}, {"文件列表", ""}, {"打开目录或下载文件", "双击 / Enter"}, {"返回上级目录", "Backspace"}, {"刷新目录", "F5"}, {"重命名", "F2"}, {"编辑路径", "Ctrl+L"}},
+	}
+	for i, list := range columns {
+		w := (r.w - 35) / 2
+		x, y := r.x+i*(w+35), r.y
+		for _, row := range list {
+			if row[1] == "" {
+				c.text(rect{x, y, w, 31}, row[0], 13, bold, blue, left)
+				y += 31
+				continue
+			}
+			c.text(rect{x, y, 178, 29}, row[0], 12, normal, label, left)
+			c.text(rect{x + 148, y, w - 149, 29}, row[1], 13, mono, textColor, right)
+			c.fill(rect{x, y + 28, w, 1}, faint)
+			y += 29
+		}
+	}
+}

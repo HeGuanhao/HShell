@@ -1,0 +1,550 @@
+package main
+
+import (
+	_ "embed"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/HeGuanhao/HShell/internal/profiles"
+	"github.com/lxn/win"
+)
+
+//go:embed assets/THIRD_PARTY_NOTICES.txt
+var notices string
+
+type popup struct {
+	kind, title, icon                    string
+	source                               profiles.Profile
+	tab                                  *sessionTab
+	auth, encoding, lookup               string
+	remember, showSecret, verified, busy bool
+	top                                  int
+	prefs                                preferences
+	fromBook                             bool
+	challenge                            challenge
+	old, dir                             string
+}
+
+func blank() profiles.Profile {
+	return profiles.Profile{Host: "", User: "root", Port: 22, Encoding: "utf-8", Auth: "password"}
+}
+func (a *desktop) display(d *popup, focus string) {
+	a.clearModalFields()
+	a.modal = d
+	a.focusNext = focus
+	a.notice = ""
+	a.down = ""
+	a.hot = ""
+	a.invalidate()
+}
+func (a *desktop) dismiss() {
+	if a.modal == nil {
+		return
+	}
+	a.clearModalFields()
+	a.modal = nil
+	a.focusNext = "terminal"
+	a.hot = ""
+	a.invalidate()
+}
+func (a *desktop) dismissOrBack() {
+	if a.modal == nil {
+		return
+	}
+	if a.modal.kind == "trust" {
+		a.answer(false)
+		return
+	}
+	if a.modal.kind == "notices" {
+		a.shortcuts()
+		return
+	}
+	if a.modal.fromBook {
+		a.manager()
+		return
+	}
+	a.dismiss()
+}
+func (a *desktop) editor(p profiles.Profile, t *sessionTab) {
+	name, icon, focus := "新建连接", "SquarePlus", "host"
+	if p.ID != "" {
+		name, icon = "编辑连接", "SquarePen"
+	} else if p.Host != "" {
+		focus = "secret"
+	}
+	d := &popup{kind: "edit", title: name, icon: icon, source: p, tab: t, auth: p.Auth, encoding: p.Encoding,
+		remember: p.ID == "" || p.Remembered, fromBook: a.modal != nil && a.modal.kind == "manager"}
+	a.display(d, focus)
+}
+func (a *desktop) newConnection() { a.editor(blank(), nil) }
+func (a *desktop) credential(p profiles.Profile, t *sessionTab) {
+	title := "输入登录密码"
+	if p.Auth == "key" {
+		title = "输入私钥口令"
+	}
+	a.display(&popup{kind: "credential", title: title, icon: "KeyRound", source: p, tab: t}, "secret")
+}
+func (a *desktop) fileName(from string) {
+	if !a.active.online() || a.files.list.Path == "" {
+		return
+	}
+	title, icon := "重命名", "SquarePen"
+	if from == "" {
+		title, icon = "新建文件夹", "FolderPlus"
+	}
+	a.display(&popup{kind: "name", title: title, icon: icon, tab: a.active, old: from, dir: a.files.list.Path}, "filename")
+}
+func (a *desktop) shortcuts() {
+	a.display(&popup{kind: "shortcuts", title: "快捷操作", icon: "Keyboard"}, "terminal")
+}
+func (a *desktop) settings() {
+	a.display(&popup{kind: "settings", title: "偏好设置", icon: "Settings2", prefs: a.prefs}, "terminal")
+}
+func (a *desktop) manager() {
+	a.profiles = a.book.List()
+	a.display(&popup{kind: "manager", title: "连接管理", icon: "FolderOpen"}, "lookup")
+}
+func (a *desktop) profileMenu(p profiles.Profile) {
+	a.menu(menuItem{"连接", func() { a.connect(p, "", nil) }}, menuItem{"编辑", func() { a.editor(p, nil) }}, menuItem{"删除记录", func() { a.deleteProfile(p) }})
+}
+func (a *desktop) deleteProfile(p profiles.Profile) {
+	if !a.confirm("删除连接记录", "确认从本机删除「"+p.Name+"」和已保存的凭据吗？\n\n现有 SSH 会话会保留，服务器上的文件不受影响。") {
+		return
+	}
+	if err := a.book.Delete(p.ID); err != nil {
+		a.warn(err)
+		return
+	}
+	a.profiles = a.book.List()
+	a.toast("已删除连接记录", false)
+}
+func (a *desktop) nextChallenge() {
+	if a.modal != nil || len(a.queues) == 0 {
+		return
+	}
+	q := a.queues[0]
+	title, icon := "首次连接确认", "ShieldCheck"
+	if q.check.Previous != "" {
+		title, icon = "服务器指纹已变化", "TriangleAlert"
+	}
+	a.display(&popup{kind: "trust", title: title, icon: icon, challenge: q}, "terminal")
+}
+func (a *desktop) discardChallenge(id string) {
+	a.queues = slices.DeleteFunc(a.queues, func(v challenge) bool { return v.id == id })
+	if d := a.modal; d != nil && d.kind == "trust" && d.challenge.id == id {
+		a.dismiss()
+	}
+}
+func (a *desktop) answer(ok bool) {
+	d := a.modal
+	if d == nil || d.kind != "trust" {
+		return
+	}
+	if ok && d.challenge.check.Previous != "" && !d.verified {
+		return
+	}
+	id := d.challenge.id
+	a.discardChallenge(id)
+	a.warn(a.remote.Answer(id, ok))
+}
+func (a *desktop) submitDialog(launch bool) {
+	d := a.modal
+	if d == nil || d.busy {
+		return
+	}
+	switch d.kind {
+	case "credential":
+		secret := a.value("secret")
+		if secret == "" {
+			a.toast("请输入密码或口令", true)
+			return
+		}
+		a.connect(d.source, secret, d.tab)
+	case "edit":
+		p := d.source
+		p.Name = a.value("name")
+		p.Host = a.value("host")
+		p.User = a.value("user")
+		p.Port, _ = strconv.Atoi(strings.TrimSpace(a.value("port")))
+		p.KeyPath = a.value("key")
+		p.StartDir = a.value("dir")
+		p.Group = a.value("group")
+		p.Auth, p.Encoding = d.auth, d.encoding
+		secret := a.value("secret")
+		if p.Auth == "password" && launch && secret == "" && !(p.Remembered && d.remember) {
+			a.toast("请先输入密码，或选择仅保存", true)
+			a.focus("secret")
+			return
+		}
+		saved, err := a.book.Save(profiles.Draft{Profile: p, Remember: d.remember, Secret: secret})
+		if err != nil {
+			a.warn(err)
+			return
+		}
+		a.profiles = a.book.List()
+		if launch {
+			a.connect(saved, secret, d.tab)
+		} else {
+			a.manager()
+			a.toast("连接记录已保存", false)
+		}
+	case "settings":
+		a.prefs = d.prefs
+		for _, t := range a.tabs {
+			if t.term != nil {
+				t.term.SetScrollbackSize(a.prefs.Scrollback)
+			}
+			if a.prefs.NoMonitor {
+				t.stats = nil
+				t.traffic = nil
+			}
+		}
+		a.dismiss()
+		a.queueSample(20)
+		a.prefsChanged()
+	case "name":
+		next := a.value("filename")
+		if next == "" {
+			a.toast("请输入名称", true)
+			return
+		}
+		if d.tab != a.active || !d.tab.online() {
+			a.dismiss()
+			a.toast("会话已断开", true)
+			return
+		}
+		d.busy = true
+		go func() {
+			var err error
+			if d.old == "" {
+				err = a.remote.Mkdir(d.tab.id, d.dir, next)
+			} else {
+				err = a.remote.Rename(d.tab.id, d.dir, d.old, next)
+			}
+			a.post(func() {
+				d.busy = false
+				if err != nil {
+					a.warn(err)
+					return
+				}
+				if a.modal == d {
+					a.dismiss()
+				}
+				if d.tab == a.active && a.files.list.Path == d.dir {
+					a.files.selected = next
+					a.reloadFiles()
+				}
+			})
+		}()
+	case "manager":
+		matches := a.filteredProfiles()
+		if len(matches) > 0 {
+			a.connect(matches[min(len(matches)-1, d.top)], "", nil)
+		}
+	case "trust": // Enter never accepts a host key.
+	default:
+		a.dismissOrBack()
+	}
+}
+func (a *desktop) filteredProfiles() []profiles.Profile {
+	q := strings.ToLower(strings.TrimSpace(a.value("lookup")))
+	if q == "" {
+		return a.profiles
+	}
+	var rows []profiles.Profile
+	for _, p := range a.profiles {
+		if strings.Contains(strings.ToLower(p.Name+" "+login(p)+" "+p.Group), q) {
+			rows = append(rows, p)
+		}
+	}
+	return rows
+}
+func (a *desktop) drawDialog() {
+	d, c := a.modal, &a.c
+	width, height := 510, 488
+	switch d.kind {
+	case "manager":
+		width, height = 816, min(a.h-38, 498)
+	case "edit":
+		if d.auth == "key" {
+			height = 546
+		}
+	case "credential":
+		width, height = 416, 221
+	case "name":
+		width, height = 424, 204
+	case "settings":
+		width, height = 498, 378
+	case "trust":
+		width, height = 520, 288
+		if d.challenge.check.Previous != "" {
+			height = 377
+		}
+	case "shortcuts":
+		width, height = 790, 486
+	case "notices":
+		width, height = 774, min(610, a.h-28)
+	}
+	w, h := min(a.w-30, width), min(a.h-12, height)
+	r := rect{(a.w - w) / 2, (a.h - h) / 2, w, h}
+	a.loc.modal = r
+	var shadow bitmap
+	if shadow.create(c.dc, 1, 1) {
+		*(*uint32)(shadow.data) = 0xff0c1d34
+		win.AlphaBlend(c.dc, 0, 0, c.w, c.h, shadow.dc, 0, 0, 1, 1, win.BLENDFUNCTION{SourceConstantAlpha: 95})
+		shadow.release()
+	}
+	c.box(r, white, 0xcbd7e5, 10)
+	c.fill(rect{r.x + 1, r.y + 48, w - 2, 1}, border)
+	c.symbol(rect{r.x + 20, r.y + 15, 18, 18}, d.icon, blue)
+	c.text(rect{r.x + 48, r.y, w - 112, 49}, d.title, 15, bold, textColor, left)
+	a.tool("dialog-close", rect{r.right() - 44, r.y + 10, 29, 29}, "X", "关闭", label, a.dismissOrBack)
+	body := rect{r.x + 22, r.y + 62, w - 44, r.h - 122}
+	switch d.kind {
+	case "manager":
+		a.drawManager(r)
+		return
+	case "edit":
+		a.drawEditor(body)
+	case "credential":
+		c.text(rect{body.x, body.y, body.w, 23}, login(d.source), 14, mono, blue, left)
+		a.secretField(rect{body.x, body.y + 31, body.w, 57}, "仅用于本次连接")
+	case "name":
+		a.lineField(rect{body.x, body.y + 6, body.w, 58}, "filename", "名称", d.old, "请输入名称", false)
+	case "settings":
+		a.drawSettings(body)
+	case "trust":
+		a.drawTrust(body)
+	case "shortcuts":
+		a.drawShortcuts(body)
+	case "notices":
+		initial := ""
+		if a.fields["notices"] == nil {
+			initial = strings.ReplaceAll(notices, "\n", "\r\n")
+		}
+		a.field("notices", body.pad(0, 5), initial, "", textColor, white, normal, 13, false)
+	}
+	foot := rect{r.x + 1, r.bottom() - 57, r.w - 2, 55}
+	c.fill(foot, rail)
+	c.fill(rect{foot.x, foot.y, foot.w, 1}, border)
+	x, y := r.right()-22, foot.y+11
+	caption := "确定"
+	size := 78
+	if d.kind == "settings" {
+		caption = "应用"
+		a.button("defaults", rect{r.x + 20, y, 100, 33}, "恢复默认", "", false, func() { d.prefs = defaultPrefs(); a.invalidate() })
+	}
+	if d.kind == "credential" {
+		caption = "连接"
+	}
+	if d.kind == "edit" {
+		caption = "保存并连接"
+		size = 110
+	}
+	if d.kind == "shortcuts" {
+		caption = "关闭"
+	}
+	if d.kind == "notices" {
+		caption = "返回"
+	}
+	if d.kind == "trust" {
+		caption = "信任并连接"
+		size = 122
+		if d.challenge.check.Previous != "" {
+			caption = "更新指纹并连接"
+			size = 138
+		}
+	}
+	if d.kind != "shortcuts" && d.kind != "notices" {
+		offset := x - size - 89
+		if d.kind == "edit" {
+			a.button("save", rect{x - size - 90, y, 80, 33}, "仅保存", "", false, func() { a.submitDialog(false) })
+			offset = r.x + 21
+		}
+		a.button("cancel", rect{offset, y, 78, 33}, "取消", "", false, a.dismissOrBack)
+	} else if d.kind == "shortcuts" {
+		c.text(rect{r.x + 20, y, 413, 33}, "HShell v"+version+"     输入栏历史仅在本次会话中保留。", 12, normal, dim, left)
+		a.link("notices", rect{x - 213, y, 115, 33}, "第三方许可", "FileText", blue, func() { a.display(&popup{kind: "notices", title: "第三方许可", icon: "FileText"}, "notices") })
+	}
+	ok := func() { a.submitDialog(true) }
+	if d.kind == "trust" {
+		ok = func() { a.answer(true) }
+		if d.challenge.check.Previous != "" && !d.verified {
+			ok = nil
+		}
+	}
+	if d.busy {
+		ok = nil
+	}
+	a.button("apply", rect{x - size, y, size, 33}, caption, "", true, ok)
+}
+
+func (a *desktop) lineField(r rect, key, title, value, cue string, secret bool) {
+	a.c.text(rect{r.x, r.y, r.w, 20}, title, 12, normal, label, left)
+	box := rect{r.x, r.y + 21, r.w, 33}
+	edge := border
+	if a.fieldKey(win.GetFocus()) == key {
+		edge = blue
+	}
+	a.c.box(box, white, edge, 5)
+	f := box.pad(10, 6)
+	if key == "secret" {
+		f.w -= 28
+	}
+	a.field(key, f, value, cue, textColor, white, normal, 13, secret)
+}
+func (a *desktop) secretField(r rect, placeholder string) {
+	d := a.modal
+	label := "密码"
+	if d.auth == "key" || d.kind == "credential" && d.source.Auth == "key" {
+		label = "私钥口令"
+	}
+	a.lineField(r, "secret", label, "", placeholder, !d.showSecret)
+	icon := "Eye"
+	if d.showSecret {
+		icon = "EyeOff"
+	}
+	a.tool("show-secret", rect{r.right() - 33, r.y + 24, 26, 26}, icon, "显示或隐藏", dim, func() {
+		d.showSecret = !d.showSecret
+		if f := a.fields["secret"]; f != nil {
+			value := uintptr(0x25cf)
+			if d.showSecret {
+				value = 0
+			}
+			win.SendMessage(f.hwnd, win.EM_SETPASSWORDCHAR, value, 0)
+			win.InvalidateRect(f.hwnd, nil, true)
+		}
+		a.invalidate()
+	})
+}
+func (a *desktop) check(id string, r rect, s string, checked *bool) {
+	c := &a.c
+	tint, edge := white, hint
+	if *checked {
+		tint = blue
+		edge = blue
+	}
+	box := rect{r.x, r.y + (r.h-15)/2, 15, 15}
+	c.box(box, tint, edge, 3)
+	if *checked {
+		c.symbol(box.pad(1, 1), "Check", white)
+	}
+	c.text(rect{r.x + 22, r.y, r.w - 22, r.h}, s, 12, normal, label, left)
+	a.area(id, r, s, func() { *checked = !*checked; a.invalidate() })
+}
+
+func (a *desktop) selectBox(r rect, id, title, value string, options []string, set func(int)) {
+	c := &a.c
+	c.text(rect{r.x, r.y, r.w, 20}, title, 12, normal, label, left)
+	box := rect{r.x, r.y + 21, r.w, 33}
+	edge := border
+	if a.hot == id {
+		edge = blue
+	}
+	c.box(box, white, edge, 5)
+	c.text(rect{box.x + 11, box.y, box.w - 34, box.h}, value, 13, normal, textColor, left)
+	c.symbol(rect{box.right() - 24, box.y + 10, 14, 14}, "ChevronDown", label)
+	a.area(id, box, title, func() {
+		var choices []menuItem
+		for i, s := range options {
+			choices = append(choices, menuItem{s, func() { set(i); a.invalidate() }})
+		}
+		a.menu(choices...)
+	})
+}
+func (a *desktop) drawEditor(r rect) {
+	d := a.modal
+	p := d.source
+	y, w, x := r.y, r.w, r.x
+	step := min(66, (r.h-19)/6)
+	if d.auth == "key" {
+		step = min(65, (r.h-19)/7)
+	}
+	half := (w - 16) / 2
+	row := func() rect { return rect{x, y, w, 54} }
+	a.lineField(row(), "name", "连接名称", p.Name, "留空时使用 用户名@主机地址", false)
+	y += step
+	a.lineField(rect{x, y, w - 116, 54}, "host", "主机地址", p.Host, "IP 地址或域名", false)
+	a.lineField(rect{x + w - 102, y, 102, 54}, "port", "端口", strconv.Itoa(p.Port), "22", false)
+	y += step
+	a.lineField(rect{x, y, half, 54}, "user", "用户名", p.User, "登录用户名", false)
+	auth := "密码"
+	if d.auth == "key" {
+		auth = "SSH 私钥"
+	}
+	a.selectBox(rect{x + half + 16, y, half, 54}, "auth", "认证方式", auth, []string{"密码", "SSH 私钥"}, func(i int) {
+		method := []string{"password", "key"}[i]
+		if method != d.auth {
+			d.auth = method
+			a.set("secret", "")
+			d.remember = false
+		}
+	})
+	y += step
+	if d.auth == "key" {
+		a.lineField(rect{x, y, w - 92, 54}, "key", "私钥文件", p.KeyPath, "选择本地私钥文件", false)
+		a.button("browse", rect{x + w - 82, y + 21, 82, 33}, "浏览", "FolderOpen", false, func() {
+			if paths := a.chooseFiles("选择 SSH 私钥", "", false, false); len(paths) == 1 {
+				a.set("key", paths[0])
+			}
+		})
+		y += step
+	}
+	ph := "输入登录密码"
+	if d.auth == "key" {
+		ph = "未加密的私钥可留空"
+	}
+	if p.Remembered && d.remember {
+		ph = "已保存，留空可保留原值"
+	}
+	a.secretField(row(), ph)
+	y += step
+	title := "记住密码"
+	if d.auth == "key" {
+		title = "记住私钥口令"
+	}
+	a.check("remember", rect{x, y, 146, 22}, title, &d.remember)
+	a.c.symbol(rect{x + w - 184, y + 4, 14, 14}, "LockKeyhole", dim)
+	note := "使用当前 Windows 账户加密"
+	if p.Remembered && !d.remember {
+		note = "保存后将清除原有凭据"
+	}
+	a.c.text(rect{x + w - 165, y, 165, 22}, note, 12, normal, dim, right)
+	y += 26
+	encoding := "UTF-8"
+	if d.encoding == "gb18030" {
+		encoding = "GB18030 / GBK"
+	}
+	a.selectBox(rect{x, y, half, 54}, "encoding", "终端编码", encoding, []string{"UTF-8", "GB18030 / GBK"}, func(i int) { d.encoding = []string{"utf-8", "gb18030"}[i] })
+	a.lineField(rect{x + half + 16, y, half, 54}, "group", "分组", p.Group, "可选，如开发环境", false)
+	y += step
+	a.lineField(row(), "dir", "SFTP 初始目录", p.StartDir, "默认为用户主目录", false)
+}
+func (a *desktop) drawTrust(r rect) {
+	c, d := &a.c, a.modal
+	v := d.challenge.check
+	x, y, w := r.x, r.y, r.w
+	c.text(rect{x, y, w, 28}, v.Address+"   ·   "+v.Algorithm, 14, mono, textColor, left)
+	y += 32
+	if v.Previous != "" {
+		c.text(rect{x, y, w, 25}, "密钥已变化，可能存在风险。请先联系管理员核实。", 13, bold, red, left)
+		y += 28
+		c.text(rect{x, y, w, 22}, "原指纹", 12, normal, dim, left)
+		y += 22
+		c.text(rect{x, y, w, 28}, v.Previous, 13, mono, label, left)
+		y += 37
+	} else {
+		c.text(rect{x, y, w, 25}, "请通过可信渠道核对主机指纹，确认后将保存到本机。", 12, normal, label, left)
+		y += 34
+	}
+	c.text(rect{x, y, w, 23}, "当前指纹", 12, normal, dim, left)
+	y += 25
+	c.box(rect{x, y, w, 36}, pale, pale, 4)
+	c.text(rect{x + 8, y, w - 46, 36}, v.Fingerprint, 13, mono, textColor, left)
+	a.tool("copy-print", rect{x + w - 33, y + 5, 27, 27}, "Copy", "复制指纹", blue, func() { a.copy(v.Fingerprint) })
+	y += 43
+	if v.Previous != "" {
+		a.check("verified", rect{x, y, w, 26}, "我已通过可信渠道核对新的服务器指纹", &d.verified)
+	}
+}
