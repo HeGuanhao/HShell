@@ -11,6 +11,9 @@ node_modules/
 *.tmp
 *.part
 *.pfx
+*.dpapi
+*.hshell.previous
+*.hshell.receipt
 *.key
 *.pem
 .env*

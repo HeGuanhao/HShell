@@ -2,7 +2,6 @@ package main
 
 import (
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -21,6 +20,7 @@ import (
 )
 
 type preferences struct {
+	ManualCopy, LineNumbers                          bool
 	Font, Scrollback, Interval, Left, Bottom         int
 	Theme                                            int
 	NoMonitor, NoSidebar, Folded, ShowHidden, NoTree bool
@@ -29,11 +29,18 @@ type preferences struct {
 func defaultPrefs() preferences {
 	return preferences{Font: 15, Scrollback: 1000, Interval: 4, Left: 246, Bottom: 245}
 }
-func readPrefs(root string) preferences {
-	p := defaultPrefs()
-	data, e := os.ReadFile(filepath.Join(root, "settings.json"))
-	if e != nil || len(data) > 4096 || json.Unmarshal(data, &p) != nil {
-		return defaultPrefs()
+func readPrefs(root string) (preferences, error) {
+	var p preferences
+	path := filepath.Join(root, "settings.json")
+	legacy, err := profiles.ReadConfig(path, &p)
+	if errors.Is(err, os.ErrNotExist) {
+		return defaultPrefs(), nil
+	}
+	if err != nil {
+		return defaultPrefs(), err
+	}
+	if legacy && (p.Font == 0 || p.Scrollback == 0 || p.Interval == 0) {
+		return defaultPrefs(), errors.New("旧设置格式无效，已保留原文件")
 	}
 	if !slices.Contains([]int{500, 1000, 2000, 3000, 5000}, p.Scrollback) {
 		p.Scrollback = 1000
@@ -45,33 +52,26 @@ func readPrefs(root string) preferences {
 	p.Theme = clamp(p.Theme, 0, 2)
 	p.Left = clamp(p.Left, 204, 2000)
 	p.Bottom = clamp(p.Bottom, 165, 2400)
-	return p
+	if legacy {
+		if err = profiles.WriteConfig(path, p); err != nil {
+			return p, err
+		}
+	}
+	return p, nil
 }
 func (a *desktop) savePrefs() {
-	path := filepath.Join(a.root, "settings.json")
-	data, _ := json.Marshal(a.prefs)
-	old, e := os.ReadFile(path)
-	if string(old) == string(data) || errors.Is(e, os.ErrNotExist) && a.prefs == defaultPrefs() {
+	if a.prefs == a.savedPrefs {
 		return
 	}
-	if e = os.MkdirAll(a.root, 0700); e != nil {
-		a.warn(e)
+	if a.prefsError != nil {
+		a.warn(a.prefsError)
 		return
 	}
-	f, e := os.CreateTemp(a.root, ".settings-*")
-	if e != nil {
-		a.warn(e)
+	if err := profiles.WriteConfig(filepath.Join(a.root, "settings.json"), a.prefs); err != nil {
+		a.warn(err)
 		return
 	}
-	defer os.Remove(f.Name())
-	_, e = f.Write(data)
-	if closeErr := f.Close(); e == nil {
-		e = closeErr
-	}
-	if e == nil {
-		e = os.Rename(f.Name(), path)
-	}
-	a.warn(e)
+	a.savedPrefs = a.prefs
 }
 func (a *desktop) prefsChanged() {
 	win.SetTimer(a.hwnd, prefsTimer, 450, 0)
@@ -133,6 +133,7 @@ func (a *desktop) sendCommand() {
 	if !t.online() || a.active != t {
 		return
 	}
+	t.clearSelection()
 	t.term.SetScrollOffset(0)
 	t.term.SendText(cmd + "\r")
 	t.history.push(cmd)
@@ -143,29 +144,32 @@ func (a *desktop) sendCommand() {
 }
 
 type sessionTab struct {
-	id                   string
-	p                    profiles.Profile
-	state, msg           string
-	term                 *cvt.Emulator
-	mouseModes           map[ansi.Mode]bool
-	path, draft          string
-	history              history
-	selection            bool
-	start, end           uv.Position
-	finding              bool
-	findQuery            string
-	findIndex, findTotal int
-	stats                *remote.Stats
-	traffic              []rate
-	sampling             bool
-	sampleError          string
-	resizing             bool
-	lastCols, lastRows   int
+	prompt             *profiles.Profile
+	id                 string
+	p                  profiles.Profile
+	state, msg         string
+	term               *cvt.Emulator
+	mouseModes         map[ansi.Mode]bool
+	path, draft        string
+	history            history
+	selection, block   bool
+	picked             string
+	start, end         uv.Position
+	finding            bool
+	search             terminalSearch
+	stats              *remote.Stats
+	traffic            []rate
+	sampling           bool
+	sampleError        string
+	resizing           bool
+	lastCols, lastRows int
 }
 type rate struct{ rx, tx int64 }
 
 func (t *sessionTab) online() bool { return t != nil && t.state == "online" }
 func (t *sessionTab) close() {
+	t.clearSelection()
+	t.search = terminalSearch{}
 	if t.term != nil {
 		_ = t.term.Close()
 	}
@@ -192,7 +196,7 @@ func newSession(p profiles.Profile, cols, rows, scroll int) *sessionTab {
 			}
 		},
 		DisableMode: func(m ansi.Mode) { delete(t.mouseModes, m) },
-		AltScreen:   func(bool) { t.selection = false },
+		AltScreen:   func(bool) { t.clearSelection(); t.search.invalidate() },
 	})
 	return t
 }
@@ -272,13 +276,19 @@ func (a *desktop) tabByID(id string) *sessionTab {
 	return nil
 }
 func (a *desktop) activate(t *sessionTab) {
+	a.dismissTabMenu()
 	if t == a.active {
 		return
 	}
-	if old := a.active; old.online() {
-		old.draft = a.value("command")
+	if old := a.active; old != nil {
+		if old.online() {
+			old.draft = a.value("command")
+		}
 		old.finding = false
+		old.search = terminalSearch{}
+		old.clearSelection()
 	}
+	a.lastClick = multiClick{}
 	a.active = t
 	a.fileFocus = false
 	a.files = fileView{}
@@ -305,18 +315,26 @@ func (a *desktop) connect(p profiles.Profile, secret string, replace *sessionTab
 		a.credential(p, replace)
 		return
 	}
+	if replace != nil && a.tabByID(replace.id) != replace {
+		return
+	}
+	a.dismissTabMenu()
 	a.dismiss()
 	cols, rows := a.cellCount()
 	t := newSession(p, cols, rows, a.prefs.Scrollback)
 	idx := slices.Index(a.tabs, replace)
 	if idx >= 0 {
+		replace.state = "closed"
+		a.discardChallenge(replace.id)
 		replace.close()
 		a.remote.Stop(replace.id)
 		a.tabs[idx] = t
 	} else {
 		a.tabs = append(a.tabs, t)
 	}
-	a.activate(t)
+	if replace == nil || a.active == replace {
+		a.activate(t)
+	}
 	a.pumpInput(t)
 	if err := a.remote.Open(t.id, p.ID, secret, cols, rows); err != nil {
 		t.close()
@@ -329,19 +347,18 @@ func (a *desktop) reconnect(t *sessionTab, edit bool) {
 	if t == nil {
 		return
 	}
-	for _, p := range a.profiles {
-		if p.ID == t.p.ID {
-			if edit {
-				a.editor(p, t)
-			} else {
-				a.connect(p, "", t)
-			}
-			return
+	if p, ok := a.savedProfile(t); ok {
+		if edit {
+			a.editor(p, t)
+		} else {
+			a.connect(p, "", t)
 		}
+		return
 	}
 	a.toast("连接记录已删除，请新建连接", true)
 }
 func (a *desktop) closeTab(t *sessionTab, ask bool) {
+	a.dismissTabMenu()
 	if t == nil {
 		return
 	}
@@ -411,8 +428,10 @@ func (a *desktop) receive(e remote.Event) {
 			a.queueSample(100)
 		}
 		a.discardChallenge(t.id)
-		if e.Kind == "passphrase" && a.modal == nil {
-			a.credential(t.p, t)
+		if e.Kind == "passphrase" {
+			p := t.p
+			t.prompt = &p
+			a.nextChallenge()
 		}
 	}
 	a.invalidate()
@@ -428,7 +447,25 @@ func (a *desktop) feed(t *sessionTab, b []byte) {
 			a.invalidate()
 		}
 	}()
+	oldLines, oldOffset := 0, 0
+	if t.finding {
+		oldLines, oldOffset = t.term.ScrollbackLen(), t.term.ScrollOffset()
+	}
 	_, _ = t.term.Write(b)
+	if t.finding {
+		// Keep navigation anchored as log output scrolls past the viewport.
+		delta := max(0, t.term.ScrollbackLen()-oldLines, t.term.ScrollOffset()-oldOffset)
+		q := &t.search
+		q.valid = false
+		q.index, q.total = 0, 0
+		if q.chosen {
+			q.current.from.Y -= delta
+			q.current.to.Y -= delta
+			if q.current.to.Y < -t.term.ScrollbackLen() {
+				q.chosen = false
+			}
+		}
+	}
 	if t == a.active {
 		a.scheduleOutput()
 	}

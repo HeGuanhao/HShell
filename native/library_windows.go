@@ -83,7 +83,10 @@ func (a *desktop) drawSettings(r rect) {
 	combo(x, y, "history", "每个会话保留的滚动行数", " 行", []int{500, 1000, 2000, 3000, 5000}, &p.Scrollback)
 	combo(x+w+16, y, "interval", "监控间隔", " 秒", []int{3, 4, 5, 10, 15, 30, 60}, &p.Interval)
 	y += 70
-	a.check("disable-monitor", rect{x, y, r.w, 25}, "关闭 Linux 系统监控", &p.NoMonitor)
+	a.check("disable-monitor", rect{x, y, w, 25}, "关闭 Linux 系统监控", &p.NoMonitor)
+	a.check("show-line-numbers", rect{x + w + 16, y, w, 25}, "显示终端行号", &p.LineNumbers)
+	y += 35
+	a.check("manual-copy", rect{x, y, r.w, 25}, "拖选时保留原剪贴板，双击和三击仍自动复制", &p.ManualCopy)
 	y += 36
 	c.box(rect{x, y, r.w, 70}, pale, pale, 5)
 	for i, line := range []string{
@@ -97,8 +100,36 @@ func (a *desktop) drawSettings(r rect) {
 func (a *desktop) drawShortcuts(r rect) {
 	c := &a.c
 	columns := [][][2]string{
-		{{"终端", ""}, {"选词并复制", "双击"}, {"粘贴", "右键 / Ctrl+V"}, {"打开操作菜单", "Shift+右键"}, {"复制选区", "Ctrl+Shift+C"}, {"无选区时中断命令", "Ctrl+C"}, {"查找终端内容", "Ctrl+Shift+F"}, {"放大、缩小、重置字号", "Ctrl + 加号 / 减号 / 0"}, {"命令输入栏", ""}, {"聚焦输入栏", "Ctrl+Shift+L"}, {"上一条 / 下一条", "↑ / ↓"}, {"发送命令 / 返回终端", "Enter / Esc"}},
-		{{"连接与标签", ""}, {"新建连接", "Ctrl+Shift+N"}, {"连接管理", "Ctrl+Shift+O"}, {"切换标签", "Ctrl+Tab"}, {"反向切换标签", "Ctrl+Shift+Tab"}, {"关闭当前标签", "Ctrl+Shift+W"}, {"文件列表", ""}, {"打开目录或下载文件", "双击 / Enter"}, {"返回上级目录", "Backspace"}, {"刷新目录", "F5"}, {"重命名", "F2"}, {"编辑路径", "Ctrl+L"}},
+		{
+			{"终端与查找", ""},
+			{"复制选词 / 整行", "双击 / 三击"},
+			{"按列选择 / 扩展选区", "Alt 拖选 / Shift 单击"},
+			{"粘贴选区或剪贴板", "右键"},
+			{"粘贴剪贴板", "Ctrl+V / Shift+Insert"},
+			{"打开本地菜单", "Shift+右键"},
+			{"复制 / 无选区时中断", "Ctrl+C"},
+			{"查找并高亮", "Ctrl+Shift+F"},
+			{"下一处 / 上一处", "F3 / Shift+F3"},
+			{"命令输入栏", ""},
+			{"聚焦输入栏", "Ctrl+Shift+L"},
+			{"上一条 / 下一条", "↑ / ↓"},
+			{"发送命令 / 返回终端", "Enter / Esc"},
+		},
+		{
+			{"连接与标签", ""},
+			{"新建连接 / 连接管理", "Ctrl+Shift+N / O"},
+			{"断开、重连与重连所有", "悬停 / 右键标签"},
+			{"切换标签", "Ctrl+Tab"},
+			{"反向切换标签", "Ctrl+Shift+Tab"},
+			{"关闭当前标签", "Ctrl+Shift+W"},
+			{"视图与文件", ""},
+			{"增大、减小、恢复字号", "Ctrl + 加号 / 减号 / 0"},
+			{"选择整行", "单击行号"},
+			{"打开目录或下载文件", "双击 / Enter"},
+			{"返回上级目录", "Backspace"},
+			{"刷新 / 重命名", "F5 / F2"},
+			{"编辑路径", "Ctrl+L"},
+		},
 	}
 	for i, list := range columns {
 		w := (r.w - 35) / 2
@@ -109,10 +140,10 @@ func (a *desktop) drawShortcuts(r rect) {
 				y += 31
 				continue
 			}
-			c.text(rect{x, y, 178, 29}, row[0], 12, normal, label, left)
-			c.text(rect{x + 148, y, w - 149, 29}, row[1], 13, mono, textColor, right)
-			c.fill(rect{x, y + 28, w, 1}, faint)
-			y += 29
+			c.text(rect{x, y, 178, 27}, row[0], 12, normal, label, left)
+			c.text(rect{x + 148, y, w - 149, 27}, row[1], 13, mono, textColor, right)
+			c.fill(rect{x, y + 26, w, 1}, faint)
+			y += 27
 		}
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/HeGuanhao/HShell/internal/profiles"
-	"github.com/lxn/win"
 )
 
 func (a *desktop) area(id string, r rect, tip string, click func()) *zone {
@@ -16,6 +15,9 @@ func (a *desktop) area(id string, r rect, tip string, click func()) *zone {
 	return &a.areas[len(a.areas)-1]
 }
 func (a *desktop) hit(x, y int) *zone {
+	if z := a.tabMenu.hit(x, y); z != nil {
+		return z
+	}
 	for i := len(a.areas) - 1; i >= 0; i-- {
 		if a.areas[i].in(x, y) {
 			return &a.areas[i]
@@ -144,7 +146,8 @@ func (a *desktop) drawFrame() {
 			count++
 		}
 	}
-	c.symbol(rect{14, h - 19, 14, 14}, "SquareTerminal", blue)
+	c.logo(&c.smallLogo, 12, h-20, 16)
+	a.area("about-logo", rect{8, h - 24, 24, 24}, "关于 HShell · 版本日志", a.about)
 	c.text(rect{34, h - 25, 88, 25}, fmt.Sprintf("%d 个活动会话", count), 12, normal, blue, left)
 	c.fill(rect{115, h - 18, 1, 12}, border)
 	message, encoding := "就绪", "UTF-8"
@@ -155,7 +158,12 @@ func (a *desktop) drawFrame() {
 	if z := a.hit(a.mx, a.my); z != nil && a.modal == nil && z.tip != "" {
 		message = z.tip
 	}
-	c.text(rect{128, h - 25, w - 462, 25}, message, 12, normal, label, left)
+	shade := label
+	if a.copied {
+		message = "已复制到剪贴板"
+		shade = green
+	}
+	c.text(rect{128, h - 25, w - 462, 25}, message, 12, normal, shade, left)
 	if count := a.pendingCount(); count > 0 {
 		c.text(rect{w - 353, h - 25, 90, 25}, fmt.Sprintf("%d 项传输中", count), 12, normal, blue, right)
 	}
@@ -165,6 +173,7 @@ func (a *desktop) drawFrame() {
 	}
 	c.symbol(rect{w - 238, h - 19, 14, 14}, icon, label)
 	c.text(rect{w - 218, h - 25, 206, 25}, fmt.Sprintf("SSH   |   %s   |   %d px   |   v%s", encoding, a.prefs.Font, version), 11, normal, label, right)
+	a.area("about", rect{w - 68, h - 24, 62, 23}, "关于 HShell · 检查更新", a.about)
 }
 func (a *desktop) drawToolbar() {
 	c, w := &a.c, a.w
@@ -220,7 +229,7 @@ func (a *desktop) drawToolbar() {
 		r := rect{x, 6, width, 37}
 		selected := t == a.active
 		tint := label
-		if selected || a.hot == id {
+		if selected || a.hot == id || t == a.tabMenu.target {
 			bg := faint
 			if selected {
 				bg = white
@@ -242,9 +251,8 @@ func (a *desktop) drawToolbar() {
 		c.dot(x+14, 25, 4, bulb)
 		c.text(rect{x + 25, 6, width - 51, 37}, t.p.Name, 13, normal, tint, left)
 		z := a.area(id, r, login(t.p), func() { a.activate(t) })
-		z.menu = func() {
-			a.menu(menuItem{"再开一个会话", func() { a.reconnectCopy(t) }}, menuItem{"关闭标签", func() { a.closeTab(t, true) }})
-		}
+		z.tab = t
+		z.menu = func() { a.tabContext(t) }
 		a.tool("close"+t.id, rect{x + width - 26, 13, 23, 23}, "X", "关闭 "+t.p.Name, label, func() { a.closeTab(t, true) })
 		x += width + 3
 	}
@@ -260,11 +268,7 @@ func (a *desktop) drawToolbar() {
 	}
 	a.tool("plus", rect{x + 2, 7, 29, 29}, "Plus", "新建连接 · Ctrl+Shift+N", label, a.newConnection)
 	x = w - 181
-	a.tool("sidebar", rect{x, 7, 29, 29}, "PanelLeft", "显示或隐藏监控栏", label, func() {
-		a.prefs.NoSidebar = !a.prefs.NoSidebar
-		a.prefsChanged()
-		a.queueSample(50)
-	})
+	a.tool("sidebar", rect{x, 7, 29, 29}, "PanelLeft", "显示或隐藏监控栏", label, a.toggleSidebar)
 	a.tool("toggleFiles", rect{x + 32, 7, 29, 29}, "PanelBottom", "展开或收起文件区", label, a.foldFiles)
 	c.fill(rect{x + 69, 13, 1, 17}, border)
 	a.tool("tray", rect{x + 78, 7, 29, 29}, "ChevronsDown", "最小化到托盘", label, a.hide)
@@ -309,8 +313,22 @@ func (a *desktop) drawWelcome(r rect) {
 	if r.h < 200 {
 		y = r.y + 6
 	}
-	win.DrawIconEx(c.dc, c.px(x), c.px(y), a.icon, c.px(39), c.px(39), 0, 0, 3)
+	c.logo(&c.homeLogo, x, y, 39)
 	c.text(rect{x + 54, y - 4, width - 54, 47}, appName, 31, bold, white, left)
+	if v := a.updates.available; v != "" {
+		caption := "发现新版 v" + v
+		flag := rect{x + 180, y + 6, min(c.measure(caption, 13, bold)+49, width-180), 28}
+		if flag.w > 103 {
+			tint := ink(0x1a64cf)
+			if a.hot == "new-version" {
+				tint = blue
+			}
+			c.box(flag, tint, tint, 6)
+			c.symbol(rect{flag.x + 10, flag.y + 6, 16, 16}, "ArrowDownToLine", white)
+			c.text(rect{flag.x + 33, flag.y, flag.w - 40, flag.h}, caption, 13, bold, white, left)
+			a.area("new-version", flag, "查看可用更新", a.about)
+		}
+	}
 	y += heading
 	q := rect{x, y, width, 47}
 	c.box(q, 0x102a48, 0x43607e, 8)

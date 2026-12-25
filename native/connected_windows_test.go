@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/HeGuanhao/HShell/internal/profiles"
 	"github.com/HeGuanhao/HShell/internal/testssh"
@@ -97,9 +98,18 @@ func checkSession(t *testing.T, s *testssh.Server, p profiles.Profile, hwnd win.
 	}
 	t.Logf("welcome %s", processFootprint(proc))
 	row := recentRow(t, hwnd, p)
+	// Target this hidden child directly. Unfocused test desktops can filter
+	// a synthesized button-down from the posted mouse queue. Wait for both
+	// halves of the click, with the native MK_LBUTTON flag on button-down.
 	for _, msg := range []uint32{win.WM_LBUTTONDOWN, win.WM_LBUTTONUP} {
-		if win.PostMessage(hwnd, msg, 0, row) == 0 {
-			t.Fatal("cannot send recent connection click")
+		w := uintptr(0)
+		if msg == win.WM_LBUTTONDOWN {
+			w = 1
+		}
+		var result uintptr
+		ok, _, err := user.NewProc("SendMessageTimeoutW").Call(uintptr(hwnd), uintptr(msg), w, row, 2, 5000, uintptr(unsafe.Pointer(&result)))
+		if ok == 0 {
+			t.Fatalf("recent connection click %x not delivered: %v", msg, err)
 		}
 	}
 	for deadline := time.Now().Add(10 * time.Second); s.Samples() == 0; {

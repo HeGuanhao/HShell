@@ -1,0 +1,367 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/HeGuanhao/HShell/internal/update"
+	"github.com/lxn/win"
+)
+
+const developer = "HeGuanhao"
+
+type upgrade interface {
+	Version() string
+	Install() error
+	Close()
+}
+
+type updateUI struct {
+	available        string
+	release          *update.Manifest
+	askRestart       bool
+	probed           bool
+	cancel           context.CancelFunc
+	pending          upgrade
+	checked, restart bool
+	failed           string
+	version          string
+	received, total  int64
+}
+
+// The last verified release remains readable throughout a download and until
+// shutdown. Local history is embedded, so even an offline user can read it.
+var releaseEntries = update.History()
+
+func (a *desktop) releaseHistory() {
+	a.display(&popup{kind: "history", title: "HShell 版本日志", icon: "Clock3"}, "notices")
+}
+
+func (a *desktop) historyText() string {
+	var b strings.Builder
+	appendEntry := func(ver, caption string, lines []string) {
+		b.WriteString("v" + ver + "    " + caption + "\r\n")
+		for _, line := range lines {
+			b.WriteString("  " + strings.Replace(line, "｜", "    ", 1) + "\r\n")
+		}
+		b.WriteString("\r\n")
+	}
+	if m := a.updates.release; m != nil {
+		appendEntry(m.Version, "新版", m.Changes)
+	}
+	for _, entry := range releaseEntries {
+		caption := ""
+		if entry.Version == version {
+			caption = "当前版本"
+		}
+		appendEntry(entry.Version, caption, entry.Changes)
+	}
+	return b.String()
+}
+
+func (a *desktop) drawReleaseNotes(r rect) {
+	c, d := &a.c, a.modal
+	if len(releaseEntries) == 0 || r.h < 52 {
+		return
+	}
+	ver, changes := version, releaseEntries[0].Changes
+	if m := a.updates.release; m != nil {
+		ver, changes = m.Version, m.Changes
+	}
+	if len(changes) < 2 {
+		return
+	}
+	changes = changes[1:]
+	const row = 22
+	limit := max(1, (r.h-31)/row)
+	pages := (len(changes) + limit - 1) / limit
+	d.top = clamp(d.top, 0, pages-1)
+	c.text(rect{r.x, r.y, r.w - 126, 26}, "v"+ver+" 更新内容", 14, bold, textColor, left)
+	if pages > 1 {
+		var prev, next func()
+		if d.top > 0 {
+			prev = func() { d.top--; a.invalidate() }
+		}
+		if d.top+1 < pages {
+			next = func() { d.top++; a.invalidate() }
+		}
+		a.tool("notes-previous", rect{r.right() - 110, r.y, 26, 26}, "ArrowLeft", "上一页", blue, prev)
+		c.text(rect{r.right() - 84, r.y, 58, 26}, fmt.Sprintf("%d / %d", d.top+1, pages), 12, normal, label, center)
+		a.tool("notes-next", rect{r.right() - 26, r.y, 26, 26}, "ArrowRight", "下一页", blue, next)
+	}
+	first := d.top * limit
+	for i, change := range changes[first:min(first+limit, len(changes))] {
+		kind, body, _ := strings.Cut(change, "｜")
+		fg, bg := blue, pale
+		switch kind {
+		case "修复":
+			fg, bg = green, 0xe7f7f1
+		case "安全", "升级":
+			fg, bg = 0x995100, 0xfff2dc
+		case "优化":
+			fg, bg = 0x6247af, 0xf0ecfc
+		}
+		y := r.y + 31 + row*i
+		badge := rect{r.x, y + 2, 39, 18}
+		c.box(badge, bg, bg, 4)
+		c.text(badge, kind, 12, bold, fg, center)
+		c.text(rect{r.x + 49, y, r.w - 49, row}, body, 13, normal, label, left)
+		if c.measure(body, 13, normal) > r.w-51 {
+			a.area(fmt.Sprintf("notes-row-%d", i), rect{r.x + 46, y, r.w - 46, row}, body, a.releaseHistory)
+		}
+	}
+}
+
+func (a *desktop) about() {
+	a.display(&popup{kind: "about", title: "关于 HShell", icon: "SquareTerminal"}, "terminal")
+}
+func (a *desktop) showingAbout() bool { return a.modal != nil && a.modal.kind == "about" }
+
+// A real launch performs one background lookup, after the first paint.
+// The version label is retained for the lifetime of the process. No reminder
+// or polling timer is scheduled and no update is staged without a click.
+func (a *desktop) checkAtStartup(lookup func(context.Context, string) (*update.Manifest, error)) {
+	u := &a.updates
+	if u.probed || u.checked || u.cancel != nil || u.pending != nil || a.closing {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	u.probed = true
+	u.cancel = cancel
+	go func() {
+		defer cancel()
+		newer, err := lookup(ctx, version)
+		a.post(func() {
+			u.cancel = nil
+			u.checked = true
+			if err != nil {
+				u.failed = updateMessage(err)
+			} else if newer != nil {
+				u.release = newer
+				u.available = newer.Version
+				if a.showingAbout() {
+					a.modal.top = 0
+				}
+				a.refreshVersionLabel()
+				if !a.hidden && a.modal == nil && a.notice == "" {
+					a.toast(u.notification(), false)
+					win.SetTimer(a.hwnd, toastTimer, 8500, 0)
+				}
+			}
+			a.invalidate()
+		})
+	}()
+}
+
+func (u *updateUI) notification() string {
+	if u.available == "" || u.release == nil {
+		return ""
+	}
+	return "发现新版 v" + u.available + "    " + u.release.Summary() + "    查看详情  ›"
+}
+
+func updateMessage(err error) string {
+	for _, reason := range []error{update.ErrDisk, update.ErrIntegrity, update.ErrBusy} {
+		if errors.Is(err, reason) {
+			return reason.Error()
+		}
+	}
+	return update.ErrNetwork.Error()
+}
+
+func (a *desktop) checkUpdate() {
+	a.startCheck(func(ctx context.Context, progress update.Progress) (upgrade, error) {
+		p, err := update.Check(ctx, version, progress)
+		if p == nil {
+			return nil, err
+		}
+		return p, nil
+	})
+}
+
+func (a *desktop) startCheck(check func(context.Context, update.Progress) (upgrade, error)) {
+	u := &a.updates
+	if u.cancel != nil || u.pending != nil || a.closing {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	*u = updateUI{cancel: cancel, probed: true, available: u.available, release: u.release}
+	a.invalidate()
+	go func() {
+		defer cancel()
+		p, err := check(ctx, func(m update.Manifest, n, total int64) {
+			a.post(func() {
+				if u.release == nil || u.release.Version != m.Version {
+					u.release = &m
+					u.available = m.Version
+					if a.showingAbout() {
+						a.modal.top = 0
+					}
+					a.refreshVersionLabel()
+				}
+				u.version, u.received, u.total = m.Version, n, total
+				if a.showingAbout() {
+					a.invalidate()
+				}
+			})
+		})
+		// Exactly one owner for the delete-on-close staging handle, even if
+		// shutdown races the queue delivery. The UI never waits for the worker.
+		delivered := make(chan struct{})
+		a.post(func() {
+			close(delivered)
+			a.finishCheck(p, err)
+		})
+		select {
+		case <-delivered:
+		case <-a.done:
+			select {
+			case <-delivered:
+			default:
+				if p != nil {
+					p.Close()
+				}
+			}
+		}
+	}()
+}
+
+func (a *desktop) finishCheck(p upgrade, err error) {
+	u := &a.updates
+	u.cancel = nil
+	u.checked = true
+	if err != nil {
+		if p != nil {
+			p.Close()
+		}
+		u.failed = updateMessage(err)
+		if !a.showingAbout() {
+			a.toast(u.failed, true)
+		}
+	} else if p != nil {
+		u.pending = p
+		u.available = ""
+		a.refreshVersionLabel()
+		u.askRestart = true
+		a.offerRestart()
+	} else {
+		u.available = ""
+		u.release = nil
+		if a.showingAbout() {
+			a.modal.top = 0
+		}
+		a.refreshVersionLabel()
+		if !a.showingAbout() {
+			a.toast("当前已是最新版本", false)
+		}
+	}
+	a.invalidate()
+}
+
+// Never restart as a side effect of a successful download. When a window
+// is hidden or another dialog is active, offer the choice when it returns.
+func (a *desktop) offerRestart() {
+	u := &a.updates
+	if !u.askRestart || u.pending == nil || a.closing || a.exiting || a.hidden || a.nativeLoops.Load() > 0 || (a.modal != nil && !a.showingAbout()) {
+		return
+	}
+	u.askRestart = false
+	a.down = ""
+	if !a.showingAbout() {
+		a.about()
+	}
+	a.invalidate()
+}
+
+func (a *desktop) restartImpact() string {
+	n, files := a.remote.Count(), a.pendingCount()
+	switch {
+	case n > 0 && files > 0:
+		return fmt.Sprintf("将断开 %d 个 SSH 会话并停止 %d 项传输，请先保存工作。", n, files)
+	case n > 0:
+		return fmt.Sprintf("重启将断开 %d 个 SSH 会话，请先保存工作。", n)
+	case files > 0:
+		return fmt.Sprintf("重启将中断 %d 项文件传输，请先确认进度。", files)
+	case len(a.tabs) > 0 || a.value("quick") != "":
+		return "重启会关闭当前标签，未发送的输入不会保留。请先保存工作。"
+	default:
+		return "选择“现在重启”将关闭 HShell，安装更新后重新打开。"
+	}
+}
+
+// Only the explicit restart button in the verified-update prompt can set
+// restart. Closing the window or pressing Enter/Escape never does so.
+func (a *desktop) restartForUpdate() {
+	if a.updates.pending == nil || !a.showingAbout() || a.exiting || a.closing || a.hidden {
+		return
+	}
+	a.updates.restart = true
+	a.quit()
+	if !a.closing {
+		a.updates.restart = false
+	}
+}
+
+func (a *desktop) drawAbout(r rect) {
+	c, u := &a.c, &a.updates
+	x, y := r.x+24, r.y+66
+	c.logo(&c.aboutLogo, x, y+6, 56)
+	c.text(rect{x + 73, y + 1, 107, 35}, "HShell", 24, bold, textColor, left)
+	c.box(rect{x + 170, y + 7, 76, 24}, pale, pale, 5)
+	c.text(rect{x + 170, y + 7, 76, 24}, "v"+version, 13, bold, blue, center)
+	c.text(rect{x + 74, y + 37, 341, 24}, "开发者  "+developer+"      ·      Windows x64", 13, normal, label, left)
+	box := rect{x, y + 83, r.w - 48, 99}
+	c.box(box, rail, border, 7)
+	title, subtitle, detail := "版本更新", "每次启动自动检查，点击更新后才下载。", "下载完成后会询问是否立即重启。选择稍后可继续工作。"
+	icon, tint := "ShieldCheck", blue
+	caption, button, fn := "检查更新", "RefreshCw", a.checkUpdate
+	switch {
+	case u.pending != nil:
+		title, subtitle, detail = "v"+u.pending.Version()+" 已验证，是否现在重启 HShell？", a.restartImpact(), "选择“稍后”可继续使用，正常退出时安装，不会自动重启。"
+		icon, tint = "CheckCircle2", green
+		caption, button, fn = "现在重启", "RotateCcw", a.restartForUpdate
+	case u.cancel != nil:
+		caption, fn = "检查中…", nil
+		title, subtitle, detail = "正在检查新版本…", "正在连接 GitHub Releases。", "关闭此窗口不会中断检查。"
+		icon = "RefreshCw"
+		if u.total > 0 {
+			caption = "下载中…"
+			title = "正在下载 v" + u.version
+			subtitle = fmt.Sprintf("%.1f / %.1f MiB    %d%%", float64(u.received)/(1<<20), float64(u.total)/(1<<20), u.received*100/u.total)
+			detail = ""
+			track := rect{box.x + 42, box.y + 71, box.w - 64, 6}
+			c.box(track, faint, faint, 3)
+			if n := int(u.received * int64(track.w) / u.total); n > 0 {
+				track.w = n
+				c.box(track, blue, blue, 3)
+			}
+		}
+	case u.failed != "":
+		icon, tint = "TriangleAlert", red
+		title, subtitle, detail = "未能更新", u.failed, "当前程序和已有连接不受影响。"
+		caption = "重新检查"
+	case u.available != "":
+		title, subtitle, detail = "发现 HShell v"+u.available, u.release.Summary(), "下载完成后会询问是否立即重启。选择稍后可继续工作。"
+		icon, caption, button = "ArrowDownToLine", "立即更新", "Download"
+	case u.checked:
+		title, subtitle, detail = "当前已是最新版本", "HShell v"+version+"   ·   Windows x64", "更新清单已通过签名验证。"
+		icon, tint = "CheckCircle2", green
+	}
+	c.symbol(rect{box.x + 15, box.y + 15, 18, 18}, icon, tint)
+	c.text(rect{box.x + 42, box.y + 10, box.w - 50, 26}, title, 14, bold, textColor, left)
+	c.text(rect{box.x + 42, box.y + 37, box.w - 51, 24}, subtitle, 13, normal, label, left)
+	c.text(rect{box.x + 42, box.y + 61, box.w - 51, 23}, detail, 12, normal, label, left)
+	notesY := box.bottom() + 12
+	a.drawReleaseNotes(rect{x, notesY, r.w - 48, r.bottom() - 68 - notesY})
+	by := r.bottom() - 50
+	c.fill(rect{r.x + 1, by - 12, r.w - 2, 1}, border)
+	a.link("release-history", rect{x - 5, by, 133, 33}, "全部版本日志", "Clock3", blue, a.releaseHistory)
+	actionID, later := "check-update", "关闭"
+	if u.pending != nil {
+		actionID, later = "restart-update", "稍后"
+	}
+	a.button("close-about", rect{r.right() - 243, by, 82, 33}, later, "", false, a.dismiss)
+	a.button(actionID, rect{r.right() - 151, by, 127, 33}, caption, button, true, fn)
+}

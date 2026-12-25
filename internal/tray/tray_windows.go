@@ -3,9 +3,14 @@
 package tray
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -14,17 +19,23 @@ import (
 )
 
 const (
-	wmClose     = 0x10
-	wmDestroy   = 2
-	wmTray      = 0x8000 + 11
-	wmLButtonUp = 0x202
-	wmRButtonUp = 0x205
-	wmTimer     = 0x113
-	nimAdd      = 0
-	nimDelete   = 2
+	wmClose      = 0x10
+	wmDestroy    = 2
+	wmTray       = 0x8000 + 11
+	wmLButtonUp  = 0x202
+	wmRButtonUp  = 0x205
+	wmTimer      = 0x113
+	nimAdd       = 0
+	nimDelete    = 2
+	nimModify    = 1
+	nifGUID      = 0x20
+	retryTimer   = 1
+	wmEndSession = 0x16
 )
 
 var (
+	owner         atomic.Pointer[Icon]
+	trayCallback  = windows.NewCallback(dispatchTray)
 	user          = windows.NewLazySystemDLL("user32.dll")
 	shellNotify   = windows.NewLazySystemDLL("shell32.dll").NewProc("Shell_NotifyIconW")
 	moduleHandle  = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW")
@@ -67,6 +78,9 @@ type notifyData struct {
 }
 
 type Icon struct {
+	removed          atomic.Bool
+	notify           func(uintptr, *notifyData) bool
+	backoff          uint32
 	hwnd             atomic.Uintptr
 	visible          atomic.Bool
 	done             chan struct{}
@@ -76,8 +90,38 @@ type Icon struct {
 }
 
 func wide(text string) *uint16 { p, _ := windows.UTF16PtrFromString(text); return p }
+
+// Explorer associates GUIDs with the executable path. Stable per-install
+// identity lets a new run retire a ghost left by a crash, without taking
+// ownership of another installation. Nothing is written to the registry here.
+func identity(path string) windows.GUID {
+	h := sha256.Sum256([]byte("HShell/tray/v1\x00" + strings.ToLower(filepath.Clean(path))))
+	g := windows.GUID{Data1: binary.LittleEndian.Uint32(h[:]), Data2: binary.LittleEndian.Uint16(h[4:]), Data3: binary.LittleEndian.Uint16(h[6:])&0x0fff | 0x8000}
+	copy(g.Data4[:], h[8:16])
+	g.Data4[0] = g.Data4[0]&0x3f | 0x80
+	return g
+}
+
+func dispatchTray(hwnd, msg, w, l uintptr) uintptr {
+	if i := owner.Load(); i != nil && i.hwnd.Load() == hwnd {
+		return i.windowProc(hwnd, msg, w, l)
+	}
+	r, _, _ := defWindowProc.Call(hwnd, msg, w, l)
+	return r
+}
+func systemNotify(action uintptr, data *notifyData) bool {
+	ok, _, _ := shellNotify.Call(action, uintptr(unsafe.Pointer(data)))
+	return ok != 0
+}
 func Start(show, hide, quit func()) (*Icon, error) {
-	i := &Icon{done: make(chan struct{}), show: show, hide: hide, quit: quit}
+	return startWithNotifier(show, hide, quit, systemNotify)
+}
+
+func startWithNotifier(show, hide, quit func(), notify func(uintptr, *notifyData) bool) (*Icon, error) {
+	i := &Icon{done: make(chan struct{}), show: show, hide: hide, quit: quit, notify: notify}
+	if !owner.CompareAndSwap(nil, i) {
+		return nil, errors.New("托盘已启动")
+	}
 	started := make(chan error, 1)
 	go i.loop(started)
 	if err := <-started; err != nil {
@@ -96,7 +140,9 @@ func (i *Icon) Close() {
 	}
 	select {
 	case <-i.done:
-	case <-time.After(time.Second):
+	case <-time.After(1200 * time.Millisecond):
+		// A menu or nested system dialog may delay WM_CLOSE.
+		i.remove()
 	}
 }
 
@@ -104,9 +150,10 @@ func (i *Icon) loop(started chan<- error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(i.done)
+	defer owner.CompareAndSwap(i, nil)
 	instance, _, _ := moduleHandle.Call(0)
 	className := wide("HShell.Tray.1")
-	wc := windowClass{Instance: instance, ClassName: className, Proc: windows.NewCallback(i.windowProc)}
+	wc := windowClass{Instance: instance, ClassName: className, Proc: trayCallback}
 	wc.Size = uint32(unsafe.Sizeof(wc))
 	if atom, _, e := user.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&wc))); atom == 0 {
 		started <- fmt.Errorf("注册托盘窗口失败: %w", e)
@@ -122,7 +169,13 @@ func (i *Icon) loop(started chan<- error) {
 	i.hwnd.Store(hwnd)
 	defer i.hwnd.Store(0)
 	// Resource 3 is also the main HShell window's icon.
-	icon, _, _ := user.NewProc("LoadIconW").Call(instance, 3)
+	small, _, _ := user.NewProc("GetSystemMetrics").Call(49)
+	icon, _, _ := user.NewProc("LoadImageW").Call(instance, 3, 1, small, small, 0)
+	if icon != 0 {
+		defer user.NewProc("DestroyIcon").Call(icon)
+	} else {
+		icon, _, _ = user.NewProc("LoadIconW").Call(instance, 3)
+	}
 	if icon == 0 {
 		icon, _, _ = user.NewProc("LoadIconW").Call(0, 32512)
 	}
@@ -131,10 +184,17 @@ func (i *Icon) loop(started chan<- error) {
 		user.NewProc("DestroyWindow").Call(hwnd)
 		return
 	}
-	i.data = notifyData{Size: uint32(unsafe.Sizeof(i.data)), Window: hwnd, ID: 1, Flags: 1 | 2 | 4, Callback: wmTray, Icon: icon}
+	path, e := os.Executable()
+	if e != nil {
+		started <- e
+		user.NewProc("DestroyWindow").Call(hwnd)
+		return
+	}
+	i.data = notifyData{Size: uint32(unsafe.Sizeof(i.data)), Window: hwnd, ID: 1, Flags: 1 | 2 | 4 | nifGUID, Callback: wmTray, Icon: icon, GUID: identity(path)}
+	defer i.remove()
 	tip, _ := windows.UTF16FromString("HShell · 单击显示窗口，右键退出")
 	copy(i.data.Tip[:], tip)
-	i.add()
+	i.reconcile(true)
 	started <- nil
 	get := user.NewProc("GetMessageW")
 	dispatch := user.NewProc("DispatchMessageW")
@@ -149,17 +209,46 @@ func (i *Icon) loop(started chan<- error) {
 	runtime.KeepAlive(className)
 }
 
-func (i *Icon) add() {
-	if i.data.Window == 0 {
+// First launch removes only our own stale registration. Repeated taskbar
+// messages update an existing icon in place, adding only when it is absent.
+func (i *Icon) register(first bool) bool {
+	if i.removed.Load() || i.data.Window == 0 {
+		return false
+	}
+	if first {
+		i.notify(nimDelete, &i.data)
+	}
+	ok := !first && i.notify(nimModify, &i.data)
+	if !ok {
+		ok = i.notify(nimAdd, &i.data)
+	}
+	if i.removed.Load() {
+		if ok {
+			i.notify(nimDelete, &i.data)
+		}
+		return false
+	}
+	i.visible.Store(ok)
+	return ok
+}
+func (i *Icon) reconcile(first bool) {
+	user.NewProc("KillTimer").Call(i.data.Window, retryTimer)
+	if i.register(first) {
+		i.backoff = 0
 		return
 	}
-	ok, _, _ := shellNotify.Call(nimAdd, uintptr(unsafe.Pointer(&i.data)))
-	i.visible.Store(ok != 0)
-	if ok == 0 {
-		user.NewProc("SetTimer").Call(i.data.Window, 1, 3000, 0)
-	} else {
-		user.NewProc("KillTimer").Call(i.data.Window, 1)
+	if i.removed.Load() {
+		return
 	}
+	i.backoff = min(60000, max(3000, i.backoff*2))
+	user.NewProc("SetTimer").Call(i.data.Window, retryTimer, uintptr(i.backoff), 0)
+}
+func (i *Icon) remove() {
+	if i.data.Window == 0 || i.removed.Swap(true) {
+		return
+	}
+	i.visible.Store(false)
+	i.notify(nimDelete, &i.data)
 }
 
 func (i *Icon) windowProc(hwnd, msg, w, l uintptr) uintptr {
@@ -172,13 +261,18 @@ func (i *Icon) windowProc(hwnd, msg, w, l uintptr) uintptr {
 			i.menu(hwnd)
 		}
 	case msg == wmDestroy:
-		i.visible.Store(false)
-		shellNotify.Call(nimDelete, uintptr(unsafe.Pointer(&i.data)))
+		i.remove()
 		user.NewProc("PostQuitMessage").Call(0)
 	case msg == wmClose:
 		user.NewProc("DestroyWindow").Call(hwnd)
-	case msg == wmTimer || (i.taskbarCreated != 0 && msg == i.taskbarCreated):
-		i.add()
+	case msg == wmEndSession && w != 0:
+		i.remove()
+	case msg == wmTimer && w == retryTimer:
+		if !i.Available() {
+			i.reconcile(false)
+		}
+	case i.taskbarCreated != 0 && msg == i.taskbarCreated:
+		i.reconcile(false)
 	default:
 		r, _, _ := defWindowProc.Call(hwnd, msg, w, l)
 		return r

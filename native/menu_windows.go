@@ -1,0 +1,362 @@
+package main
+
+import (
+	"unsafe"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/lxn/win"
+)
+
+// Commands are bound to the active session at dispatch time. No menu
+// closure keeps a previously disconnected tab, terminal or transfer alive.
+const (
+	cmdNew = 2400 + iota
+	cmdManager
+	cmdEdit
+	cmdSettings
+	cmdHide
+	cmdQuit
+	cmdClone
+	cmdDisconnect
+	cmdReconnect
+	cmdReconnectAll
+	cmdNext
+	cmdPrevious
+	cmdCloseTab
+	cmdCopy
+	cmdPaste
+	cmdPasteSelected
+	cmdSelectionToCommand
+	cmdSelectScreen
+	cmdFind
+	cmdFocus
+	cmdCopyOnSelect
+	cmdClear
+	cmdSidebar
+	cmdFiles
+	cmdNumbers
+	cmdBottom
+	cmdZoomIn
+	cmdZoomOut
+	cmdZoomReset
+	cmdUpload
+	cmdDownload
+	cmdMakeDir
+	cmdRefresh
+	cmdCopyPath
+	cmdTree
+	cmdHidden
+	cmdTransfers
+	cmdShortcuts
+	cmdNotices
+	cmdReleaseNotes
+	cmdUpdate
+	cmdAbout
+)
+const sysAbout = 0x1ad0
+const (
+	menuPopup     = 0x10
+	menuSeparator = 0x800
+	menuRight     = 0x4000
+	menuChecked   = 8
+	menuGray      = 1
+)
+
+type entry struct {
+	id    int
+	title string
+}
+type group struct {
+	title string
+	items []entry
+}
+
+var groups = []group{
+	{"连接(&C)", []entry{{cmdNew, "新建连接…\tCtrl+Shift+N"}, {cmdManager, "连接管理…\tCtrl+Shift+O"}, {cmdEdit, "编辑当前连接…"}, {}, {cmdSettings, "偏好设置…"}, {}, {cmdHide, "收进系统托盘"}, {cmdQuit, "退出 HShell\tAlt+F4"}}},
+	{"会话(&S)", []entry{{cmdClone, "在新标签打开相同连接"}, {cmdDisconnect, "断开连接"}, {cmdReconnect, "重连"}, {cmdReconnectAll, "重连所有…"}, {}, {cmdNext, "下一个标签\tCtrl+Tab"}, {cmdPrevious, "上一个标签\tCtrl+Shift+Tab"}, {cmdCloseTab, "关闭当前标签\tCtrl+Shift+W"}}},
+	{"编辑(&E)", []entry{{cmdCopy, "复制选区\tCtrl+Shift+C"}, {cmdPasteSelected, "粘贴选区\t右键"}, {cmdSelectionToCommand, "将选区放入命令栏"}, {cmdPaste, "粘贴剪贴板\tCtrl+V"}, {cmdSelectScreen, "选择当前屏幕"}, {cmdCopyOnSelect, "拖选即复制"}, {}, {cmdFind, "查找终端内容…\tCtrl+Shift+F"}, {cmdFocus, "聚焦命令栏\tCtrl+Shift+L"}, {cmdClear, "清除滚动历史"}}},
+	{"视图(&V)", []entry{{cmdSidebar, "监控侧栏"}, {cmdFiles, "文件面板"}, {cmdNumbers, "显示行号"}, {cmdBottom, "回到最新输出"}, {}, {cmdZoomIn, "放大终端字号\tCtrl++"}, {cmdZoomOut, "缩小终端字号\tCtrl+-"}, {cmdZoomReset, "还原终端字号\tCtrl+0"}}},
+	{"文件(&F)", []entry{{cmdUpload, "上传文件…"}, {cmdDownload, "下载所选文件…"}, {cmdMakeDir, "新建文件夹…"}, {cmdRefresh, "刷新远程目录"}, {cmdCopyPath, "复制当前目录路径"}, {}, {cmdTree, "目录树"}, {cmdHidden, "显示隐藏文件"}, {cmdTransfers, "传输队列"}}},
+	{"帮助(&H)", []entry{{cmdShortcuts, "快捷操作"}, {cmdNotices, "第三方许可"}, {}, {cmdReleaseNotes, "版本日志…"}, {cmdUpdate, "检查更新…"}, {cmdAbout, "关于 HShell"}}},
+}
+var appendItem = user.NewProc("AppendMenuW")
+var checkItem = user.NewProc("CheckMenuItem")
+
+func appendNative(menu win.HMENU, flags, id uintptr, label string) bool {
+	ok, _, _ := appendItem.Call(uintptr(menu), flags, id, uintptr(unsafe.Pointer(wide(label))))
+	return ok != 0
+}
+
+func (a *desktop) installMenu() {
+	menu := win.CreateMenu()
+	if menu == 0 {
+		return
+	}
+	installed := false
+	defer func() {
+		if !installed {
+			win.DestroyMenu(menu)
+		}
+	}()
+	for _, g := range groups {
+		sub := win.CreatePopupMenu()
+		if sub == 0 {
+			return
+		}
+		if !appendNative(menu, menuPopup, uintptr(sub), g.title) {
+			win.DestroyMenu(sub)
+			return
+		}
+		for _, item := range g.items {
+			flags := uintptr(0)
+			if item.id == 0 {
+				flags = menuSeparator
+			}
+			if !appendNative(sub, flags, uintptr(item.id), item.title) {
+				return
+			}
+		}
+	}
+	if !appendNative(menu, menuRight, cmdAbout, "关于 HShell") || !win.SetMenu(a.hwnd, menu) {
+		return
+	}
+	installed = true // Windows destroys the menu with its owner window.
+	a.menuHandle = menu
+	if sys := win.GetSystemMenu(a.hwnd, false); sys != 0 {
+		appendNative(sys, menuSeparator, 0, "")
+		appendNative(sys, 0, sysAbout, "关于 HShell")
+	}
+}
+
+func (a *desktop) refreshVersionLabel() {
+	if a.menuHandle == 0 || a.closing {
+		return
+	}
+	label := "关于 HShell"
+	if a.updates.available != "" {
+		label = "发现新版 v" + a.updates.available + "   ·   关于 HShell"
+	} else if a.updates.pending != nil {
+		label = "更新已就绪   ·   关于 HShell"
+	}
+	const byPosition = 0x400
+	user.NewProc("ModifyMenuW").Call(uintptr(a.menuHandle), uintptr(len(groups)), byPosition|menuRight, cmdAbout, uintptr(unsafe.Pointer(wide(label))))
+	win.DrawMenuBar(a.hwnd)
+}
+func (a *desktop) canRun(id int) bool {
+	if a.modal != nil || a.closing || a.exiting {
+		return false
+	}
+	t := a.active
+	term := t != nil && t.term != nil && t.state != "opening"
+	path := t.online() && a.files.list.Path != "" && !a.files.loading
+	switch id {
+	case cmdEdit, cmdClone, cmdReconnect:
+		if t == nil {
+			return false
+		}
+		_, ok := a.savedProfile(t)
+		return ok
+	case cmdDisconnect:
+		return t != nil && t.state != "closed"
+	case cmdCloseTab:
+		return t != nil
+	case cmdNext, cmdPrevious, cmdReconnectAll:
+		return len(a.tabs) > 0
+	case cmdCopy:
+		return term && t.selection
+	case cmdPasteSelected, cmdSelectionToCommand:
+		return t.online() && t.selection
+	case cmdPaste, cmdFocus:
+		return t.online()
+	case cmdFind, cmdSelectScreen:
+		return term
+	case cmdClear:
+		return term && t.term.ScrollbackLen() != 0
+	case cmdBottom:
+		return term && t.term.ScrollOffset() > 0
+	case cmdZoomIn:
+		return a.prefs.Font < 25
+	case cmdZoomOut:
+		return a.prefs.Font > 11
+	case cmdUpload, cmdMakeDir, cmdCopyPath:
+		return path
+	case cmdDownload:
+		e, ok := a.currentFile()
+		return path && ok && e.Kind != "dir" && e.Kind != "special"
+	case cmdRefresh:
+		return t.online() && !a.files.loading
+	case cmdHide:
+		return a.tray.Available()
+	}
+	return true
+}
+
+func (a *desktop) checked(id int) bool {
+	switch id {
+	case cmdCopyOnSelect:
+		return !a.prefs.ManualCopy
+	case cmdSidebar:
+		return !a.prefs.NoSidebar
+	case cmdFiles:
+		return !a.prefs.Folded
+	case cmdNumbers:
+		return a.prefs.LineNumbers
+	case cmdTree:
+		return !a.prefs.NoTree
+	case cmdHidden:
+		return a.prefs.ShowHidden
+	case cmdTransfers:
+		return a.files.tasks && !a.prefs.Folded
+	}
+	return false
+}
+
+func (a *desktop) refreshMenu(sub win.HMENU, index int) {
+	if a.menuHandle == 0 || index < 0 || index >= len(groups) || win.GetSubMenu(a.menuHandle, int32(index)) != sub {
+		return
+	}
+	a.mouseLeave()
+	for _, item := range groups[index].items {
+		if item.id == 0 {
+			continue
+		}
+		flags := uint32(0)
+		if !a.canRun(item.id) {
+			flags = menuGray
+		}
+		win.EnableMenuItem(sub, uint32(item.id), flags)
+		mark := uintptr(0)
+		if a.checked(item.id) {
+			mark = menuChecked
+		}
+		checkItem.Call(uintptr(sub), uintptr(item.id), mark)
+	}
+}
+
+func (a *desktop) clearScrollback() {
+	t := a.active
+	if t == nil || t.term == nil {
+		return
+	}
+	t.term.ClearScrollback()
+	t.clearSelection()
+	t.search.invalidate()
+	a.invalidate()
+}
+func (a *desktop) toggleSidebar() {
+	a.prefs.NoSidebar = !a.prefs.NoSidebar
+	a.prefsChanged()
+	a.queueSample(50)
+}
+func (a *desktop) command(id int) {
+	if !a.canRun(id) {
+		return
+	}
+	a.dismissTabMenu()
+	t := a.active
+	switch id {
+	case cmdNew:
+		a.newConnection()
+	case cmdManager:
+		a.manager()
+	case cmdEdit:
+		a.reconnect(t, true)
+	case cmdSettings:
+		a.settings()
+	case cmdHide:
+		a.hide()
+	case cmdQuit:
+		a.quit()
+	case cmdClone:
+		a.reconnectCopy(t)
+	case cmdDisconnect:
+		a.requestTabAction(t, disconnectTab)
+	case cmdReconnect:
+		a.requestTabAction(t, reconnectTab)
+	case cmdReconnectAll:
+		if t == nil {
+			t = a.tabs[0]
+		}
+		a.requestTabAction(t, reconnectAll)
+	case cmdNext:
+		a.cycleTab(false)
+	case cmdPrevious:
+		a.cycleTab(true)
+	case cmdCloseTab:
+		a.closeTab(t, true)
+	case cmdCopy:
+		a.terminalCopy()
+	case cmdPaste:
+		a.paste()
+	case cmdPasteSelected:
+		a.pasteSelected()
+	case cmdSelectionToCommand:
+		a.selectionToCommand()
+	case cmdSelectScreen:
+		t.clearSelection()
+		offset := t.term.ScrollOffset()
+		t.start, t.end = uv.Pos(0, -offset), uv.Pos(t.term.Width()-1, t.term.Height()-1-offset)
+		t.selection = true
+		a.finishSelection(false)
+	case cmdFind:
+		a.toggleFind(true)
+	case cmdFocus:
+		a.focus("command")
+	case cmdCopyOnSelect:
+		a.prefs.ManualCopy = !a.prefs.ManualCopy
+		a.prefsChanged()
+	case cmdClear:
+		a.clearScrollback()
+	case cmdSidebar:
+		a.toggleSidebar()
+	case cmdFiles:
+		a.foldFiles()
+	case cmdNumbers:
+		a.toggleNumbers()
+	case cmdBottom:
+		t.term.SetScrollOffset(0)
+		a.invalidate()
+	case cmdZoomIn:
+		a.zoom(1)
+	case cmdZoomOut:
+		a.zoom(-1)
+	case cmdZoomReset:
+		a.zoom(0)
+	case cmdUpload:
+		a.upload(nil)
+	case cmdDownload:
+		if e, ok := a.currentFile(); ok {
+			a.download(e)
+		}
+	case cmdMakeDir:
+		a.fileName("")
+	case cmdRefresh:
+		a.reloadFiles()
+	case cmdCopyPath:
+		a.copy(a.files.list.Path)
+	case cmdTree:
+		a.prefs.NoTree = !a.prefs.NoTree
+		a.prefsChanged()
+	case cmdHidden:
+		a.prefs.ShowHidden = !a.prefs.ShowHidden
+		a.filterFiles()
+		a.prefsChanged()
+	case cmdTransfers:
+		if a.prefs.Folded {
+			a.foldFiles()
+		}
+		a.files.tasks = true
+		a.invalidate()
+	case cmdShortcuts:
+		a.shortcuts()
+	case cmdNotices:
+		a.display(&popup{kind: "notices", title: "第三方许可", icon: "FileText"}, "notices")
+	case cmdReleaseNotes:
+		a.releaseHistory()
+	case cmdAbout:
+		a.about()
+	case cmdUpdate:
+		a.about()
+		a.checkUpdate()
+	}
+}

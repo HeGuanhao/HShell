@@ -127,6 +127,22 @@ func (a *desktop) pasteCommand(hwnd win.HWND) {
 		a.warn(err)
 		return
 	}
+	a.insertCommand(hwnd, content)
+}
+
+func (a *desktop) selectionToCommand() {
+	if !a.active.online() || !a.active.selection {
+		return
+	}
+	hwnd := a.fieldsHandle("command")
+	if hwnd == 0 {
+		return
+	}
+	a.focus("command")
+	a.insertCommand(hwnd, a.active.text())
+}
+
+func (a *desktop) insertCommand(hwnd win.HWND, content string) {
 	if content == "" {
 		return
 	}

@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -16,25 +18,28 @@ import (
 	"github.com/HeGuanhao/HShell/internal/profiles"
 	"github.com/HeGuanhao/HShell/internal/remote"
 	"github.com/HeGuanhao/HShell/internal/tray"
+	"github.com/HeGuanhao/HShell/internal/update"
 	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
 )
 
 const (
-	appName      = "HShell"
-	version      = "1.0.0"
-	appClass     = "HShell.Desktop.1"
-	appMutex     = "Local\\HShell.3d9045c6-8ba2-4517-9bf3-098439fa80d3"
-	wmWork       = 0x8000 + 40
-	wmShow       = wmWork + 1
-	wmHide       = wmWork + 2
-	wmDPIChanged = 0x02e0
-	drawTimer    = 1
-	sampleTimer  = 2
-	toastTimer   = 3
-	sizeTimer    = 4
-	reloadTimer  = 5
-	prefsTimer   = 6
+	appName        = "HShell"
+	version        = "1.1.0"
+	appClass       = "HShell.Desktop.1"
+	appMutex       = "Local\\HShell.3d9045c6-8ba2-4517-9bf3-098439fa80d3"
+	wmWork         = 0x8000 + 40
+	wmShow         = wmWork + 1
+	wmHide         = wmWork + 2
+	wmDPIChanged   = 0x02e0
+	drawTimer      = 1
+	sampleTimer    = 2
+	toastTimer     = 3
+	sizeTimer      = 4
+	reloadTimer    = 5
+	prefsTimer     = 6
+	copyTimer      = 7
+	selectionTimer = 8
 )
 
 type layout struct {
@@ -44,13 +49,26 @@ type zone struct {
 	rect
 	id, tip            string
 	click, twice, menu func()
+	tab                *sessionTab
 }
 type desktop struct {
+	wakeMu                                        sync.Mutex
+	wake                                          windows.Handle
+	nativeLoops                                   atomic.Int32
+	scrollArmed                                   bool
+	menuHandle                                    win.HMENU
+	updates                                       updateUI
+	dragSelection                                 selectionDrag
+	lastClick                                     multiClick
+	copied                                        bool
+	savedPrefs                                    preferences
+	prefsError                                    error
+	tabMenu                                       tabMenu
 	fileFocus                                     bool
 	wheelDelta                                    int
 	hwnd                                          win.HWND
 	inst                                          win.HINSTANCE
-	icon                                          win.HICON
+	smallIcon                                     win.HICON
 	tray                                          *tray.Icon
 	c                                             canvas
 	w, h                                          int
@@ -103,6 +121,10 @@ func systemCursor(id uintptr) win.HCURSOR {
 
 func (a *desktop) unregister() {
 	user.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(wide(appClass))), uintptr(a.inst))
+	if a.smallIcon != 0 {
+		user.NewProc("DestroyIcon").Call(uintptr(a.smallIcon))
+		a.smallIcon = 0
+	}
 }
 
 func main() {
@@ -113,14 +135,18 @@ func main() {
 		err = runDesktop(filepath.Join(root, appName))
 	}
 	if err != nil {
-		win.MessageBox(0, wide("无法启动 HShell\n\n"+err.Error()), wide(appName), win.MB_ICONERROR)
+		win.MessageBox(0, wide("HShell\n\n"+err.Error()), wide(appName), win.MB_ICONERROR)
 	}
 }
 
 func runDesktop(root string) error {
 	lock, err := windows.CreateMutex(nil, false, wide(appMutex))
 	if lock != 0 {
-		defer windows.CloseHandle(lock)
+		defer func() {
+			if lock != 0 {
+				windows.CloseHandle(lock)
+			}
+		}()
 	}
 	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 		for range 40 {
@@ -139,14 +165,38 @@ func runDesktop(root string) error {
 	if err != nil {
 		return err
 	}
-	return a.run(true, true)
+	err = a.run(true, true)
+	if p := a.updates.pending; p != nil {
+		defer p.Close()
+		if err != nil || !a.closing {
+			return err
+		}
+		exe, e := os.Executable()
+		if e != nil {
+			return e
+		}
+		if e = p.Install(); e != nil {
+			return e
+		}
+		if a.updates.restart {
+			windows.CloseHandle(lock)
+			lock = 0
+			cmd := exec.Command(exe)
+			if e = cmd.Start(); e != nil {
+				return fmt.Errorf("新版已安装，请重新打开 HShell。%w", e)
+			}
+			cmd.Process.Release()
+		}
+	}
+	return err
 }
 func newDesktop(root string) (*desktop, error) {
 	book, err := profiles.Load(filepath.Join(root, "connections.json"))
 	if err != nil {
 		return nil, err
 	}
-	a := &desktop{root: root, inst: win.GetModuleHandle(nil), book: book, profiles: book.List(), prefs: readPrefs(root),
+	prefs, prefErr := readPrefs(root)
+	a := &desktop{root: root, inst: win.GetModuleHandle(nil), book: book, profiles: book.List(), prefs: prefs, savedPrefs: prefs, prefsError: prefErr,
 		fields: map[string]*field{}, work: make(chan func(), 256), done: make(chan struct{})}
 	a.remote = remote.New(book, func(e remote.Event) { a.post(func() { a.receive(e) }) })
 	return a, nil
@@ -157,8 +207,10 @@ func (a *desktop) run(show, withTray bool) error {
 		return err
 	}
 	defer a.shutdown()
+	a.warn(a.prefsError)
 	hwnd := a.hwnd
 	if withTray {
+		update.Cleanup()
 		t, err := tray.Start(func() { win.PostMessage(hwnd, wmShow, 0, 0) }, func() { win.PostMessage(hwnd, wmHide, 0, 0) }, func() { win.PostMessage(hwnd, win.WM_CLOSE, 0, 0) })
 		if err == nil {
 			a.tray = t
@@ -167,6 +219,7 @@ func (a *desktop) run(show, withTray bool) error {
 	if show {
 		win.ShowWindow(hwnd, win.SW_SHOWNORMAL)
 		win.UpdateWindow(hwnd)
+		a.checkAtStartup(update.Latest)
 	}
 	var msg win.MSG
 	for {
@@ -186,23 +239,53 @@ func (a *desktop) run(show, withTray bool) error {
 	return nil
 }
 
-// Sent work can otherwise keep Windows from synthesising low-priority
-// WM_PAINT / WM_TIMER messages, or delay Ctrl+C behind a stream of logs.
-// Check for one priority message between consecutive work packets, then
-// resume the ordinary queue. A filtered PeekMessage may also yield WM_QUIT.
+var waitForMessages = user.NewProc("MsgWaitForMultipleObjectsEx")
+
+// A work item remains runnable until the UI consumes it. A signal is only
+// a wakeup, not the count of pending callbacks. Windows can coalesce signals
+// or process posted messages inside another modal loop.
 func (a *desktop) nextMessage(m *win.MSG) int32 {
-	if m.Message == wmWork && len(a.work) > 0 {
-		if win.PeekMessage(m, 0, win.WM_KEYFIRST, win.WM_KEYLAST, win.PM_REMOVE) ||
-			win.PeekMessage(m, 0, win.WM_MOUSEFIRST, win.WM_MOUSELAST, win.PM_REMOVE) ||
-			win.PeekMessage(m, 0, win.WM_TIMER, win.WM_TIMER, win.PM_REMOVE) ||
-			win.PeekMessage(m, 0, win.WM_PAINT, win.WM_PAINT, win.PM_REMOVE) {
+	const allInput, inputAvailable = 0x04ff, 0x0004
+	for {
+		if a.updates.askRestart {
+			a.offerRestart()
+		}
+		// Alternate native input/paint with work packets during long streams.
+		if len(a.work) > 0 && m.Message != wmWork && !a.closing {
+			*m = win.MSG{HWnd: a.hwnd, Message: wmWork}
+			return 1
+		}
+		if len(a.work) > 0 && m.Message == wmWork && !a.closing {
+			// Keyboard messages go ahead of routine notifications from
+			// IMEs and other helper windows sharing this desktop thread.
+			if win.PeekMessage(m, 0, win.WM_KEYFIRST, win.WM_KEYLAST, win.PM_REMOVE) ||
+				win.PeekMessage(m, 0, win.WM_MOUSEFIRST, win.WM_MOUSELAST, win.PM_REMOVE) ||
+				win.PeekMessage(m, 0, win.WM_TIMER, win.WM_TIMER, win.PM_REMOVE) ||
+				win.PeekMessage(m, 0, win.WM_PAINT, win.WM_PAINT, win.PM_REMOVE) {
+				if m.Message == win.WM_QUIT {
+					return 0
+				}
+				return 1
+			}
+		}
+		if win.PeekMessage(m, 0, 0, 0, win.PM_REMOVE) {
 			if m.Message == win.WM_QUIT {
 				return 0
 			}
 			return 1
 		}
+		if len(a.work) > 0 && !a.closing {
+			*m = win.MSG{HWnd: a.hwnd, Message: wmWork}
+			return 1
+		}
+		// Auto-reset event + standard Windows messages. No polling or
+		// repeating watchdog timer is needed when both queues are empty.
+		h := a.wake
+		result, _, _ := waitForMessages.Call(1, uintptr(unsafe.Pointer(&h)), 0xffffffff, allInput, inputAvailable)
+		if result != 0 && result != 1 {
+			return -1
+		}
 	}
-	return int32(win.GetMessage(m, 0, 0, 0))
 }
 
 func (a *desktop) create() error {
@@ -211,13 +294,20 @@ func (a *desktop) create() error {
 	if icon == 0 {
 		icon, _, _ = load.Call(0, 32512)
 	}
-	a.icon = win.HICON(icon)
+	small := uintptr(win.GetSystemMetrics(49)) // SM_CXSMICON
+	handle, _, _ := user.NewProc("LoadImageW").Call(uintptr(a.inst), 3, 1, small, small, 0)
+	a.smallIcon = win.HICON(handle)
 	name := wide(appClass)
 	wc := win.WNDCLASSEX{Style: win.CS_DBLCLKS, LpfnWndProc: windowCallback, HInstance: a.inst,
-		HCursor: systemCursor(32512), HIcon: a.icon, HIconSm: a.icon, LpszClassName: name}
+		HCursor: systemCursor(32512), HIcon: win.HICON(icon), HIconSm: a.smallIcon, LpszClassName: name}
 	wc.CbSize = uint32(unsafe.Sizeof(wc))
 	if win.RegisterClassEx(&wc) == 0 {
-		return fmt.Errorf("无法注册窗口类 (%d)", win.GetLastError())
+		code := win.GetLastError()
+		if a.smallIcon != 0 {
+			user.NewProc("DestroyIcon").Call(uintptr(a.smallIcon))
+			a.smallIcon = 0
+		}
+		return fmt.Errorf("无法注册窗口类 (%d)", code)
 	}
 	currentDesktop = a
 	a.c.dpi = 96
@@ -240,7 +330,16 @@ func (a *desktop) create() error {
 		return fmt.Errorf("无法创建窗口 (%d)", code)
 	}
 	a.hwnd = hwnd
+	event, err := windows.CreateEvent(nil, 0, 0, nil)
+	if err != nil {
+		win.DestroyWindow(hwnd)
+		currentDesktop = nil
+		a.unregister()
+		return fmt.Errorf("无法创建窗口通知事件: %w", err)
+	}
+	a.wake = event
 	a.c.dpi = max(96, int(win.GetDpiForWindow(hwnd)))
+	a.installMenu()
 	a.ready = true
 	win.DragAcceptFiles(hwnd, true)
 	return nil
@@ -251,6 +350,15 @@ func (a *desktop) shutdown() {
 		return
 	}
 	close(a.done)
+	a.wakeMu.Lock()
+	if a.wake != 0 {
+		windows.CloseHandle(a.wake)
+		a.wake = 0
+	}
+	a.wakeMu.Unlock()
+	if a.updates.cancel != nil {
+		a.updates.cancel()
+	}
 	a.tray.Close()
 	for _, t := range a.tabs {
 		t.close()
@@ -267,15 +375,23 @@ func (a *desktop) post(fn func()) {
 	}
 	select {
 	case a.work <- fn:
-		for win.PostMessage(a.hwnd, wmWork, 0, 0) == 0 {
-			select {
-			case <-a.done:
-				return
-			case <-time.After(15 * time.Millisecond):
+		a.wakeMu.Lock()
+		if a.wake != 0 {
+			windows.SetEvent(a.wake)
+			// Windows file pickers, menus and message boxes run a nested
+			// pump that cannot wait on our event. Keep sessions responsive.
+			if a.nativeLoops.Load() > 0 {
+				win.PostMessage(a.hwnd, wmWork, 0, 0)
 			}
 		}
+		a.wakeMu.Unlock()
 	case <-a.done:
 	}
+}
+
+func (a *desktop) nativeLoop() func() {
+	a.nativeLoops.Add(1)
+	return func() { a.nativeLoops.Add(-1) }
 }
 
 func (a *desktop) invalidate() {
@@ -318,15 +434,18 @@ func (a *desktop) warn(err error) {
 	}
 }
 func (a *desktop) confirm(title, question string) bool {
+	defer a.nativeLoop()()
 	return win.MessageBox(a.hwnd, wide(question), wide(title+" · HShell"), win.MB_YESNO|win.MB_ICONQUESTION|win.MB_DEFBUTTON2|win.MB_SETFOREGROUND) == win.IDYES
 }
 func (a *desktop) visibility(visible bool) {
+	a.mouseLeave()
 	a.hidden = !visible
 	if !visible {
 		// The image surfaces are cheap to rebuild when the user restores the window.
 		if !a.painting {
 			a.c.release()
 			a.c.harbor.release()
+			a.c.releaseLogos()
 		}
 		win.KillTimer(a.hwnd, sampleTimer)
 		win.KillTimer(a.hwnd, drawTimer)
@@ -360,7 +479,8 @@ func (a *desktop) quit() {
 	}
 	a.exiting = true
 	defer func() { a.exiting = false }()
-	if n := a.remote.Count(); n > 0 {
+	// The update dialog already describes the affected sessions and transfers.
+	if n := a.remote.Count(); n > 0 && !a.updates.restart {
 		if a.hidden {
 			a.show()
 		}
@@ -418,6 +538,7 @@ func dispatchWindow(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 			win.EndPaint(hwnd, &ps)
 		}
 	case wmDPIChanged:
+		a.mouseLeave()
 		if l == 0 {
 			return 0
 		}
@@ -426,6 +547,7 @@ func dispatchWindow(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 		win.SetWindowPos(hwnd, 0, bounds.Left, bounds.Top, bounds.Right-bounds.Left, bounds.Bottom-bounds.Top, win.SWP_NOZORDER|win.SWP_NOACTIVATE)
 		a.invalidate()
 	case win.WM_SIZE:
+		a.mouseLeave()
 		if w == 1 /* SIZE_MINIMIZED */ {
 			a.visibility(false)
 		} else {
@@ -442,7 +564,26 @@ func dispatchWindow(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 			return r
 		}
 		return win.DefWindowProc(hwnd, msg, w, l)
+	case win.WM_ENTERMENULOOP, win.WM_ENTERSIZEMOVE:
+		a.nativeLoops.Add(1)
+		return win.DefWindowProc(hwnd, msg, w, l)
+	case win.WM_EXITMENULOOP, win.WM_EXITSIZEMOVE:
+		a.nativeLoops.Add(-1)
+		return win.DefWindowProc(hwnd, msg, w, l)
+	case win.WM_INITMENUPOPUP:
+		a.refreshMenu(win.HMENU(w), int(uint16(l)))
+		return win.DefWindowProc(hwnd, msg, w, l)
+	case win.WM_SYSCOMMAND:
+		if w&0xfff0 == sysAbout {
+			a.command(cmdAbout)
+			return 0
+		}
+		return win.DefWindowProc(hwnd, msg, w, l)
 	case win.WM_COMMAND:
+		if l == 0 && uint16(w>>16) == 0 {
+			a.command(int(uint16(w)))
+			return 0
+		}
 		if uint16(w>>16) == win.EN_CHANGE {
 			a.changed(win.HWND(l))
 		}
@@ -453,7 +594,17 @@ func dispatchWindow(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 		return win.DefWindowProc(hwnd, msg, w, l)
 	case win.WM_LBUTTONDOWN, win.WM_LBUTTONDBLCLK, win.WM_LBUTTONUP, win.WM_MOUSEMOVE, win.WM_RBUTTONUP, win.WM_MBUTTONUP:
 		a.pointer(msg, x, y)
+	case win.WM_MOUSEHOVER:
+		a.hoverTab(x, y)
+	case win.WM_MOUSELEAVE:
+		a.mouseLeave()
+	case win.WM_ACTIVATE, win.WM_CANCELMODE:
+		if msg == win.WM_CANCELMODE || uint16(w) == 0 {
+			a.mouseLeave()
+		}
+		return win.DefWindowProc(hwnd, msg, w, l)
 	case win.WM_CAPTURECHANGED:
+		a.stopSelectionScroll()
 		a.drag = ""
 	case win.WM_MOUSEWHEEL:
 		p := win.POINT{X: int32(int16(l)), Y: int32(int16(l >> 16))}
@@ -487,6 +638,12 @@ func dispatchWindow(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 			a.resizeTerminal()
 		case reloadTimer:
 			a.reloadFiles()
+		case selectionTimer:
+			a.scrollArmed = false
+			a.selectionScroll(true)
+		case copyTimer:
+			a.copied = false
+			a.invalidate()
 		case prefsTimer:
 			a.savePrefs()
 		}
@@ -524,6 +681,7 @@ func (a *desktop) paint(dc win.HDC, invalid win.RECT) {
 		theme := schemes[a.prefs.Theme]
 		a.c.fill(box, theme.bg)
 		a.drawOutput(a.loc.term, theme)
+		a.drawTabMenu()
 		win.BitBlt(dc, invalid.Left, invalid.Top, invalid.Right-invalid.Left, invalid.Bottom-invalid.Top, a.c.dc, invalid.Left, invalid.Top, win.SRCCOPY)
 		return
 	}
@@ -564,8 +722,13 @@ func (a *desktop) render() {
 		if a.badNotice {
 			icon, tint = "TriangleAlert", red
 		}
+		if a.modal == nil && a.notice == a.updates.notification() {
+			icon, tint = "ArrowDownToLine", blue
+			a.area("update-notice", r, "查看新版改动", a.about)
+		}
 		c.symbol(rect{r.x + 12, r.y + 10, 18, 18}, icon, tint)
 		c.text(rect{r.x + 39, r.y, r.w - 50, r.h}, a.notice, 13, normal, textColor, left)
 	}
+	a.drawTabMenu()
 	a.commitFields()
 }

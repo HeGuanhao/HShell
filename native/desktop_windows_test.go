@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -32,10 +34,24 @@ type studio struct {
 	clipboard *testClipboard
 }
 
+// Initialize the local Winsock listener before the first hidden GUI is
+// created and destroyed. Some Windows socket providers otherwise block on
+// their first bind when a previous test owned the desktop message queue.
+var prepareLoopback = sync.OnceValue(func() error {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	return ln.Close()
+})
+
 func newStudio(t *testing.T) *studio {
 	t.Helper()
 	if os.Getenv("HSHELL_UI_TEST") != "1" {
 		t.Skip("set HSHELL_UI_TEST=1 on a Windows desktop")
+	}
+	if err := prepareLoopback(); err != nil {
+		t.Fatal(err)
 	}
 	runtime.LockOSThread()
 	t.Cleanup(runtime.UnlockOSThread)
@@ -96,9 +112,30 @@ func (z *studio) snap(name string) {
 		win.SendMessage(f.hwnd, 0x317, uintptr(dc), 4|8) // WM_PRINT, PRF_CLIENT|PRF_ERASEBKGND
 		win.RestoreDC(dc, saved)
 	}
+	client := &z.c.bitmap
+	if strings.HasPrefix(name, "full-") {
+		var window, area win.RECT
+		win.GetWindowRect(z.hwnd, &window)
+		win.GetClientRect(z.hwnd, &area)
+		dw, dh := window.Right-window.Left-area.Right, window.Bottom-window.Top-area.Bottom
+		win.SetWindowPos(z.hwnd, 0, 0, 0, z.c.w+dw, z.c.h+dh, win.SWP_NOMOVE|win.SWP_NOZORDER|win.SWP_NOACTIVATE)
+		var origin win.POINT
+		win.ClientToScreen(z.hwnd, &origin)
+		win.GetWindowRect(z.hwnd, &window)
+		var frame bitmap
+		if !frame.create(z.c.dc, window.Right-window.Left, window.Bottom-window.Top) {
+			z.t.Fatal("create window frame")
+		}
+		defer frame.release()
+		// WM_PRINT with PRF_NONCLIENT targets this test HWND only and
+		// includes the native System menu, title and menu bar.
+		win.SendMessage(z.hwnd, 0x0317, uintptr(frame.dc), 0x2)
+		win.BitBlt(frame.dc, origin.X-window.Left, origin.Y-window.Top, z.c.w, z.c.h, z.c.dc, 0, 0, win.SRCCOPY)
+		client = &frame
+	}
 	gdi.NewProc("GdiFlush").Call()
-	w, h := int(z.c.w), int(z.c.h)
-	pixels := unsafe.Slice((*uint32)(z.c.data), w*h)
+	w, h := int(client.w), int(client.h)
+	pixels := unsafe.Slice((*uint32)(client.data), w*h)
 	frame := image.NewRGBA(image.Rect(0, 0, w, h))
 	for i, v := range pixels {
 		at := i * 4
@@ -152,6 +189,7 @@ func (z *studio) wait(label string, cond func() bool) {
 		}
 	}
 }
+
 func (z *studio) launch() (*testssh.Server, *sessionTab) {
 	z.t.Helper()
 	s, err := testssh.Start(nil)
@@ -226,6 +264,8 @@ func TestDesktop(t *testing.T) {
 	if z.clipboard.s != "终端已就绪" {
 		t.Errorf("CJK double click copied %q", z.clipboard.s)
 	}
+	z.pointer(win.WM_LBUTTONDOWN, x, y)
+	z.pointer(win.WM_LBUTTONUP, x, y)
 	z.clipboard.s = "右键粘贴测试"
 	z.pointer(win.WM_RBUTTONUP, x, y)
 	z.wait("right click paste", func() bool { return strings.Contains(sess.term.String(), z.clipboard.s) })
@@ -256,7 +296,7 @@ func TestDesktop(t *testing.T) {
 	z.render()
 	z.set("query", "你好")
 	z.find(1)
-	if got := sess.text(); got != "你好" {
+	if got := sess.term.Text(sess.search.current.from, sess.search.current.to); !sess.search.chosen || got != "你好" {
 		t.Errorf("find returned %q", got)
 	}
 	z.toggleFind(false)

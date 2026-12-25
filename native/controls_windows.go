@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"path/filepath"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -194,8 +195,9 @@ func (a *desktop) changed(hwnd win.HWND) {
 			t.history.reset()
 		}
 	case "query":
-		if t := a.active; t != nil {
-			t.findQuery = ""
+		if t := a.active; t != nil && t.finding {
+			t.search.set(a.value("query"), t.search.fuzzy)
+			a.invalidate()
 		}
 	}
 }
@@ -217,6 +219,7 @@ type menuItem struct {
 }
 
 func (a *desktop) menu(items ...menuItem) {
+	defer a.nativeLoop()()
 	menu := win.CreatePopupMenu()
 	if menu == 0 {
 		return
@@ -249,6 +252,20 @@ type systemClipboard struct{}
 var clip clipboard = systemClipboard{}
 var errClipboard = errors.New("剪贴板正忙，请重试")
 
+func openClipboard(hwnd win.HWND) bool {
+	// Clipboard managers can open the clipboard briefly while processing a
+	// change notification. Bound retries to keep the message thread responsive.
+	for i := 0; i < 3; i++ {
+		if win.OpenClipboard(hwnd) {
+			return true
+		}
+		if i < 2 {
+			time.Sleep(4 * time.Millisecond)
+		}
+	}
+	return false
+}
+
 func (systemClipboard) put(hwnd win.HWND, s string) error {
 	if s == "" {
 		return nil
@@ -273,7 +290,7 @@ func (systemClipboard) put(hwnd win.HWND, s string) error {
 	}
 	copy(unsafe.Slice((*uint16)(p), len(b)), b)
 	win.GlobalUnlock(h)
-	if !win.OpenClipboard(hwnd) {
+	if !openClipboard(hwnd) {
 		return errClipboard
 	}
 	defer win.CloseClipboard()
@@ -284,7 +301,7 @@ func (systemClipboard) put(hwnd win.HWND, s string) error {
 	return nil
 }
 func (systemClipboard) get(hwnd win.HWND) (string, error) {
-	if !win.OpenClipboard(hwnd) {
+	if !openClipboard(hwnd) {
 		return "", errClipboard
 	}
 	defer win.CloseClipboard()
@@ -316,6 +333,7 @@ func (a *desktop) copy(s string) {
 }
 
 func (a *desktop) chooseFiles(title, suggest string, save, multi bool) []string {
+	defer a.nativeLoop()()
 	b := make([]uint16, 65536)
 	if suggest != "" {
 		copy(b, utf16.Encode([]rune(suggest)))

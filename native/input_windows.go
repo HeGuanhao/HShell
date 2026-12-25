@@ -66,9 +66,15 @@ func (a *desktop) key(k int, hwnd win.HWND) bool {
 	return a.press(k, hwnd, mods())
 }
 func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
+	if a.tabMenu.target != nil {
+		a.dismissTabMenu()
+		if k == win.VK_ESCAPE {
+			return true
+		}
+	}
 	ctrl, shift, alt := m&cvt.ModCtrl != 0, m&cvt.ModShift != 0, m&cvt.ModAlt != 0
 	name := a.fieldKey(hwnd)
-	if alt && k == win.VK_F4 {
+	if alt && !ctrl && (k == win.VK_F4 || strings.ContainsRune("CSEVFH", rune(k))) {
 		return false
 	}
 	if f := a.fields[name]; f != nil && f.composing {
@@ -102,6 +108,14 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 		return true
 	}
 	t := a.active
+	if t != nil && t.finding && k == win.VK_F3 && !ctrl && !alt {
+		if shift {
+			a.find(-1)
+		} else {
+			a.find(1)
+		}
+		return true
+	}
 	if ctrl && !alt {
 		switch {
 		case k == win.VK_TAB:
@@ -235,6 +249,11 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 		}
 		return true
 	}
+	if k == win.VK_ESCAPE && t.selection && !t.finding {
+		t.clearSelection()
+		a.invalidate()
+		return true
+	}
 	if k == win.VK_ESCAPE && t.finding {
 		a.toggleFind(false)
 		return true
@@ -243,7 +262,7 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 		switch {
 		case k == 'C' && (t.selection || shift), k == win.VK_INSERT:
 			a.terminalCopy()
-			t.selection = false
+			t.clearSelection()
 			a.invalidate()
 			return true
 		case k == 'V':
@@ -292,7 +311,7 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 		code = rune(k - 'A' + 'a')
 	}
 	if code != 0 {
-		t.selection = false
+		t.clearSelection()
 		t.term.SetScrollOffset(0)
 		t.term.SendKey(cvt.KeyPressEvent{Code: code, Mod: m})
 		a.schedule()
@@ -314,16 +333,20 @@ func (a *desktop) character(u uint16) {
 	}
 	a.surrogate = 0
 	t := a.active
-	t.selection = false
+	t.clearSelection()
 	t.term.SetScrollOffset(0)
 	t.term.SendText(string(r))
 	a.schedule()
 }
 func (a *desktop) pointer(msg uint32, x, y int) {
 	a.mx, a.my = x, y
+	onMenu := a.tabMenu.hit(x, y) != nil
+	if !onMenu && (!a.tabMenu.anchor.in(x, y) || msg != win.WM_MOUSEMOVE) {
+		a.dismissTabMenu()
+	}
 	z := a.hit(x, y)
 	t := a.active
-	inTerminal := a.modal == nil && t != nil && t.term != nil && a.loc.term.in(x, y) && y < a.loc.term.bottom()-44
+	inTerminal := !onMenu && a.modal == nil && t != nil && t.term != nil && a.loc.term.in(x, y) && y < a.loc.term.bottom()-44
 	id := ""
 	if z != nil {
 		id = z.id
@@ -339,9 +362,8 @@ func (a *desktop) pointer(msg uint32, x, y int) {
 				a.prefsChanged()
 			case "selection":
 				if t != nil && t.term != nil {
-					t.end = a.hitCell(x, y)
-					t.selection = t.start != t.end
-					a.schedule()
+					a.extendSelection(a.hitCell(x, y))
+					a.selectionScroll(false)
 				}
 			case "scroll":
 				a.moveScroll(y)
@@ -354,6 +376,7 @@ func (a *desktop) pointer(msg uint32, x, y int) {
 			return
 		}
 		if id != a.hot {
+			a.trackTab(z)
 			a.hot = id
 			a.schedule()
 		}
@@ -373,6 +396,10 @@ func (a *desktop) pointer(msg uint32, x, y int) {
 		return
 	}
 	if msg == win.WM_MBUTTONUP {
+		if inTerminal && z == nil && t.online() && !t.mouseOn() {
+			a.pasteSelected()
+			return
+		}
 		if strings.HasPrefix(id, "tab") {
 			a.closeTab(a.tabByID(strings.TrimPrefix(id, "tab")), true)
 		}
@@ -383,10 +410,14 @@ func (a *desktop) pointer(msg uint32, x, y int) {
 			z.menu()
 			return
 		}
-		if inTerminal {
+		if inTerminal && z == nil {
 			a.fileFocus = false
-			if keyDown(win.VK_SHIFT) || !t.online() {
+			if keyDown(win.VK_SHIFT) || keyDown(win.VK_CONTROL) || !t.online() {
 				a.terminalMenu()
+				return
+			}
+			if t.selection {
+				a.pasteSelected()
 				return
 			}
 			if t.mouseOn() {
@@ -406,11 +437,9 @@ func (a *desktop) pointer(msg uint32, x, y int) {
 			return
 		}
 		if z == nil && inTerminal {
-			t.word(a.hitCell(x, y))
-			if t.selection {
-				a.terminalCopy()
-			}
-			a.invalidate()
+			a.fileFocus = false
+			win.SetFocus(a.hwnd)
+			a.leftInTerminal(a.hitCell(x, y), true)
 		}
 		return
 	}
@@ -419,7 +448,14 @@ func (a *desktop) pointer(msg uint32, x, y int) {
 		a.down = ""
 		a.drag = ""
 		if drag != "" {
+			a.stopSelectionScroll()
 			win.ReleaseCapture()
+			if drag == "selection" && t != nil && t.term != nil {
+				if t.selection && t.picked == "" {
+					a.finishSelection(a.dragSelection.mode != "character")
+				}
+				a.invalidate()
+			}
 			if drag == "mouse" && t.mouseOn() {
 				pt := a.hitCell(x, y)
 				t.term.SendMouse(cvt.MouseRelease{X: pt.X, Y: pt.Y, Button: cvt.MouseLeft, Mod: mods()})
@@ -459,34 +495,27 @@ func (a *desktop) pointer(msg uint32, x, y int) {
 		win.SetCapture(a.hwnd)
 		return
 	}
-	pt := a.hitCell(x, y)
-	if t.mouseOn() && !keyDown(win.VK_SHIFT) {
-		a.drag = "mouse"
-		t.term.SendMouse(cvt.MouseClick{X: pt.X, Y: pt.Y, Button: cvt.MouseLeft, Mod: mods()})
-	} else {
-		t.selection = false
-		t.start = pt
-		t.end = pt
-		a.drag = "selection"
-	}
-	win.SetCapture(a.hwnd)
-	a.invalidate()
+	a.leftInTerminal(a.hitCell(x, y), false)
 }
 func (a *desktop) terminalMenu() {
 	t := a.active
 	if t == nil || t.term == nil {
 		return
 	}
-	var copyAction, pasteAction func()
+	var copyAction, pasteAction, toCommand, pasteSelection func()
 	if t.selection {
 		copyAction = a.terminalCopy
+		if t.online() {
+			pasteSelection = a.pasteSelected
+			toCommand = a.selectionToCommand
+		}
 	}
 	if t.online() {
 		pasteAction = a.paste
 	}
-	a.menu(menuItem{"复制    Ctrl+Shift+C", copyAction}, menuItem{"粘贴    Ctrl+V", pasteAction},
+	a.menu(menuItem{"复制选区    Ctrl+Shift+C", copyAction}, menuItem{"粘贴选区    右键", pasteSelection}, menuItem{"将选区放入命令栏", toCommand}, menuItem{"粘贴剪贴板    Ctrl+V", pasteAction}, menuItem{},
 		menuItem{"查找    Ctrl+Shift+F", func() { a.toggleFind(true) }},
-		menuItem{"清除滚动历史", func() { t.term.ClearScrollback(); t.selection = false; a.invalidate() }})
+		menuItem{"清除滚动历史", a.clearScrollback})
 }
 func (a *desktop) moveScroll(y int) {
 	if t := a.active; t != nil && t.term != nil {
@@ -496,6 +525,11 @@ func (a *desktop) moveScroll(y int) {
 	}
 }
 func (a *desktop) wheel(x, y, delta int) {
+	overMenu := a.tabMenu.hit(x, y) != nil
+	a.dismissTabMenu()
+	if overMenu {
+		return
+	}
 	a.wheelDelta += delta
 	steps := a.wheelDelta / 120
 	a.wheelDelta %= 120

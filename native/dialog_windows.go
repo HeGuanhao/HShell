@@ -14,6 +14,7 @@ import (
 var notices string
 
 type popup struct {
+	action                               tabAction
 	kind, title, icon                    string
 	source                               profiles.Profile
 	tab                                  *sessionTab
@@ -30,6 +31,7 @@ func blank() profiles.Profile {
 	return profiles.Profile{Host: "", User: "root", Port: 22, Encoding: "utf-8", Auth: "password"}
 }
 func (a *desktop) display(d *popup, focus string) {
+	a.dismissTabMenu()
 	a.clearModalFields()
 	a.modal = d
 	a.focusNext = focus
@@ -54,6 +56,10 @@ func (a *desktop) dismissOrBack() {
 	}
 	if a.modal.kind == "trust" {
 		a.answer(false)
+		return
+	}
+	if a.modal.kind == "history" {
+		a.about()
 		return
 	}
 	if a.modal.kind == "notices" {
@@ -120,7 +126,17 @@ func (a *desktop) deleteProfile(p profiles.Profile) {
 	a.toast("已删除连接记录", false)
 }
 func (a *desktop) nextChallenge() {
-	if a.modal != nil || len(a.queues) == 0 {
+	if a.modal != nil {
+		return
+	}
+	if len(a.queues) == 0 {
+		for _, t := range a.tabs {
+			if p := t.prompt; p != nil {
+				t.prompt = nil
+				a.credential(*p, t)
+				return
+			}
+		}
 		return
 	}
 	q := a.queues[0]
@@ -193,6 +209,7 @@ func (a *desktop) submitDialog(launch bool) {
 		a.prefs = d.prefs
 		for _, t := range a.tabs {
 			if t.term != nil {
+				t.search.invalidate()
 				t.term.SetScrollbackSize(a.prefs.Scrollback)
 			}
 			if a.prefs.NoMonitor {
@@ -242,7 +259,7 @@ func (a *desktop) submitDialog(launch bool) {
 		if len(matches) > 0 {
 			a.connect(matches[min(len(matches)-1, d.top)], "", nil)
 		}
-	case "trust": // Enter never accepts a host key.
+	case "trust", "session": // Require an explicit click on the confirmation.
 	default:
 		a.dismissOrBack()
 	}
@@ -264,18 +281,22 @@ func (a *desktop) drawDialog() {
 	d, c := a.modal, &a.c
 	width, height := 510, 488
 	switch d.kind {
+	case "about":
+		width, height = 638, min(516, a.h-18)
 	case "manager":
 		width, height = 816, min(a.h-38, 498)
 	case "edit":
 		if d.auth == "key" {
 			height = 546
 		}
+	case "session":
+		width, height = 462, 225
 	case "credential":
 		width, height = 416, 221
 	case "name":
 		width, height = 424, 204
 	case "settings":
-		width, height = 498, 378
+		width, height = 498, 416
 	case "trust":
 		width, height = 520, 288
 		if d.challenge.check.Previous != "" {
@@ -283,7 +304,7 @@ func (a *desktop) drawDialog() {
 		}
 	case "shortcuts":
 		width, height = 790, 486
-	case "notices":
+	case "notices", "history":
 		width, height = 774, min(610, a.h-28)
 	}
 	w, h := min(a.w-30, width), min(a.h-12, height)
@@ -297,11 +318,20 @@ func (a *desktop) drawDialog() {
 	}
 	c.box(r, white, 0xcbd7e5, 10)
 	c.fill(rect{r.x + 1, r.y + 48, w - 2, 1}, border)
-	c.symbol(rect{r.x + 20, r.y + 15, 18, 18}, d.icon, blue)
+	if d.kind == "about" {
+		c.logo(&c.smallLogo, r.x+21, r.y+16, 16)
+	} else {
+		c.symbol(rect{r.x + 20, r.y + 15, 18, 18}, d.icon, blue)
+	}
 	c.text(rect{r.x + 48, r.y, w - 112, 49}, d.title, 15, bold, textColor, left)
 	a.tool("dialog-close", rect{r.right() - 44, r.y + 10, 29, 29}, "X", "关闭", label, a.dismissOrBack)
 	body := rect{r.x + 22, r.y + 62, w - 44, r.h - 122}
 	switch d.kind {
+	case "about":
+		a.drawAbout(r)
+		return
+	case "session":
+		a.drawTabConfirmation(body)
 	case "manager":
 		a.drawManager(r)
 		return
@@ -318,10 +348,14 @@ func (a *desktop) drawDialog() {
 		a.drawTrust(body)
 	case "shortcuts":
 		a.drawShortcuts(body)
-	case "notices":
+	case "notices", "history":
 		initial := ""
 		if a.fields["notices"] == nil {
-			initial = strings.ReplaceAll(notices, "\n", "\r\n")
+			if d.kind == "history" {
+				initial = a.historyText()
+			} else {
+				initial = strings.ReplaceAll(notices, "\n", "\r\n")
+			}
 		}
 		a.field("notices", body.pad(0, 5), initial, "", textColor, white, normal, 13, false)
 	}
@@ -331,6 +365,10 @@ func (a *desktop) drawDialog() {
 	x, y := r.right()-22, foot.y+11
 	caption := "确定"
 	size := 78
+	if d.kind == "session" {
+		caption = d.title
+		size = 102
+	}
 	if d.kind == "settings" {
 		caption = "应用"
 		a.button("defaults", rect{r.x + 20, y, 100, 33}, "恢复默认", "", false, func() { d.prefs = defaultPrefs(); a.invalidate() })
@@ -345,7 +383,7 @@ func (a *desktop) drawDialog() {
 	if d.kind == "shortcuts" {
 		caption = "关闭"
 	}
-	if d.kind == "notices" {
+	if d.kind == "notices" || d.kind == "history" {
 		caption = "返回"
 	}
 	if d.kind == "trust" {
@@ -356,7 +394,7 @@ func (a *desktop) drawDialog() {
 			size = 138
 		}
 	}
-	if d.kind != "shortcuts" && d.kind != "notices" {
+	if d.kind != "shortcuts" && d.kind != "notices" && d.kind != "history" {
 		offset := x - size - 89
 		if d.kind == "edit" {
 			a.button("save", rect{x - size - 90, y, 80, 33}, "仅保存", "", false, func() { a.submitDialog(false) })
@@ -368,6 +406,9 @@ func (a *desktop) drawDialog() {
 		a.link("notices", rect{x - 213, y, 115, 33}, "第三方许可", "FileText", blue, func() { a.display(&popup{kind: "notices", title: "第三方许可", icon: "FileText"}, "notices") })
 	}
 	ok := func() { a.submitDialog(true) }
+	if d.kind == "session" {
+		ok = func() { a.applyTabAction(d) }
+	}
 	if d.kind == "trust" {
 		ok = func() { a.answer(true) }
 		if d.challenge.check.Previous != "" && !d.verified {

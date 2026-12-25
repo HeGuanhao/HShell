@@ -75,12 +75,27 @@ func checkPackage(t *testing.T, duration time.Duration) {
 	}
 	ended := make(chan error, 1)
 	go func() { ended <- cmd.Wait() }()
-	defer func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-	}()
 	pid := uint32(cmd.Process.Pid)
+	// Even a failed assertion must remove this test process's own tray icon.
+	// Validate its owner again before sending any message during cleanup.
+	var trayWindow win.HWND
+	finished := false
+	defer func() {
+		if finished {
+			return
+		}
+		select {
+		case <-ended:
+			return
+		default:
+		}
+		var owner uint32
+		if trayWindow != 0 && win.GetWindowThreadProcessId(trayWindow, &owner) != 0 && owner == pid {
+			var result uintptr
+			user.NewProc("SendMessageTimeoutW").Call(uintptr(trayWindow), win.WM_CLOSE, 0, 0, 2, 2000, uintptr(unsafe.Pointer(&result)))
+		}
+		_ = cmd.Process.Kill()
+	}()
 	proc, err := windows.OpenProcess(windows.PROCESS_QUERY_INFORMATION|windows.PROCESS_VM_READ, false, pid)
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +119,7 @@ func checkPackage(t *testing.T, duration time.Duration) {
 	}
 	hwnd := window(appClass)
 	created := time.Since(before)
-	_ = window("HShell.Tray.1")
+	trayWindow = window("HShell.Tray.1")
 	idle, _, _ := user.NewProc("WaitForInputIdle").Call(uintptr(proc), 8000)
 	if idle != 0 {
 		t.Fatalf("GUI not ready, WaitForInputIdle = %d", idle)
@@ -162,6 +177,7 @@ func checkPackage(t *testing.T, duration time.Duration) {
 	}
 	select {
 	case e := <-ended:
+		finished = true
 		if e != nil {
 			t.Fatal(e)
 		}

@@ -10,6 +10,7 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
+	"github.com/HeGuanhao/HShell/internal/brand"
 	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
 )
@@ -167,11 +168,12 @@ const (
 type canvas struct {
 	dpi int
 	bitmap
-	harbor, icons bitmap
-	glyph         map[string]int
-	mask          *image.Alpha
-	cache         map[glyphStyle]win.POINT
-	fonts         map[fontKey]win.HFONT
+	harbor, icons                  bitmap
+	homeLogo, aboutLogo, smallLogo bitmap
+	glyph                          map[string]int
+	mask                           *image.Alpha
+	cache                          map[glyphStyle]win.POINT
+	fonts                          map[fontKey]win.HFONT
 }
 
 func (c *canvas) freeFonts() {
@@ -184,8 +186,39 @@ func (c *canvas) close() {
 	c.release()
 	c.icons.release()
 	c.harbor.release()
+	c.releaseLogos()
 	c.freeFonts()
 }
+func (c *canvas) releaseLogos() {
+	c.homeLogo.release()
+	c.aboutLogo.release()
+	c.smallLogo.release()
+}
+
+// Win32's icon and AlphaBlend stretch paths can both use nearest-neighbour
+// sampling. Keep one bitmap per role, each at the final physical resolution.
+func (c *canvas) logo(b *bitmap, x, y, size int) {
+	n := c.px(size)
+	if n <= 0 || n > 512 {
+		return
+	}
+	if b.dc == 0 || b.w != n {
+		if !b.create(c.dc, n, n) {
+			return
+		}
+		src := brand.Render(int(n))
+		pixels := unsafe.Slice((*byte)(b.data), int(n)*int(n)*4)
+		for j := 0; j < len(pixels); j += 4 {
+			alpha := int(src.Pix[j+3])
+			for k := 0; k < 3; k++ {
+				pixels[j+k] = byte((int(src.Pix[j+2-k])*alpha + 127) / 255)
+			}
+			pixels[j+3] = byte(alpha)
+		}
+	}
+	win.AlphaBlend(c.dc, c.px(x), c.px(y), n, n, b.dc, 0, 0, n, n, win.BLENDFUNCTION{SourceConstantAlpha: 255, AlphaFormat: win.AC_SRC_ALPHA})
+}
+
 func (c *canvas) px(x int) int32 {
 	if x < 0 {
 		return -c.px(-x)
@@ -200,6 +233,7 @@ func (c *canvas) size(dc win.HDC, w, h int32, dpi int) bool {
 	if c.dpi != dpi {
 		c.freeFonts()
 		c.icons.release()
+		c.releaseLogos()
 		c.cache = nil
 		c.dpi = dpi
 	}

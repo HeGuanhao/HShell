@@ -4,7 +4,6 @@ package profiles
 
 import (
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -110,10 +109,10 @@ func normalize(p Profile) (Profile, error) {
 }
 
 func Load(path string) (*Store, error) {
-	b, err := os.ReadFile(path)
-	d := disk{Version: 1, Profiles: []saved{}, Hosts: make(map[string]string)}
+	var d disk
+	legacy, err := ReadConfig(path, &d)
 	if err == nil {
-		if err = json.Unmarshal(b, &d); err != nil || d.Version != 1 || d.Hosts == nil {
+		if d.Version != 1 || d.Profiles == nil || d.Hosts == nil {
 			return nil, fmt.Errorf("连接文件格式无效，已保留原文件 %s", path)
 		}
 		ids := map[string]bool{}
@@ -126,7 +125,14 @@ func Load(path string) (*Store, error) {
 			p.Remembered = len(row.Protected) > 0
 			d.Profiles[i].Profile = p
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+		if legacy {
+			if err = WriteConfig(path, d); err != nil {
+				return nil, fmt.Errorf("无法加密旧连接记录，已保留原文件: %w", err)
+			}
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		d = disk{Version: 1, Profiles: []saved{}, Hosts: make(map[string]string)}
+	} else {
 		return nil, err
 	}
 	return &Store{path: path, data: d}, nil
@@ -135,32 +141,11 @@ func Load(path string) (*Store, error) {
 // Mutations use a copy so a failed flush leaves both the live book and the
 // last successfully committed file intact.
 func (s *Store) commit(d disk) error {
-	b, err := json.MarshalIndent(d, "", "  ")
-	if err != nil {
+	if err := WriteConfig(s.path, d); err != nil {
 		return err
 	}
-	dir := filepath.Dir(s.path)
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".connections-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err = f.Write(b); err == nil {
-		err = f.Sync()
-	}
-	if e := f.Close(); err == nil {
-		err = e
-	}
-	if err == nil {
-		err = os.Rename(f.Name(), s.path)
-	}
-	if err == nil {
-		s.data = d
-	}
-	return err
+	s.data = d
+	return nil
 }
 
 func (s *Store) List() []Profile {
@@ -220,7 +205,9 @@ func (s *Store) Save(in Draft) (Profile, error) {
 		}
 	}
 	if in.Remember && in.Secret != "" {
-		row.Protected, err = protect([]byte(in.Secret))
+		input := []byte(in.Secret)
+		row.Protected, err = protect(input)
+		clear(input)
 		if err != nil {
 			return Profile{}, fmt.Errorf("Windows 无法加密凭据: %w", err)
 		}

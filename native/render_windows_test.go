@@ -9,6 +9,7 @@ import (
 
 	"github.com/HeGuanhao/HShell/internal/profiles"
 	"github.com/HeGuanhao/HShell/internal/remote"
+	"github.com/lxn/win"
 )
 
 // Only the screenshot test uses this fictional transcript. It doesn't send
@@ -65,6 +66,28 @@ func TestPreview(t *testing.T) {
 	z.mx, z.my = 0, 0
 	z.notice = ""
 	z.snap("workspace")
+	z.snap("full-workspace")
+	z.showActions(sess)
+	item := z.tabMenu.items[1]
+	z.pointer(win.WM_MOUSEMOVE, item.x+20, item.y+12)
+	z.snap("tab-hover")
+	z.snap("full-tab-hover")
+	z.mouseLeave()
+	z.mx, z.my = 0, 0
+	z.command(cmdAbout)
+	z.snap("about")
+	z.snap("full-about")
+	z.dismiss()
+	z.toggleNumbers()
+	z.toggleFind(true)
+	z.render()
+	z.set("query", "demo")
+	z.find(1)
+	z.snap("search")
+	z.snap("full-search")
+	z.toggleFind(false)
+	z.toggleNumbers()
+	z.render()
 	z.prefs.Theme = 2
 	z.snap("light")
 	z.prefs.Theme = 0
@@ -75,6 +98,7 @@ func TestPreview(t *testing.T) {
 	z.dimensions(1364, 821, 96)
 	z.activate(nil)
 	z.snap("start")
+	z.snap("full-start")
 }
 func TestDPILayout(t *testing.T) {
 	z := newStudio(t)

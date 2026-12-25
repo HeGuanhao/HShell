@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 	"image/color"
-	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf16"
@@ -50,13 +50,25 @@ func termInk(c color.Color, fallback ink, light bool) ink {
 }
 
 func (a *desktop) cellSize() (int, int) { return (a.prefs.Font*3 + 2) / 5, a.prefs.Font + 6 }
+func (a *desktop) gutter() int {
+	if !a.prefs.LineNumbers {
+		return 0
+	}
+	cw, _ := a.cellSize()
+	return 4*cw + 16
+}
+func (a *desktop) toggleNumbers() {
+	a.prefs.LineNumbers = !a.prefs.LineNumbers
+	a.prefsChanged()
+	a.resizeTerminal()
+}
 func (a *desktop) cellCount() (int, int) {
 	r := a.loc.term
 	if r.w == 0 {
 		return 120, 24
 	}
 	w, h := a.cellSize()
-	return clamp((r.w-28)/w, 12, 600), clamp((r.h-58)/h, 2, 250)
+	return clamp((r.w-28-a.gutter())/w, 12, 600), clamp((r.h-58)/h, 2, 250)
 }
 func (a *desktop) resizeTerminal() {
 	t := a.active
@@ -65,8 +77,9 @@ func (a *desktop) resizeTerminal() {
 	}
 	cols, rows := a.cellCount()
 	if t.term.Width() != cols || t.term.Height() != rows {
-		t.selection = false
+		t.clearSelection()
 		t.term.Resize(cols, rows)
+		t.search.invalidate()
 		a.invalidate()
 	}
 	a.sendSize(t)
@@ -118,21 +131,18 @@ func (t *sessionTab) selected(x, y int) bool {
 		return false
 	}
 	s, e := t.start, t.end
+	if t.block {
+		return x >= min(s.X, e.X) && x <= max(s.X, e.X) && y >= min(s.Y, e.Y) && y <= max(s.Y, e.Y)
+	}
 	if s.Y > e.Y || s.Y == e.Y && s.X > e.X {
 		s, e = e, s
 	}
 	return (y > s.Y || y == s.Y && x >= s.X) && (y < e.Y || y == e.Y && x <= e.X)
 }
-func (t *sessionTab) text() string {
-	if t == nil || !t.selection || t.term == nil {
-		return ""
-	}
-	return strings.ReplaceAll(t.term.Text(t.start, t.end), "\n", "\r\n")
-}
 func (a *desktop) hitCell(x, y int) uv.Position {
 	w, h := a.cellSize()
 	e := a.active.term
-	return uv.Pos(clamp((x-a.loc.term.x-14)/w, 0, e.Width()-1), clamp((y-a.loc.term.y-10)/h, 0, e.Height()-1)-e.ScrollOffset())
+	return uv.Pos(clamp((x-a.loc.term.x-14-a.gutter())/w, 0, e.Width()-1), clamp((y-a.loc.term.y-10)/h, 0, e.Height()-1)-e.ScrollOffset())
 }
 func (t *sessionTab) word(pos uv.Position) {
 	// IP addresses and file paths are useful copy targets, so keep dots, dashes
@@ -187,75 +197,7 @@ func (a *desktop) paste() {
 		a.warn(e)
 		return
 	}
-	if s == "" {
-		return
-	}
-	if len(s) > 2<<20 {
-		a.toast("粘贴超过 2 MiB，建议通过文件上传", true)
-		return
-	}
-	if strings.IndexFunc(s, unicode.IsControl) >= 0 {
-		preview := s
-		if len(preview) > 480 {
-			preview = preview[:480] + "…"
-		}
-		if !a.confirm("确认粘贴", "内容包含换行或控制字符，可能直接执行。确定粘贴吗？\n\n"+preview) {
-			return
-		}
-	}
-	if a.active != t || !t.online() {
-		return
-	}
-	t.selection = false
-	t.term.SetScrollOffset(0)
-	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r")
-	t.term.Paste(s)
-	a.focus("terminal")
-	a.invalidate()
-}
-
-func (a *desktop) toggleFind(on bool) {
-	if a.active == nil || a.active.term == nil {
-		return
-	}
-	t := a.active
-	t.finding = on
-	if on {
-		a.focusNext = "query"
-	} else {
-		a.focus("terminal")
-		t.selection = false
-	}
-	a.invalidate()
-}
-func (a *desktop) find(step int) {
-	t := a.active
-	if t == nil || t.term == nil {
-		return
-	}
-	query := a.value("query")
-	if query == "" {
-		return
-	}
-	matches := t.term.Search(regexp.MustCompile("(?i)" + regexp.QuoteMeta(query)))
-	t.findTotal = len(matches)
-	if len(matches) == 0 {
-		t.selection = false
-		t.findQuery = query
-		a.toast("没有找到匹配的内容", false)
-		return
-	}
-	if t.findQuery != query {
-		t.findIndex = len(matches) - 1
-	} else {
-		t.findIndex = (t.findIndex + step + len(matches)) % len(matches)
-	}
-	t.findQuery = query
-	m := matches[t.findIndex]
-	t.start, t.end, t.selection = m.Start, m.End, true
-	n := t.term.Height()
-	t.term.SetScrollOffset(max(0, -m.Start.Y+n/3))
-	a.invalidate()
+	a.pasteText(s)
 }
 
 type runStyle struct {
@@ -269,11 +211,31 @@ func (a *desktop) drawCells(t *sessionTab, p palette, r rect) {
 		return
 	}
 	cw, ch := a.cellSize()
-	x0, y0 := r.x+14, r.y+10
+	x0, y0 := r.x+14+a.gutter(), r.y+10
 	pos := e.CursorPosition()
 	offset := e.ScrollOffset()
+	var highlights []byte
+	if t.finding {
+		highlights = t.visibleMatches()
+	}
 	showCursor := offset == 0 && t.online() && !e.CursorHidden() && a.modal == nil
-	clip := c.clip(rect{x0, y0, r.w - 21, r.h - 55})
+	if a.prefs.LineNumbers {
+		g := a.gutter()
+		c.fill(rect{r.x, r.y, g + 4, r.h - 45}, p.bar)
+		c.fill(rect{r.x + g + 3, r.y + 5, 1, r.h - 54}, p.edge)
+		base := e.ScrollbackLen() - offset
+		if e.IsAltScreen() {
+			base = 0
+		}
+		for row := 0; row < min(e.Height(), (r.h-50)/ch); row++ {
+			fg := p.sub
+			if showCursor && row == pos.Y {
+				fg = p.cursor
+			}
+			c.text(rect{r.x + 4, y0 + row*ch, g - 10, ch}, strconv.Itoa(base+row+1), max(10, a.prefs.Font-2), mono, fg, right)
+		}
+	}
+	clip := c.clip(rect{x0, y0, r.right() - x0 - 7, r.h - 55})
 	defer c.restore(clip)
 	// Position each glyph at its cell boundary. GetTextExtent alone drifts
 	// across mixed narrow/CJK runs, especially at fractional DPI settings.
@@ -340,6 +302,14 @@ func (a *desktop) drawCells(t *sessionTab, p palette, r rect) {
 					s.style |= underline
 				}
 			}
+			if len(highlights) > 0 {
+				switch highlights[row*e.Width()+col] {
+				case 1:
+					s.bg, s.fg = 0xffdf80, 0x202338
+				case 2:
+					s.bg, s.fg = 0xff954f, 0x241b1b
+				}
+			}
 			if t.selected(col, row-offset) || width == 2 && t.selected(col+1, row-offset) {
 				s.bg = p.sel
 				s.fg = p.fg
@@ -347,6 +317,9 @@ func (a *desktop) drawCells(t *sessionTab, p palette, r rect) {
 			if showCursor && pos.X == col && pos.Y == row {
 				s.bg = p.cursor
 				s.fg = p.bg
+			}
+			if cell != nil && cell.Style.Attrs&uv.AttrConceal != 0 {
+				s.fg = s.bg
 			}
 			if col == 0 {
 				style = s
@@ -427,13 +400,9 @@ func (a *desktop) drawTerminal(r rect) {
 			icon, tip string
 			click     func()
 		}{
-			{"Unplug", "断开连接", func() {
-				if a.confirm("断开连接", "将断开当前 SSH 会话并取消未完成的传输。确定继续吗？") {
-					a.remote.Stop(t.id)
-				}
-			}},
-			{"Brush", "清除滚动历史", func() { t.term.ClearScrollback(); t.selection = false; a.invalidate() }},
-			{"ClipboardPaste", "粘贴 · 右键 / Ctrl+V", a.paste}, {"Copy", "复制 · 双击选词 / Ctrl+Shift+C", a.terminalCopy},
+			{"Unplug", "断开连接", func() { a.requestTabAction(t, disconnectTab) }},
+			{"Brush", "清除滚动历史", a.clearScrollback},
+			{"ClipboardPaste", "粘贴剪贴板 · Ctrl+V", a.paste}, {"Copy", "拖选复制 · 双击选词 · 三击选行", a.terminalCopy},
 			{"Search", "查找 · Ctrl+Shift+F", func() { a.toggleFind(!t.finding) }},
 		} {
 			x -= 27
@@ -446,15 +415,7 @@ func (a *desktop) drawTerminal(r rect) {
 		a.field("command", rect{box.x + 35, box.y + 8, x - box.x - 39, 19}, t.draft, "输入命令，Enter 发送，↑ ↓ 查看历史，Esc 返回终端", p.fg, p.bar, mono, 14, false)
 	}
 	if t.finding {
-		sr := rect{r.right() - 340, r.y + 8, 325, 38}
-		c.box(sr, p.bar, p.edge, 6)
-		a.field("query", rect{sr.x + 10, sr.y + 9, 155, 20}, "", "查找终端内容", p.fg, p.bar, normal, 13, false)
-		if t.findQuery != "" && t.findTotal > 0 {
-			c.text(rect{sr.x + 165, sr.y, 72, 38}, fmt.Sprintf("%d/%d", t.findIndex+1, t.findTotal), 12, mono, p.sub, center)
-		}
-		a.tool("prev-result", rect{sr.x + 238, sr.y + 5, 27, 27}, "ArrowUp", "上一处", p.sub, func() { a.find(-1) })
-		a.tool("next-result", rect{sr.x + 265, sr.y + 5, 27, 27}, "ArrowDown", "下一处", p.sub, func() { a.find(1) })
-		a.tool("quit-find", rect{sr.x + 292, sr.y + 5, 27, 27}, "X", "关闭查找", p.sub, func() { a.toggleFind(false) })
+		a.drawFind(r, p)
 	}
 }
 func (a *desktop) positionIME() {
@@ -464,7 +425,7 @@ func (a *desktop) positionIME() {
 	e := a.active.term
 	pos := e.CursorPosition()
 	w, h := a.cellSize()
-	x, y := a.loc.term.x+14+pos.X*w, a.loc.term.y+10+pos.Y*h
+	x, y := a.loc.term.x+14+a.gutter()+pos.X*w, a.loc.term.y+10+pos.Y*h
 	imm := windows.NewLazySystemDLL("imm32.dll")
 	ctx, _, _ := imm.NewProc("ImmGetContext").Call(uintptr(a.hwnd))
 	if ctx == 0 {
