@@ -388,7 +388,14 @@ func TestPublicRelease(t *testing.T) {
 		}
 		t.Fatal("current release check", e)
 	}
-	p, e := check(ctx, "1.0.0", path, releaseKey(), openHTTPS, nil)
+	previous := "1.1.0"
+	if ver == previous {
+		previous = "1.0.0"
+	}
+	if latest, e := Latest(ctx, previous); e != nil || latest == nil || latest.Version != ver || latest.Summary() == "" {
+		t.Fatal("previous version did not see the signed startup notice", e)
+	}
+	p, e := check(ctx, previous, path, releaseKey(), openHTTPS, nil)
 	if e != nil || p == nil {
 		t.Fatal("live signed download", e)
 	}

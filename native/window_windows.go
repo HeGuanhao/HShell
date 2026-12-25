@@ -25,7 +25,7 @@ import (
 
 const (
 	appName        = "HShell"
-	version        = "1.1.0"
+	version        = "1.1.1"
 	appClass       = "HShell.Desktop.1"
 	appMutex       = "Local\\HShell.3d9045c6-8ba2-4517-9bf3-098439fa80d3"
 	wmWork         = 0x8000 + 40

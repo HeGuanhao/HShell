@@ -24,6 +24,11 @@ type Transfer struct {
 	Message   string `json:"message"`
 }
 
+type activeTransfer struct {
+	remote string
+	cancel context.CancelFunc
+}
+
 type job struct {
 	Transfer
 	s    *session
@@ -58,12 +63,17 @@ func (m *Manager) enqueue(id string, t Transfer) error {
 	t.State = "queued"
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.jobsMu.Lock()
+	if s.deleting == t.Remote {
+		s.jobsMu.Unlock()
+		cancel()
+		return errors.New("正在删除该文件，请刷新目录后重试")
+	}
 	if len(s.jobs) >= 100 {
 		s.jobsMu.Unlock()
 		cancel()
 		return errors.New("当前标签的传输队列已满，请稍后再试")
 	}
-	s.jobs[t.ID] = cancel
+	s.jobs[t.ID] = activeTransfer{remote: t.Remote, cancel: cancel}
 	s.jobsMu.Unlock()
 	m.mu.Lock()
 	if m.closing || ctx.Err() != nil {
@@ -115,7 +125,7 @@ func (m *Manager) Cancel(id, jobID string) {
 	}
 	s.jobsMu.Lock()
 	defer s.jobsMu.Unlock()
-	if cancel := s.jobs[jobID]; cancel != nil {
+	if cancel := s.jobs[jobID].cancel; cancel != nil {
 		cancel()
 	}
 }

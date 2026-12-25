@@ -41,6 +41,7 @@ const (
 	cmdZoomReset
 	cmdUpload
 	cmdDownload
+	cmdDeleteFile
 	cmdMakeDir
 	cmdRefresh
 	cmdCopyPath
@@ -76,7 +77,7 @@ var groups = []group{
 	{"会话(&S)", []entry{{cmdClone, "在新标签打开相同连接"}, {cmdDisconnect, "断开连接"}, {cmdReconnect, "重连"}, {cmdReconnectAll, "重连所有…"}, {}, {cmdNext, "下一个标签\tCtrl+Tab"}, {cmdPrevious, "上一个标签\tCtrl+Shift+Tab"}, {cmdCloseTab, "关闭当前标签\tCtrl+Shift+W"}}},
 	{"编辑(&E)", []entry{{cmdCopy, "复制选区\tCtrl+Shift+C"}, {cmdPasteSelected, "粘贴选区\t右键"}, {cmdSelectionToCommand, "将选区放入命令栏"}, {cmdPaste, "粘贴剪贴板\tCtrl+V"}, {cmdSelectScreen, "选择当前屏幕"}, {cmdCopyOnSelect, "拖选即复制"}, {}, {cmdFind, "查找终端内容…\tCtrl+Shift+F"}, {cmdFocus, "聚焦命令栏\tCtrl+Shift+L"}, {cmdClear, "清除滚动历史"}}},
 	{"视图(&V)", []entry{{cmdSidebar, "监控侧栏"}, {cmdFiles, "文件面板"}, {cmdNumbers, "显示行号"}, {cmdBottom, "回到最新输出"}, {}, {cmdZoomIn, "放大终端字号\tCtrl++"}, {cmdZoomOut, "缩小终端字号\tCtrl+-"}, {cmdZoomReset, "还原终端字号\tCtrl+0"}}},
-	{"文件(&F)", []entry{{cmdUpload, "上传文件…"}, {cmdDownload, "下载所选文件…"}, {cmdMakeDir, "新建文件夹…"}, {cmdRefresh, "刷新远程目录"}, {cmdCopyPath, "复制当前目录路径"}, {}, {cmdTree, "目录树"}, {cmdHidden, "显示隐藏文件"}, {cmdTransfers, "传输队列"}}},
+	{"文件(&F)", []entry{{cmdUpload, "上传文件…"}, {cmdDownload, "下载所选文件…"}, {cmdDeleteFile, "删除所选文件…\tDel"}, {cmdMakeDir, "新建文件夹…"}, {cmdRefresh, "刷新远程目录"}, {cmdCopyPath, "复制当前目录路径"}, {}, {cmdTree, "目录树"}, {cmdHidden, "显示隐藏文件"}, {cmdTransfers, "传输队列"}}},
 	{"帮助(&H)", []entry{{cmdShortcuts, "快捷操作"}, {cmdNotices, "第三方许可"}, {}, {cmdReleaseNotes, "版本日志…"}, {cmdUpdate, "检查更新…"}, {cmdAbout, "关于 HShell"}}},
 }
 var appendItem = user.NewProc("AppendMenuW")
@@ -180,6 +181,9 @@ func (a *desktop) canRun(id int) bool {
 		return a.prefs.Font > 11
 	case cmdUpload, cmdMakeDir, cmdCopyPath:
 		return path
+	case cmdDeleteFile:
+		_, ok := a.deletionTarget()
+		return ok
 	case cmdDownload:
 		e, ok := a.currentFile()
 		return path && ok && e.Kind != "dir" && e.Kind != "special"
@@ -328,6 +332,8 @@ func (a *desktop) command(id int) {
 		if e, ok := a.currentFile(); ok {
 			a.download(e)
 		}
+	case cmdDeleteFile:
+		a.requestDeleteFile()
 	case cmdMakeDir:
 		a.fileName("")
 	case cmdRefresh:

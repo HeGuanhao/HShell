@@ -67,6 +67,12 @@ func TestPreview(t *testing.T) {
 	z.notice = ""
 	z.snap("workspace")
 	z.snap("full-workspace")
+	z.click("entry-report.csv", false)
+	z.snap("full-file-toolbar")
+	z.click("delete-file", false)
+	z.snap("full-file-delete")
+	z.click("cancel", false)
+	z.files.selected = ""
 	z.showActions(sess)
 	item := z.tabMenu.items[1]
 	z.pointer(win.WM_MOUSEMOVE, item.x+20, item.y+12)

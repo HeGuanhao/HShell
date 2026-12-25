@@ -215,6 +215,106 @@ func TestPrivateKeyLoginAndSFTPFault(t *testing.T) {
 	f.readUntil("still works")
 }
 
+type packetSink struct{ bytes.Buffer }
+
+func (*packetSink) Close() error { return nil }
+
+func TestDeleteWriterForbidsDirectoryRemoval(t *testing.T) {
+	dst := &packetSink{}
+	w := fileDeleteWriter{dst}
+	// Even if a server denies REMOVE, the library's RMDIR fallback
+	// must never reach the transport, including with a split frame.
+	for _, packet := range [][]byte{{0, 0, 0, 10, 15, 0, 0, 0, 1, 0, 0, 0, 1, 'x'}, {0, 0, 0, 10, 13}, {}, {0, 0, 0, 1, 15}} {
+		if n, err := w.Write(packet); err == nil || n != 0 || dst.Len() != 0 {
+			t.Fatal("unexpected request sent")
+		}
+	}
+}
+
+func TestDeleteFile(t *testing.T) {
+	f := setup(t, false)
+	f.open("tab", f.server.Password, true)
+	list := func() Listing {
+		t.Helper()
+		l, err := f.m.List("tab", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	l := list()
+	var chosen, folder Entry
+	for _, e := range l.Entries {
+		if e.Name == "配置示例.yaml" {
+			chosen = e
+		}
+		if e.Kind == "dir" {
+			folder = e
+		}
+	}
+	if chosen.Name == "" || folder.Name == "" {
+		t.Fatal("missing test files")
+	}
+	refuse := func(dir string, e Entry) {
+		t.Helper()
+		if err := f.m.DeleteFile("tab", dir, e); err == nil {
+			t.Fatal("unexpected deletion", e, dir)
+		}
+	}
+	for _, name := range []string{"", ".", "..", "../readme.txt", "a/b", "a\\b", "x\x00", "x\nx", "x\u202ex"} {
+		bad := chosen
+		bad.Name = name
+		refuse(l.Path, bad)
+	}
+	for _, dir := range []string{"", "relative", "/tmp/../home/demo", "/home/demo/", "/home/\ndemo"} {
+		refuse(dir, chosen)
+	}
+	refuse(l.Path, folder)
+	folder.Kind = "file" // Lstat must reject a forged file even for an empty directory.
+	refuse(l.Path, folder)
+	link := chosen
+	link.Kind = "link"
+	refuse(l.Path, link)
+	stale := chosen
+	stale.Size++
+	refuse(l.Path, stale)
+	stale = chosen
+	stale.Modified--
+	refuse(l.Path, stale)
+	s := f.m.get("tab")
+	target := l.Path + "/" + chosen.Name
+	s.jobsMu.Lock()
+	s.jobs["test"] = activeTransfer{remote: target}
+	s.jobsMu.Unlock()
+	refuse(l.Path, chosen)
+	s.jobsMu.Lock()
+	delete(s.jobs, "test")
+	s.deleting = target
+	s.jobsMu.Unlock()
+	if err := f.m.Download("tab", target, filepath.Join(t.TempDir(), "test")); err == nil {
+		t.Fatal("download during deletion")
+	}
+	s.jobsMu.Lock()
+	s.deleting = ""
+	s.jobsMu.Unlock()
+	if len(list().Entries) != len(l.Entries) {
+		t.Fatal("changed a file during a rejected request")
+	}
+	if err := f.m.DeleteFile("tab", l.Path, chosen); err != nil {
+		t.Fatal(err)
+	}
+	refuse(l.Path, chosen)
+	after := list()
+	if len(after.Entries) != len(l.Entries)-1 {
+		t.Fatal(after)
+	}
+	for _, e := range after.Entries {
+		if e.Name == chosen.Name {
+			t.Fatal("wrong file removed")
+		}
+	}
+}
+
 func TestFilesAndMonitoring(t *testing.T) {
 	f := setup(t, false)
 	f.open("tab", f.server.Password, true)

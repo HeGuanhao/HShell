@@ -76,6 +76,9 @@ func (a *desktop) button(id string, r rect, title, icon string, primary bool, fn
 	bg, fg, line := white, textColor, border
 	if primary {
 		bg, fg, line = blue, white, blue
+		if id == "confirm-delete" {
+			bg, line = red, red
+		}
 	}
 	if fn == nil {
 		fg = hint
@@ -86,6 +89,9 @@ func (a *desktop) button(id string, r rect, title, icon string, primary bool, fn
 		if a.hot == id {
 			if primary {
 				bg = 0x1462c7
+				if id == "confirm-delete" {
+					bg = 0xb4232a
+				}
 				line = bg
 			} else {
 				bg = pale

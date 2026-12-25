@@ -216,6 +216,10 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 		switch k {
 		case win.VK_F5:
 			a.reloadFiles()
+		case win.VK_DELETE:
+			if !ctrl && !shift && !alt {
+				a.requestDeleteFile()
+			}
 		case win.VK_F2:
 			if ok {
 				a.fileName(entry.Name)
@@ -470,6 +474,10 @@ func (a *desktop) pointer(msg uint32, x, y int) {
 	a.down = id
 	if a.modal == nil {
 		a.fileFocus = a.loc.table.in(x, y) || a.loc.tree.in(x, y)
+		if a.loc.tree.in(x, y) && a.files.selected != "" {
+			a.files.selected = ""
+			a.invalidate()
+		}
 	}
 	if id == "splitLeft" || id == "splitBottom" {
 		a.drag = id

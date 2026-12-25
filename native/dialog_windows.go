@@ -2,11 +2,13 @@ package main
 
 import (
 	_ "embed"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/HeGuanhao/HShell/internal/profiles"
+	"github.com/HeGuanhao/HShell/internal/remote"
 	"github.com/lxn/win"
 )
 
@@ -25,6 +27,7 @@ type popup struct {
 	fromBook                             bool
 	challenge                            challenge
 	old, dir                             string
+	entry                                remote.Entry
 }
 
 func blank() profiles.Profile {
@@ -52,6 +55,9 @@ func (a *desktop) dismiss() {
 }
 func (a *desktop) dismissOrBack() {
 	if a.modal == nil {
+		return
+	}
+	if a.modal.kind == "delete-file" && a.modal.busy {
 		return
 	}
 	if a.modal.kind == "trust" {
@@ -259,7 +265,7 @@ func (a *desktop) submitDialog(launch bool) {
 		if len(matches) > 0 {
 			a.connect(matches[min(len(matches)-1, d.top)], "", nil)
 		}
-	case "trust", "session": // Require an explicit click on the confirmation.
+	case "trust", "session", "delete-file": // Require an explicit click on the confirmation.
 	default:
 		a.dismissOrBack()
 	}
@@ -293,6 +299,8 @@ func (a *desktop) drawDialog() {
 		width, height = 462, 225
 	case "credential":
 		width, height = 416, 221
+	case "delete-file":
+		width, height = 558, 284
 	case "name":
 		width, height = 424, 204
 	case "settings":
@@ -321,15 +329,31 @@ func (a *desktop) drawDialog() {
 	if d.kind == "about" {
 		c.logo(&c.smallLogo, r.x+21, r.y+16, 16)
 	} else {
-		c.symbol(rect{r.x + 20, r.y + 15, 18, 18}, d.icon, blue)
+		tint := blue
+		if d.kind == "delete-file" {
+			tint = red
+		}
+		c.symbol(rect{r.x + 20, r.y + 15, 18, 18}, d.icon, tint)
 	}
 	c.text(rect{r.x + 48, r.y, w - 112, 49}, d.title, 15, bold, textColor, left)
-	a.tool("dialog-close", rect{r.right() - 44, r.y + 10, 29, 29}, "X", "关闭", label, a.dismissOrBack)
+	if d.kind != "delete-file" || !d.busy {
+		a.tool("dialog-close", rect{r.right() - 44, r.y + 10, 29, 29}, "X", "关闭", label, a.dismissOrBack)
+	}
 	body := rect{r.x + 22, r.y + 62, w - 44, r.h - 122}
 	switch d.kind {
 	case "about":
 		a.drawAbout(r)
 		return
+	case "delete-file":
+		c.text(rect{body.x, body.y, body.w, 25}, "确定要永久删除这个文件吗？", 15, bold, textColor, left)
+		c.text(rect{body.x, body.y + 28, body.w, 22}, "文件不会进入回收站，删除后无法撤销。", 13, normal, red, left)
+		box := rect{body.x, body.y + 60, body.w, body.h - 66}
+		c.box(box, white, border, 6)
+		initial := ""
+		if a.fields["notices"] == nil {
+			initial = "服务器    " + login(d.tab.p) + "\r\n文件路径  " + path.Join(d.dir, d.entry.Name) + "\r\n文件大小  " + pretty(d.entry.Size)
+		}
+		a.field("notices", box.pad(11, 9), initial, "", textColor, white, mono, 13, false)
 	case "session":
 		a.drawTabConfirmation(body)
 	case "manager":
@@ -363,6 +387,21 @@ func (a *desktop) drawDialog() {
 	c.fill(foot, rail)
 	c.fill(rect{foot.x, foot.y, foot.w, 1}, border)
 	x, y := r.right()-22, foot.y+11
+	if d.kind == "delete-file" {
+		var cancel, confirm func()
+		caption := "删除文件"
+		if d.busy {
+			caption = "正在删除…"
+		} else {
+			cancel = a.dismissOrBack
+			if a.fields["notices"] != nil {
+				confirm = func() { a.applyDeleteFile(d) }
+			}
+		}
+		a.button("cancel", rect{x - 199, y, 78, 33}, "取消", "", false, cancel)
+		a.button("confirm-delete", rect{x - 110, y, 110, 33}, caption, "Trash2", true, confirm)
+		return
+	}
 	caption := "确定"
 	size := 78
 	if d.kind == "session" {

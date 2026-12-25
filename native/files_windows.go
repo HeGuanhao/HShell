@@ -389,7 +389,62 @@ func (a *desktop) fileMenu(e remote.Entry) {
 		items = append(items, menuItem{"下载文件", func() { a.download(e) }})
 	}
 	items = append(items, menuItem{"复制路径", func() { a.copy(path.Join(a.files.list.Path, e.Name)) }}, menuItem{"重命名    F2", func() { a.fileName(e.Name) }})
+	if e.Deletable(a.files.list.Path) {
+		items = append(items, menuItem{"删除文件…    Del", func() {
+			if selected, ok := a.currentFile(); ok && selected == e {
+				a.requestDeleteFile()
+			}
+		}})
+	}
 	a.menu(items...)
+}
+
+func (a *desktop) deletionTarget() (remote.Entry, bool) {
+	f := &a.files
+	if !a.active.online() || f.loading || f.tasks || a.prefs.Folded || f.editingPath {
+		return remote.Entry{}, false
+	}
+	e, ok := a.currentFile()
+	return e, ok && e.Deletable(f.list.Path)
+}
+
+func (a *desktop) requestDeleteFile() {
+	e, ok := a.deletionTarget()
+	if !ok || a.modal != nil {
+		return
+	}
+	a.display(&popup{kind: "delete-file", title: "删除远程文件", icon: "Trash2", tab: a.active, dir: a.files.list.Path, entry: e}, "terminal")
+}
+
+func (a *desktop) applyDeleteFile(d *popup) {
+	if a.modal != d || d.kind != "delete-file" || d.busy {
+		return
+	}
+	e, ok := a.deletionTarget()
+	if !ok || a.active != d.tab || a.files.list.Path != d.dir || e != d.entry {
+		a.dismiss()
+		a.toast("会话、目录或文件已变化，请重新选择", true)
+		return
+	}
+	d.busy = true
+	a.invalidate()
+	go func() {
+		err := a.remote.DeleteFile(d.tab.id, d.dir, d.entry)
+		a.post(func() {
+			if a.modal == d {
+				a.dismiss()
+			}
+			if err != nil {
+				a.warn(err)
+			} else {
+				a.toast("已删除远程文件 · "+d.entry.Name, false)
+			}
+			if d.tab == a.active && a.files.list.Path == d.dir {
+				a.files.selected = ""
+				a.reloadFiles()
+			}
+		})
+	}()
 }
 
 func (a *desktop) drawFiles(r rect) {
@@ -470,7 +525,7 @@ func (a *desktop) drawFiles(r rect) {
 	})
 	fieldTool("up", "ArrowUp", "上级目录", usable && f.list.Path != "/", a.fileUp)
 	fieldTool("homeDir", "House", "主目录", t.online(), func() { a.loadFiles(".", "go") })
-	pr := rect{x + 4, y + 6, r.right() - x - 246, 27}
+	pr := rect{x + 4, y + 6, r.right() - x - 275, 27}
 	compact := pr.w < 180
 	if compact {
 		pr.w += 72
@@ -505,6 +560,12 @@ func (a *desktop) drawFiles(r rect) {
 		}
 	}
 	fieldTool("mkdir", "FolderPlus", "新建文件夹", usable, func() { a.fileName("") })
+	var remove func()
+	if _, ok := a.deletionTarget(); ok {
+		remove = a.requestDeleteFile
+	}
+	a.tool("delete-file", rect{x, y + 6, 27, 27}, "Trash2", "删除所选文件 · Del", red, remove)
+	x += 29
 	eye := "EyeOff"
 	if a.prefs.ShowHidden {
 		eye = "Eye"

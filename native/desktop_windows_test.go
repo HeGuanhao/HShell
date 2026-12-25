@@ -236,6 +236,76 @@ func (z *studio) launch() (*testssh.Server, *sessionTab) {
 	z.render()
 	return s, sess
 }
+func TestFileDeletion(t *testing.T) {
+	z := newStudio(t)
+	_, sess := z.launch()
+	z.click("entry-文档", false)
+	z.press(win.VK_DELETE, z.hwnd, 0)
+	if z.modal != nil || z.canRun(cmdDeleteFile) {
+		t.Fatal("directories must not expose file deletion")
+	}
+	z.click("entry-readme.txt", false)
+	z.press(win.VK_DELETE, z.fieldsHandle("filter"), 0)
+	z.press(win.VK_DELETE, z.fieldsHandle("command"), 0)
+	if z.modal != nil {
+		t.Fatal("Delete in a text field must only edit text")
+	}
+	z.fileFocus = false
+	z.press(win.VK_DELETE, z.hwnd, 0)
+	if z.modal != nil {
+		t.Fatal("terminal Delete must not act on file selection")
+	}
+	z.click("entry-readme.txt", false)
+	if !z.press(win.VK_DELETE, z.hwnd, 0) || z.modal == nil || z.modal.kind != "delete-file" {
+		t.Fatal("file list Delete did not ask for confirmation")
+	}
+	z.render()
+	if text := z.value("notices"); !strings.Contains(text, "/home/demo/readme.txt") || !strings.Contains(text, login(sess.p)) {
+		t.Fatal("missing destination", text)
+	}
+	z.press(win.VK_RETURN, z.hwnd, 0)
+	if z.modal == nil || z.modal.busy {
+		t.Fatal("Enter must never confirm file deletion")
+	}
+	z.press(win.VK_ESCAPE, z.hwnd, 0)
+	if z.modal != nil {
+		t.Fatal("Escape must cancel file deletion")
+	}
+	z.command(cmdDeleteFile)
+	z.click("cancel", false)
+	z.click("delete-file", false)
+	z.files.selected = "report.csv"
+	z.click("confirm-delete", false)
+	if z.modal != nil || !strings.Contains(z.notice, "变化") {
+		t.Fatal("stale selection must cancel deletion", z.notice)
+	}
+	z.files.tasks = true
+	if z.canRun(cmdDeleteFile) {
+		t.Fatal("must not delete an invisible selection in transfer view")
+	}
+	z.files.tasks = false
+	z.click("entry-readme.txt", false)
+	z.click("delete-file", false)
+	d := z.modal
+	z.click("confirm-delete", false)
+	z.dismissOrBack()
+	if z.modal != d || !d.busy {
+		t.Fatal("cannot dismiss a submitted request as cancelled")
+	}
+	z.wait("file removal and refresh", func() bool { return z.modal == nil && !z.files.loading })
+	if !strings.Contains(z.notice, "已删除远程文件") || z.files.selected != "" || len(z.files.shown) != 3 {
+		t.Fatal(z.notice, z.files.selected, z.files.shown)
+	}
+	for _, e := range z.files.list.Entries {
+		if e.Name == "readme.txt" {
+			t.Fatal("file still present after confirmation")
+		}
+	}
+	if !sess.online() {
+		t.Fatal("delete interrupted SSH")
+	}
+}
+
 func TestDesktop(t *testing.T) {
 	z := newStudio(t)
 	s, sess := z.launch()

@@ -67,7 +67,8 @@ type session struct {
 	fileMu      sync.Mutex
 	fileClient  *fileChannel
 	jobsMu      sync.Mutex
-	jobs        map[string]context.CancelFunc
+	jobs        map[string]activeTransfer
+	deleting    string
 }
 
 var (
@@ -95,7 +96,7 @@ func (m *Manager) Open(id, profileID, secret string, cols, rows int) error {
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	s := &session{id: id, profile: p, owner: m, ctx: ctx, cancel: cancel, answer: make(chan bool, 1),
-		fileSlots: make(chan struct{}, 6), chunks: make(chan []byte, 4), drained: make(chan struct{}), outstanding: make(chan struct{}, 8), jobs: make(map[string]context.CancelFunc)}
+		fileSlots: make(chan struct{}, 6), chunks: make(chan []byte, 4), drained: make(chan struct{}), outstanding: make(chan struct{}, 8), jobs: make(map[string]activeTransfer)}
 	m.sessions[id] = s
 	m.wg.Add(1)
 	go s.run(secret, cols, rows)
