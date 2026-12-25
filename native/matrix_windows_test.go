@@ -190,6 +190,36 @@ func TestHistoryMemory(t *testing.T) {
 	}
 }
 
+// The one-session case interleaves bulk output with input on the same
+// PTY. A single output dispatch can parse the complete echo AND scroll it
+// out of the viewport. Only accept this run's exact numbered marker.
+func recentMatrixEcho(tab *sessionTab, marker string) bool {
+	sb := tab.term.Scrollback()
+	for i, end := sb.Len()-1, max(0, sb.Len()-256); i >= end; i-- {
+		line := sb.Line(i)
+		if len(line) != 0 && line[0].Content == "<" && line.String() == marker {
+			return true
+		}
+	}
+	return false
+}
+
+func TestSingleSessionScrolledEcho(t *testing.T) {
+	if os.Getenv("HSHELL_UI_TEST") != "1" {
+		t.Skip("needs a desktop")
+	}
+	z := newStudio(t)
+	z.prefs.NoMonitor = true
+	_, tab := z.launch()
+	const marker, tail = "<回显031>", "AFTER-MATRIX-ECHO"
+	burst := "\r\n" + marker + "\r\n" + strings.Repeat("\x1b[32m"+strings.Repeat("q", 94)+"中文好\x1b[0m\r\n", 120) + tail
+	tab.term.SendText(burst)
+	z.wait("entire burst", func() bool { return strings.Contains(tab.term.String(), tail) })
+	if strings.Contains(tab.term.String(), marker) || !recentMatrixEcho(tab, marker) || recentMatrixEcho(tab, "<回显032>") {
+		t.Fatal("cannot distinguish a scrolled echo from a missing one")
+	}
+}
+
 // All background clients (or the single foreground client) each receive
 // 80 batches of 120 lines.
 // Periodic foreground actions are driven by the Win32 test thread. Echo
@@ -206,8 +236,7 @@ func (z *studio) sustainedOutput(first *sessionTab) {
 	cpu := processCPU(t, windows.CurrentProcess())
 	for _, tab := range producers {
 		go func() {
-			// With one session, stagger output and input so that the next
-			// 120 lines cannot scroll an echo away before we observe it.
+			// Stagger the streams to reduce (but not eliminate) overlap.
 			if n == 1 {
 				time.Sleep(50 * time.Millisecond)
 			}
@@ -241,7 +270,16 @@ func (z *studio) sustainedOutput(first *sessionTab) {
 			req := fmt.Sprintf("<回显%03d>", len(echo))
 			now = time.Now()
 			first.term.SendText(req + "\r\n")
-			z.wait("sustained foreground echo", func() bool { return strings.Contains(first.term.String(), req) })
+			z.wait("sustained foreground echo", func() bool {
+				if strings.Contains(first.term.String(), req) {
+					return true
+				}
+				if n == 1 && time.Since(now) >= 30*time.Millisecond && recentMatrixEcho(first, req) {
+					t.Logf("confirmed %s in scrollback after a burst", req)
+					return true
+				}
+				return false
+			})
 			echo = append(echo, time.Since(now))
 		}
 	}
