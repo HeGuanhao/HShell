@@ -160,7 +160,7 @@ func (m *Manager) Recover(id string) ([]Transfer, error) {
 				continue
 			}
 			t = c.task()
-			if len(m.recovered) < 256 {
+			if len(m.recovered) < maxCheckpoints {
 				m.recovered[key] = t
 			}
 		}
@@ -171,30 +171,68 @@ func (m *Manager) Recover(id string) ([]Transfer, error) {
 	return tasks, invalid
 }
 
+const maxCheckpoints = 256
+
+// reserveRecord counts a new record once, even in the gap between the
+// atomic rename and releasing the reservation. Each job owns a different
+// file, so DPAPI and disk flushes need not serialize all three workers.
+func (m *Manager) reserveRecord(name string) error {
+	m.records.Lock()
+	defer m.records.Unlock()
+	entries, err := os.ReadDir(m.recordDir())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	used := len(m.creating)
+	for _, e := range entries {
+		if strings.EqualFold(e.Name(), name) {
+			return errors.New("断点编号已存在，原记录未修改")
+		}
+		if !m.creating[e.Name()] && strings.HasSuffix(e.Name(), ".json") {
+			used++
+		}
+	}
+	if used >= maxCheckpoints {
+		return errors.New("未完成传输已达上限，请清理旧断点")
+	}
+	if m.creating == nil {
+		m.creating = make(map[string]bool)
+	}
+	if m.creating[name] {
+		return errors.New("断点正在创建")
+	}
+	m.creating[name] = true
+	return nil
+}
+
 func (j *job) saveRecord() error {
 	c := j.record
 	if c == nil || !c.valid(j.ID) {
 		return errors.New("断点记录无效")
 	}
 	m := j.s.owner
-	m.records.Lock()
-	defer m.records.Unlock()
+	file := m.recordPath(c.ID)
+	name := filepath.Base(file)
 	if !j.Persisted {
-		entries, err := os.ReadDir(m.recordDir())
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := m.reserveRecord(name); err != nil {
 			return err
 		}
-		if len(entries) >= 256 {
-			return errors.New("未完成传输已达上限，请清理旧断点")
-		}
 	}
-	if err := profiles.WriteConfig(m.recordPath(c.ID), c); err != nil {
+	// queue.all guarantees a single writer per ID until finish. Recover
+	// skips active IDs, and revalidates persisted records on every resume.
+	defer func() {
+		m.records.Lock()
+		delete(m.creating, name)
+		delete(m.recovered, j.ID)
+		m.records.Unlock()
+	}()
+	if err := profiles.WriteConfig(file, c); err != nil {
 		return fmt.Errorf("加密保存断点失败: %w", err)
 	}
-	delete(m.recovered, j.ID)
 	j.Persisted = true
 	return nil
 }
+
 func (j *job) forget() error {
 	if !j.Persisted {
 		return nil

@@ -45,6 +45,7 @@ type Manager struct {
 	handshakes chan struct{}
 	queue      transferPool
 	records    sync.Mutex
+	creating   map[string]bool     // filenames reserved before the first atomic save
 	recovered  map[string]Transfer // protected by records; always revalidate on resume
 }
 
