@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -34,35 +33,6 @@ type Listing struct {
 	Skipped int     `json:"skipped"`
 }
 
-type fileChannel struct {
-	*sftp.Client
-	dead chan struct{}
-}
-
-func (s *session) files() (*fileChannel, error) {
-	s.fileMu.Lock()
-	defer s.fileMu.Unlock()
-	if c := s.fileClient; c != nil {
-		select {
-		case <-c.dead:
-			s.fileClient = nil
-		default:
-			return c, nil
-		}
-	}
-	if s.ctx.Err() != nil {
-		return nil, errClosed
-	}
-	client, err := sftp.NewClient(s.client, sftp.MaxConcurrentRequestsPerFile(8))
-	if err != nil {
-		return nil, fmt.Errorf("SFTP 不可用，请确认服务器已启用此服务: %w", err)
-	}
-	fc := &fileChannel{client, make(chan struct{})}
-	s.fileClient = fc
-	go func() { client.Wait(); close(fc.dead) }()
-	return fc, nil
-}
-
 // A slow or unavailable SFTP subsystem must never stall the interactive shell.
 // Bound both request latency and the number of pending operations per tab.
 func fileOp[T any](m *Manager, id string, op func(context.Context, *sftp.Client) (T, error)) (T, error) {
@@ -72,10 +42,11 @@ func fileOp[T any](m *Manager, id string, op func(context.Context, *sftp.Client)
 		return zero, err
 	}
 	return runFileOp(s, func(ctx context.Context) (T, error) {
-		fc, err := s.files()
+		fc, err := s.openFiles(ctx, false)
 		if err != nil {
 			return zero, err
 		}
+		defer fc.Close()
 		if err := ctx.Err(); err != nil {
 			return zero, err
 		}
@@ -83,36 +54,26 @@ func fileOp[T any](m *Manager, id string, op func(context.Context, *sftp.Client)
 	})
 }
 
-func runFileOp[T any](s *session, op func(context.Context) (T, error)) (T, error) {
-	var zero T
+func runFileOp[T any](s *session, op func(context.Context) (T, error)) (val T, err error) {
 	select {
 	case s.fileSlots <- struct{}{}:
 	default:
-		return zero, errors.New("文件通道正忙，请稍后刷新")
+		return val, errors.New("文件通道正忙，请稍后刷新")
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 18*time.Second)
 	defer cancel()
-	type result struct {
-		value T
-		err   error
-	}
-	done := make(chan result, 1)
-	go func() {
-		defer func() {
-			<-s.fileSlots
-			if recover() != nil {
-				done <- result{zero, errors.New("SFTP 返回了无法处理的数据")}
+	state := new(requestState)
+	defer func() {
+		<-s.fileSlots
+		if recover() != nil {
+			err = errors.New("SFTP 返回了无法处理的数据")
+			if state.sent.Load() {
+				err = ErrOutcomeUnknown
 			}
-		}()
-		val, err := op(ctx)
-		done <- result{val, err}
+		}
 	}()
-	select {
-	case r := <-done:
-		return r.value, r.err
-	case <-ctx.Done():
-		return zero, errors.New("SFTP 请求超时或连接已断开")
-	}
+	val, err = op(context.WithValue(ctx, requestKey{}, state))
+	return val, operationError(ctx, state, err)
 }
 
 func validName(name string) bool {
@@ -127,7 +88,32 @@ func checkPath(p string) error {
 }
 
 func (m *Manager) List(id, dir string) (Listing, error) {
-	return fileOp(m, id, func(ctx context.Context, c *sftp.Client) (Listing, error) {
+	return m.ListContext(context.Background(), id, dir)
+}
+
+func (m *Manager) ListContext(parent context.Context, id, dir string) (Listing, error) {
+	s, err := m.ready(id)
+	if err != nil {
+		return Listing{}, err
+	}
+	return runFileOp(s, func(ctx context.Context) (listing Listing, err error) {
+		defer func() {
+			if err != nil && parent.Err() != nil {
+				err = parent.Err()
+			}
+		}()
+		request, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(parent, cancel)
+		defer stop()
+		if err := parent.Err(); err != nil {
+			return Listing{}, err
+		}
+		fc, err := s.openFiles(request, false)
+		if err != nil {
+			return Listing{}, err
+		}
+		defer fc.Close()
 		if dir == "" || dir == "~" {
 			dir = "."
 		} else if strings.HasPrefix(dir, "~/") {
@@ -136,35 +122,36 @@ func (m *Manager) List(id, dir string) (Listing, error) {
 		if dir == "" {
 			dir = "."
 		}
-		full, err := c.RealPath(dir)
+		full, err := fc.RealPath(dir)
 		if err != nil {
 			return Listing{}, fmt.Errorf("无法定位目录: %w", err)
 		}
 		if err = checkPath(full); err != nil {
 			return Listing{}, err
 		}
-		files, err := c.ReadDirContext(ctx, full)
+		out := Listing{Path: path.Clean(full)}
+		names := 0
+		// Consume READDIR packets immediately. Retain only the compact UI
+		// entries, never a second full directory or a partially valid result.
+		err = fc.VisitDirContext(request, full, func(f fs.FileInfo) error {
+			if err := request.Err(); err != nil {
+				return err
+			}
+			names += len(f.Name())
+			if len(out.Entries)+out.Skipped >= 200000 || names > 32<<20 {
+				return errors.New("目录过大，超过 20 万项或文件名总长超过 32 MiB，请进入子目录")
+			}
+			if !validName(f.Name()) {
+				out.Skipped++
+				return nil
+			}
+			out.Entries = append(out.Entries, fileEntry(f))
+			return nil
+		})
 		if err != nil {
 			return Listing{}, fmt.Errorf("无法读取目录: %w", err)
 		}
-		out := Listing{Path: path.Clean(full), Entries: make([]Entry, 0, len(files))}
-		for _, f := range files {
-			if !validName(f.Name()) {
-				out.Skipped++
-				continue
-			}
-			out.Entries = append(out.Entries, fileEntry(f))
-		}
-		slices.SortFunc(out.Entries, func(a, b Entry) int {
-			if a.Kind == "dir" && b.Kind != "dir" {
-				return -1
-			}
-			if b.Kind == "dir" && a.Kind != "dir" {
-				return 1
-			}
-			return strings.Compare(a.Name, b.Name)
-		})
-		return out, nil
+		return out, request.Err()
 	})
 }
 
@@ -223,29 +210,12 @@ func (s *session) deleteFile(ctx context.Context, dir string, expected Entry) er
 	}
 	defer unlock()
 
-	channel, err := s.client.NewSession()
+	fc, err := s.openFiles(ctx, true)
 	if err != nil {
 		return err
 	}
-	defer channel.Close()
-	stop := context.AfterFunc(ctx, func() { channel.Close() })
-	defer stop()
-	in, err := channel.StdinPipe()
-	if err != nil {
-		return err
-	}
-	out, err := channel.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	if err := channel.RequestSubsystem("sftp"); err != nil {
-		return err
-	}
-	c, err := sftp.NewClientPipe(out, fileDeleteWriter{in})
-	if err != nil {
-		return err
-	}
-	defer c.Close()
+	defer fc.Close()
+	c := fc.Client
 	if _, err = verifyEntry(ctx, c, dir, expected); err != nil {
 		return err
 	}

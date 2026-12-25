@@ -3,6 +3,7 @@ package remote
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -61,11 +62,21 @@ func TestCancelActiveUploadAndProtectDownload(t *testing.T) {
 	if l, err := f.m.List("stream", "/tmp"); err != nil || len(l.Entries) != 0 {
 		t.Fatal("temporary file survived cancellation", err, l)
 	}
+	// Existing destinations are rejected before reading any data, so the
+	// cancellation callback cannot have fired for this first attempt.
+	f.server.FileReadBytes.Store(0)
 	if err := f.m.Download("stream", "/home/demo/readme.txt", local); err != nil {
 		t.Fatal(err)
 	}
-	if tr := f.transfer(); tr.State != "cancelled" {
-		t.Fatal(tr)
+	if tr := f.transfer(); tr.State != "failed" || !strings.Contains(tr.Message, "已存在") || tr.Persisted || tr.Completed != 0 || f.server.FileReadBytes.Load() != 0 {
+		t.Fatal("did not refuse existing local target early", tr)
+	}
+	// Exercise a real in-flight cancellation independently.
+	if err := f.m.Download("stream", "/home/demo/readme.txt", local+".new"); err != nil {
+		t.Fatal(err)
+	}
+	if tr := f.transfer(); tr.State != "cancelled" || tr.Completed <= 0 || tr.Persisted {
+		t.Fatal("did not clean up a cancelled download", tr)
 	}
 	if data, err := os.ReadFile(local); err != nil || len(data) != 1250000 {
 		t.Fatal("cancelled download replaced target", err, len(data))
@@ -166,11 +177,11 @@ func TestMonitorOutputAndErrorLimits(t *testing.T) {
 	}
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	j := &job{ctx: canceled}
-	if _, err := (uploadReader{job: j}).Read(nil); !errors.Is(err, context.Canceled) {
+	j := &job{ctx: canceled, Transfer: Transfer{Total: 1}}
+	if err := j.writeBlocks(nil, nil, sha256.New(), make([]byte, 1)); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if _, err := (downloadWriter{job: j}).Write(nil); !errors.Is(err, context.Canceled) {
+	if err := hashRange(canceled, sha256.New(), nil, 1, make([]byte, 1)); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }

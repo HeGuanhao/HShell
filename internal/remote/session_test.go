@@ -283,20 +283,29 @@ func TestDeleteFile(t *testing.T) {
 	refuse(l.Path, stale)
 	s := f.m.get("tab")
 	target := l.Path + "/" + chosen.Name
-	s.jobsMu.Lock()
-	s.jobs["test"] = activeTransfer{remote: target}
-	s.jobsMu.Unlock()
+	for range cap(f.m.slots) {
+		f.m.slots <- struct{}{}
+	}
+	if err := f.m.Download("tab", target, filepath.Join(t.TempDir(), "queued")); err != nil {
+		t.Fatal(err)
+	}
+	queued := f.wait("transfer").Data.(Transfer)
 	refuse(l.Path, chosen)
-	s.jobsMu.Lock()
-	delete(s.jobs, "test")
-	s.changing = []string{target}
-	s.jobsMu.Unlock()
+	f.m.Cancel("tab", queued.ID)
+	if end := f.transfer(); end.State != "cancelled" {
+		t.Fatal(end)
+	}
+	for range cap(f.m.slots) {
+		<-f.m.slots
+	}
+	release, err := s.reserveChange(target)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := f.m.Download("tab", target, filepath.Join(t.TempDir(), "test")); err == nil {
 		t.Fatal("download during deletion")
 	}
-	s.jobsMu.Lock()
-	s.changing = nil
-	s.jobsMu.Unlock()
+	release()
 	if len(list().Entries) != len(l.Entries) {
 		t.Fatal("changed a file during a rejected request")
 	}

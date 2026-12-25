@@ -128,9 +128,10 @@ func (a *desktop) drawFrame() {
 		a.drawMonitor(a.loc.left)
 	}
 	if a.active == nil {
+		a.views = nil
 		a.drawWelcome(a.loc.term)
 	} else {
-		a.drawTerminal(a.loc.term)
+		a.drawPanes(a.loc.term)
 	}
 	a.drawFiles(a.loc.files)
 	if sidebar > 0 {
@@ -168,6 +169,10 @@ func (a *desktop) drawFrame() {
 	if a.copied {
 		message = "已复制到剪贴板"
 		shade = green
+	}
+	if r := a.recording; r != nil && !r.closed {
+		message = "● 正在记录 " + r.tab.p.Name + "   " + message
+		shade = red
 	}
 	c.text(rect{128, h - 25, w - 462, 25}, message, 12, normal, shade, left)
 	if count := a.pendingCount(); count > 0 {

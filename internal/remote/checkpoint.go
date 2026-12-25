@@ -1,0 +1,269 @@
+package remote
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/HeGuanhao/HShell/internal/profiles"
+)
+
+// A checkpoint is bound to the actual key seen by this session, not the
+// current contents of the address book (another tab might change the pin).
+type transferOwner struct {
+	Profile, Address, User, HostKey string
+}
+
+func (s *session) identity() transferOwner {
+	return transferOwner{s.profile.ID, s.profile.Address(), s.profile.User, s.fingerprint}
+}
+
+type checkpoint struct {
+	Version                      int
+	Owner                        transferOwner
+	ID, Direction, Local, Remote string
+	Total, Modified, Offset      int64
+	Source, Prefix               [sha256.Size]byte
+	Committing, Discarding       bool
+}
+
+func sameLocal(a, b string) bool { return strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) }
+func validJobID(id string) bool {
+	if len(id) != 26 {
+		return false
+	}
+	for _, r := range id {
+		if !(r >= 'A' && r <= 'Z' || r >= '2' && r <= '7') {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Manager) recordDir() string           { return filepath.Join(m.book.Directory(), "transfers") }
+func (m *Manager) recordPath(id string) string { return filepath.Join(m.recordDir(), id+".json") }
+
+func uploadStage(remote, id string) string {
+	return path.Join(path.Dir(remote), ".hshell-"+id+".part")
+}
+
+func (c *checkpoint) temp() string {
+	if c.Direction == "upload" {
+		return uploadStage(c.Remote, c.ID)
+	}
+	return filepath.Join(filepath.Dir(c.Local), ".hshell-"+c.ID+".part")
+}
+
+func (c *checkpoint) valid(id string) bool {
+	return c.Version == 1 && c.ID == id && validJobID(id) && c.Owner.HostKey != "" && c.Owner.Profile != "" &&
+		(c.Direction == "upload" || c.Direction == "download") && c.Offset >= 0 && c.Total >= c.Offset && (!c.Committing || c.Offset == c.Total) &&
+		checkPath(c.Remote) == nil && path.Clean(c.Remote) == c.Remote && validName(path.Base(c.Remote)) &&
+		filepath.IsAbs(c.Local) && filepath.Clean(c.Local) == c.Local && c.temp() != c.Remote && !sameLocal(c.Local, c.temp())
+}
+
+func (c *checkpoint) task() Transfer {
+	t := Transfer{owner: c.Owner, ID: c.ID, Direction: c.Direction, Name: path.Base(c.Remote), Remote: c.Remote, Local: c.Local, Total: c.Total, Completed: c.Offset, Persisted: true, State: "paused", Message: "已找到断点，继续前将校验文件"}
+	if c.Committing {
+		t.State = "unknown"
+		t.Message = "上次提交结果待核实，点击继续核验"
+	}
+	if c.Discarding {
+		t.State = "cleanup"
+		t.Message = "已取消，待清理临时文件"
+	}
+	return t
+}
+
+func (m *Manager) readRecord(id string) (*checkpoint, error) {
+	if !validJobID(id) {
+		return nil, errors.New("无效的断点编号")
+	}
+	var c checkpoint
+	file := m.recordPath(id)
+	info, err := os.Lstat(file)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 128<<10 {
+		return nil, errors.New("断点文件无效")
+	}
+	legacy, err := profiles.ReadConfig(file, &c)
+	if err != nil || legacy || !c.valid(id) {
+		return nil, errors.New("断点数据无效或无法解密，已保留文件")
+	}
+	return &c, nil
+}
+
+func (s *session) loadCheckpoint(t Transfer) (*checkpoint, error) {
+	m := s.owner
+	m.records.Lock()
+	defer m.records.Unlock()
+	c, err := m.readRecord(t.ID)
+	if err != nil {
+		return nil, err
+	}
+	if c.Owner != s.identity() || c.Local != t.Local || c.Remote != t.Remote || c.Direction != t.Direction {
+		return nil, errors.New("主机身份或文件路径变化，已阻止恢复")
+	}
+	return c, nil
+}
+
+// Recover only offers matching tasks. It never initiates a transfer.
+func (m *Manager) Recover(id string) ([]Transfer, error) {
+	s, err := m.ready(id)
+	if err != nil {
+		return nil, err
+	}
+	m.records.Lock()
+	defer m.records.Unlock()
+	if m.recovered == nil {
+		m.recovered = make(map[string]Transfer)
+	}
+	entries, err := os.ReadDir(m.recordDir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var tasks []Transfer
+	var invalid error
+	for _, entry := range entries {
+		key, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || !validJobID(key) {
+			continue
+		}
+		if err := s.ctx.Err(); err != nil {
+			return nil, err
+		}
+		m.queue.mu.Lock()
+		active := m.queue.all[key] != nil
+		m.queue.mu.Unlock()
+		if active {
+			continue
+		}
+		// Reconnecting a workspace must not decrypt the same records in
+		// every tab. This is a bounded display cache only. loadCheckpoint
+		// always checks the encrypted file before any I/O or deletion.
+		t, known := m.recovered[key]
+		if !known {
+			c, e := m.readRecord(key)
+			if e != nil {
+				invalid = e
+				continue
+			}
+			t = c.task()
+			if len(m.recovered) < 256 {
+				m.recovered[key] = t
+			}
+		}
+		if t.owner == s.identity() {
+			tasks = append(tasks, t)
+		}
+	}
+	return tasks, invalid
+}
+
+func (j *job) saveRecord() error {
+	c := j.record
+	if c == nil || !c.valid(j.ID) {
+		return errors.New("断点记录无效")
+	}
+	m := j.s.owner
+	m.records.Lock()
+	defer m.records.Unlock()
+	if !j.Persisted {
+		entries, err := os.ReadDir(m.recordDir())
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if len(entries) >= 256 {
+			return errors.New("未完成传输已达上限，请清理旧断点")
+		}
+	}
+	if err := profiles.WriteConfig(m.recordPath(c.ID), c); err != nil {
+		return fmt.Errorf("加密保存断点失败: %w", err)
+	}
+	delete(m.recovered, j.ID)
+	j.Persisted = true
+	return nil
+}
+func (j *job) forget() error {
+	if !j.Persisted {
+		return nil
+	}
+	m := j.s.owner
+	m.records.Lock()
+	defer m.records.Unlock()
+	if err := os.Remove(m.recordPath(j.ID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	delete(m.recovered, j.ID)
+	j.Persisted = false
+	return nil
+}
+
+// A user cancellation owns a fresh bounded cleanup channel. Never remove a
+// destination, a directory or a symlink. A failed cleanup keeps the record.
+func (j *job) cleanup() error {
+	c := j.record
+	if c == nil {
+		if j.Persisted {
+			return errors.New("无法确认断点所有权")
+		}
+		return nil
+	}
+	if c.Owner != j.s.identity() || !c.valid(j.ID) {
+		return errors.New("断点与当前连接不匹配")
+	}
+	// Persist the user's cancellation intent before remote I/O. A failed
+	// cleanup must not turn into a resumed upload after the next restart.
+	if j.Persisted && !c.Discarding {
+		c.Discarding = true
+		if err := j.saveRecord(); err != nil {
+			return err
+		}
+	}
+	tmp := c.temp()
+	if c.Direction == "download" {
+		st, err := os.Lstat(tmp)
+		if err == nil {
+			if !st.Mode().IsRegular() {
+				return errors.New("临时文件类型发生变化")
+			}
+			err = os.Remove(tmp)
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	} else {
+		ctx, cancel := context.WithTimeout(j.s.ctx, 8*time.Second)
+		defer cancel()
+		fc, err := j.s.openFiles(ctx, true)
+		if err != nil {
+			return err
+		}
+		defer fc.Close()
+		if err = verifyCanonicalPath(ctx, fc.Client, path.Dir(tmp)); err != nil {
+			return err
+		}
+		st, err := fc.Lstat(tmp)
+		if err == nil {
+			if !st.Mode().IsRegular() {
+				return errors.New("临时文件类型发生变化")
+			}
+			err = fc.Remove(tmp)
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return j.forget()
+}

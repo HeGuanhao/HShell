@@ -19,5 +19,8 @@ node_modules/
 .env*
 /connections.json
 /settings.json
+/workspace.json
+/transfers/
+/logs/
 .idea/
 .vscode/

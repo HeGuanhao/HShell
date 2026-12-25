@@ -25,21 +25,35 @@ func overlapsAny(target string, paths []string) bool {
 	return false
 }
 
-// A mutation reserves its paths until the worker has finished, even if its
-// caller has timed out. Never hold jobsMu across slow network calls.
+// Reserve both the final paths and the staging names across all tabs to
+// the same account. The queue mutex is never held across network calls.
 func (s *session) reserveChange(targets ...string) (func(), error) {
-	s.jobsMu.Lock()
-	defer s.jobsMu.Unlock()
-	if len(s.changing) != 0 {
-		return nil, errors.New("请等待上一次文件操作完成")
+	q := &s.owner.queue
+	owner := s.identity()
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for other, paths := range q.changes {
+		if s == other {
+			return nil, errors.New("请等待上一次文件操作完成")
+		}
+		if owner.sameLogin(other.identity()) {
+			for _, p := range paths {
+				if overlapsAny(p, targets) {
+					return nil, errors.New("其他标签正在修改该路径")
+				}
+			}
+		}
 	}
-	for _, j := range s.jobs {
-		if overlapsAny(j.remote, targets) {
+	for _, j := range q.all {
+		if owner.sameLogin(j.owner) && j.overlaps(targets) {
 			return nil, errors.New("选中路径正在传输，请等待传输完成")
 		}
 	}
-	s.changing = targets
-	return func() { s.jobsMu.Lock(); s.changing = nil; s.jobsMu.Unlock() }, nil
+	if q.changes == nil {
+		q.changes = make(map[*session][]string)
+	}
+	q.changes[s] = targets
+	return func() { q.mu.Lock(); delete(q.changes, s); q.mu.Unlock() }, nil
 }
 
 func verifyCanonicalPath(ctx context.Context, c *sftp.Client, dir string) error {
@@ -85,10 +99,11 @@ func (m *Manager) change(id, dir string, e Entry, op func(context.Context, *sftp
 			return false, err
 		}
 		defer unlock()
-		fc, err := s.files()
+		fc, err := s.openFiles(ctx, false)
 		if err != nil {
 			return false, err
 		}
+		defer fc.Close()
 		if err = ctx.Err(); err != nil {
 			return false, err
 		}

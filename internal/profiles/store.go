@@ -24,6 +24,7 @@ type Profile struct {
 	Port       int    `json:"port"`
 	User       string `json:"user"`
 	Auth       string `json:"auth"`
+	JumpID     string `json:"jumpID,omitempty"`
 	KeyPath    string `json:"keyPath"`
 	Encoding   string `json:"encoding"`
 	StartDir   string `json:"startDir"`
@@ -50,9 +51,11 @@ type disk struct {
 }
 
 type Store struct {
-	mu   sync.Mutex
-	path string
-	data disk
+	mu     sync.Mutex
+	path   string
+	data   disk
+	recent *time.Timer
+	dirty  bool
 }
 
 var ErrMissing = errors.New("找不到这条连接记录，请刷新后重试")
@@ -89,10 +92,10 @@ func normalize(p Profile) (Profile, error) {
 	if p.Name == "" {
 		p.Name = p.User + "@" + p.Host
 	}
-	if p.Auth != "password" && p.Auth != "key" {
+	if p.Auth != "password" && p.Auth != "key" && p.Auth != "interactive" && p.Auth != "agent" {
 		return p, errors.New("不支持的登录方式")
 	}
-	if p.Auth == "password" {
+	if p.Auth != "key" {
 		p.KeyPath = ""
 	} else if !filepath.IsAbs(p.KeyPath) {
 		return p, errors.New("请选择本机私钥文件")
@@ -112,7 +115,7 @@ func Load(path string) (*Store, error) {
 	var d disk
 	legacy, err := ReadConfig(path, &d)
 	if err == nil {
-		if d.Version != 1 || d.Profiles == nil || d.Hosts == nil {
+		if (d.Version != 1 && d.Version != 2) || d.Profiles == nil || d.Hosts == nil {
 			return nil, fmt.Errorf("连接文件格式无效，已保留原文件 %s", path)
 		}
 		ids := map[string]bool{}
@@ -125,7 +128,11 @@ func Load(path string) (*Store, error) {
 			p.Remembered = len(row.Protected) > 0
 			d.Profiles[i].Profile = p
 		}
-		if legacy {
+		if err = validateRoutes(d.Profiles); err != nil {
+			return nil, err
+		}
+		if legacy || d.Version != bookVersion(d.Profiles) {
+			d.Version = bookVersion(d.Profiles)
 			if err = WriteConfig(path, d); err != nil {
 				return nil, fmt.Errorf("无法加密旧连接记录，已保留原文件: %w", err)
 			}
@@ -138,13 +145,31 @@ func Load(path string) (*Store, error) {
 	return &Store{path: path, data: d}, nil
 }
 
+// Older clients must never silently ignore a jump host and dial a target
+// directly. Keep the v1 schema for users who only store legacy login types.
+// The outer Windows DPAPI envelope is unchanged.
+func bookVersion(rows []saved) int {
+	for _, p := range rows {
+		if p.JumpID != "" || p.Auth == "interactive" || p.Auth == "agent" {
+			return 2
+		}
+	}
+	return 1
+}
+
 // Mutations use a copy so a failed flush leaves both the live book and the
 // last successfully committed file intact.
 func (s *Store) commit(d disk) error {
+	d.Version = bookVersion(d.Profiles)
 	if err := WriteConfig(s.path, d); err != nil {
 		return err
 	}
 	s.data = d
+	s.dirty = false
+	if s.recent != nil {
+		s.recent.Stop()
+		s.recent = nil
+	}
 	return nil
 }
 
@@ -172,13 +197,17 @@ func (s *Store) index(id string) int {
 }
 
 func sameLogin(a, b Profile) bool {
-	return a.Address() == b.Address() && a.User == b.User && a.Auth == b.Auth && a.KeyPath == b.KeyPath
+	return a.Address() == b.Address() && a.User == b.User && a.Auth == b.Auth && a.KeyPath == b.KeyPath && a.JumpID == b.JumpID
 }
 
 func (s *Store) Save(in Draft) (Profile, error) {
 	p, err := normalize(in.Profile)
 	if err != nil {
 		return Profile{}, err
+	}
+	if p.Auth == "agent" || p.Auth == "interactive" {
+		in.Secret = ""
+		in.Remember = false
 	}
 	if len(in.Secret) > 65536 {
 		return Profile{}, errors.New("密码或口令过长")
@@ -220,6 +249,9 @@ func (s *Store) Save(in Draft) (Profile, error) {
 	} else {
 		d.Profiles[i] = row
 	}
+	if err := validateRoutes(d.Profiles); err != nil {
+		return Profile{}, err
+	}
 	if err := s.commit(d); err != nil {
 		return Profile{}, err
 	}
@@ -227,6 +259,10 @@ func (s *Store) Save(in Draft) (Profile, error) {
 }
 
 func (s *Store) Resolve(id, secret string) (Profile, string, error) {
+	return s.resolve(id, secret, false)
+}
+func (s *Store) ResolveHop(id string) (Profile, string, error) { return s.resolve(id, "", true) }
+func (s *Store) resolve(id, secret string, allowPrompt bool) (Profile, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	i := s.index(id)
@@ -242,7 +278,7 @@ func (s *Store) Resolve(id, secret string) (Profile, string, error) {
 		secret = string(b)
 		clear(b)
 	}
-	if row.Auth == "password" && secret == "" {
+	if !allowPrompt && row.Auth == "password" && secret == "" {
 		return Profile{}, "", errors.New("请先输入登录密码")
 	}
 	return row.Profile, secret, nil
@@ -257,6 +293,9 @@ func (s *Store) Delete(id string) error {
 	}
 	d := s.data
 	d.Profiles = slices.Delete(slices.Clone(d.Profiles), i, i+1)
+	if err := validateRoutes(d.Profiles); err != nil {
+		return errors.New("该连接仍被用作跳板机，请先修改依赖它的连接")
+	}
 	return s.commit(d)
 }
 
@@ -272,6 +311,39 @@ func (s *Store) Touch(p Profile) error {
 	d.Profiles[i].LastUsed = time.Now().UnixMilli()
 	return s.commit(d)
 }
+
+// RecordUse is the only delayed mutation. Credentials and trust changes
+// still synchronously commit the complete book, including outstanding times.
+func (s *Store) RecordUse(p Profile, warn func(error)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.index(p.ID)
+	if i < 0 || !sameLogin(s.data.Profiles[i].Profile, p) {
+		return
+	}
+	s.data.Profiles[i].LastUsed = time.Now().UnixMilli()
+	s.dirty = true
+	if s.recent == nil {
+		s.recent = time.AfterFunc(1500*time.Millisecond, func() {
+			if err := s.FlushRecent(); err != nil && warn != nil {
+				warn(err)
+			}
+		})
+	}
+}
+func (s *Store) FlushRecent() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.dirty {
+		return nil
+	}
+	if s.recent != nil {
+		s.recent.Stop()
+		s.recent = nil
+	}
+	return s.commit(s.data)
+}
+func (s *Store) Directory() string { return filepath.Dir(s.path) }
 
 func (s *Store) Fingerprint(address string) string {
 	s.mu.Lock()

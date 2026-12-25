@@ -164,10 +164,11 @@ func TestArchiveCancellationAndChangedTarget(t *testing.T) {
 		}
 	}()
 	e := lookupEntry(t, f, dir, "readme.txt")
-	c, err := f.m.get("tab").files()
+	c, err := f.m.get("tab").openFiles(t.Context(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer c.Close()
 	if _, err = readPrefix(t.Context(), c.Client, dir+"/"+e.Name, e.Size-1, e.Size-1); err == nil {
 		t.Fatal("ignored a newly appended byte")
 	}

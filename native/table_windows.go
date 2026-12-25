@@ -168,7 +168,7 @@ func (a *desktop) drawTable(r rect) {
 		case f.error != "":
 			msg = f.error + " · 点击打开主目录"
 			a.area("file-retry", body, msg, func() { a.loadFiles(".", "go") })
-		case f.loading:
+		case f.loading || f.filtering:
 			msg = "正在读取目录…"
 		case a.value("filter") != "":
 			msg = "未找到匹配文件"
@@ -232,11 +232,11 @@ func (a *desktop) drawTransfers(r rect) {
 	a.loc.transfers = r
 	level := c.clip(r)
 	defer c.restore(level)
-	c.text(rect{r.x + 15, r.y, r.w - 180, 35}, "本次运行的传输记录", 12, normal, label, left)
+	c.text(rect{r.x + 15, r.y, r.w - 180, 35}, "传输任务与可恢复的断点", 12, normal, label, left)
 	a.link("clear-jobs", rect{r.right() - 131, r.y + 2, 127, 29}, "清除已结束", "Brush", label, func() {
 		out := a.transfers[:0]
 		for _, j := range a.transfers {
-			if j.busy() {
+			if j.busy() || j.Persisted {
 				out = append(out, j)
 			}
 		}
@@ -264,10 +264,10 @@ func (a *desktop) drawTransfers(r rect) {
 			icon = "FileArchive"
 		}
 		c.symbol(rect{r.x + 15, y + 17, 18, 18}, icon, color)
-		w := r.w * 39 / 100
+		w := r.w * 34 / 100
 		c.text(rect{r.x + 45, y + 3, w - 53, 23}, j.Name, 13, bold, textColor, left)
 		c.text(rect{r.x + 45, y + 26, w - 53, 21}, j.host+" · "+j.Remote, 11, normal, dim, left)
-		length := r.w * 28 / 100
+		length := r.w * 23 / 100
 		amount := pretty(j.Completed) + " / " + pretty(j.Total)
 		if j.Direction == "archive" {
 			amount = "已打包 " + pretty(j.Completed)
@@ -295,18 +295,54 @@ func (a *desktop) drawTransfers(r rect) {
 			}
 		case "queued":
 			status = "排队中"
-		case "failed":
+		case "paused":
+			status = "已暂停"
+			color = label
+		case "unknown":
+			status = "提交待核对"
+			color = red
+		case "failed", "cleanup":
 			status = j.Message
 			color = red
 		case "cancelled":
 			status = "已取消"
 			color = dim
 		}
+		if j.Step != "" {
+			status = j.Step
+		}
 		c.fill(rect{bar.x, bar.y, done, bar.h}, color)
-		c.text(rect{bar.right() + 24, y, r.right() - bar.right() - 69, 52}, status, 12, normal, color, left)
-		a.area("job-"+j.ID, row.cut(r), status+" · "+j.Local+" ↔ "+j.Remote, nil)
-		if j.busy() {
-			a.tool("cancel-"+j.ID, rect{r.right() - 41, y + 12, 28, 28}, "X", "取消传输", red, func() { a.remote.Cancel(j.tab, j.ID) })
+		c.text(rect{bar.right() + 24, y, r.right() - bar.right() - 123, 52}, status, 12, normal, color, left)
+		tip := status
+		if j.Message != "" && tip != j.Message {
+			tip += " · " + j.Message
+		}
+		a.area("job-"+j.ID, row.cut(r), tip+" · "+j.Local+" ↔ "+j.Remote, nil)
+		action := rect{r.right() - 90, y + 12, 46, 28}
+		cancel := rect{r.right() - 41, y + 12, 28, 28}
+		if j.busy() && j.Step != "等待清理" && j.Step != "安全提交" {
+			if j.Direction != "archive" {
+				a.link("pause-"+j.ID, action, "暂停", "", blue, func() { go a.remote.Pause(j.tab, j.ID) })
+			}
+			a.tool("cancel-"+j.ID, cancel, "X", "取消传输并清理断点", red, func() {
+				if !j.Persisted || a.confirm("取消传输", "取消「"+j.Name+"」并清理断点？若想稍后继续，请选择暂停。") {
+					go a.remote.Cancel(j.tab, j.ID)
+				}
+			})
+		} else if j.State == "cleanup" && j.Persisted {
+			a.link("discard-"+j.ID, action, "清理", "", red, func() { a.retryTransfer(j, true) })
+		} else if j.CanResume() {
+			title := "继续"
+			if j.State == "failed" {
+				title = "重试"
+			}
+			if j.State == "unknown" {
+				title = "核验"
+			}
+			a.link("resume-"+j.ID, action, title, "", blue, func() { a.retryTransfer(j, false) })
+			if j.Persisted {
+				a.tool("discard-"+j.ID, cancel, "Trash2", "取消并清理临时文件", red, func() { a.retryTransfer(j, true) })
+			}
 		}
 	}
 	a.scrollMark(body, len(a.transfers), visible, f.tasksScroll)

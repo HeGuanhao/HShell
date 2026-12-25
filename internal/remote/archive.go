@@ -73,7 +73,7 @@ func (j *job) archive(c *sftp.Client) error {
 	if z.skipped > 0 {
 		j.Message = fmt.Sprintf("已跳过 %d 个链接或特殊文件", z.skipped)
 	}
-	return os.Rename(dest.Name(), j.Local)
+	return installNew(dest.Name(), j.Local)
 }
 
 func archiveNameOK(s string) bool {

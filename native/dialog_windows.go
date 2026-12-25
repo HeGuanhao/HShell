@@ -15,7 +15,13 @@ import (
 //go:embed assets/THIRD_PARTY_NOTICES.txt
 var notices string
 
+type authQuestion struct {
+	id string
+	q  remote.Question
+}
+
 type popup struct {
+	question                             authQuestion
 	action                               tabAction
 	kind, title, icon                    string
 	source                               profiles.Profile
@@ -66,6 +72,10 @@ func (a *desktop) dismissOrBack() {
 		return
 	}
 	if a.modal.busy && (a.modal.kind == "delete-file" || a.modal.kind == "permissions" || a.modal.doc != nil || a.modal.kind == "name") {
+		return
+	}
+	if a.modal.kind == "question" {
+		a.respond(false)
 		return
 	}
 	if a.modal.kind == "trust" {
@@ -144,6 +154,11 @@ func (a *desktop) nextChallenge() {
 		return
 	}
 	if len(a.queues) == 0 {
+		if len(a.questions) > 0 {
+			q := a.questions[0]
+			a.display(&popup{kind: "question", title: "SSH 交互式认证", icon: "KeyRound", question: q}, "secret")
+			return
+		}
 		for _, t := range a.tabs {
 			if p := t.prompt; p != nil {
 				t.prompt = nil
@@ -160,7 +175,24 @@ func (a *desktop) nextChallenge() {
 	}
 	a.display(&popup{kind: "trust", title: title, icon: icon, challenge: q}, "terminal")
 }
+func (a *desktop) respond(ok bool) {
+	d := a.modal
+	if d == nil || d.kind != "question" {
+		return
+	}
+	q := d.question
+	value := ""
+	if ok {
+		value = a.value("secret")
+	}
+	a.discardChallenge(q.id)
+	a.warn(a.remote.Respond(q.id, q.q.Token, value, ok))
+}
 func (a *desktop) discardChallenge(id string) {
+	a.questions = slices.DeleteFunc(a.questions, func(v authQuestion) bool { return v.id == id })
+	if d := a.modal; d != nil && d.kind == "question" && d.question.id == id {
+		a.dismiss()
+	}
 	a.queues = slices.DeleteFunc(a.queues, func(v challenge) bool { return v.id == id })
 	if d := a.modal; d != nil && d.kind == "trust" && d.challenge.id == id {
 		a.dismiss()
@@ -184,6 +216,26 @@ func (a *desktop) submitDialog(launch bool) {
 		return
 	}
 	switch d.kind {
+	case "favorite", "workspace":
+		a.warn(a.saveLibraryDialog(d))
+	case "argument":
+		a.warn(a.fillCommand(d.tab, d.dir, a.value("filename")))
+	case "forward":
+		a.warn(a.addForward(d.tab))
+	case "log":
+		a.dismiss()
+	case "keywords":
+		if d.tab != a.active {
+			a.dismiss()
+			return
+		}
+		if err := d.tab.setKeywords(a.value("filename")); err != nil {
+			a.warn(err)
+			return
+		}
+		a.dismiss()
+	case "question":
+		a.respond(true)
 	case "credential":
 		secret := a.value("secret")
 		if secret == "" {
@@ -297,6 +349,12 @@ func (a *desktop) drawDialog() {
 	d, c := a.modal, &a.c
 	width, height := 510, 488
 	switch d.kind {
+	case "favorite", "forward":
+		width, height = 564, 330
+	case "argument":
+		width, height = 542, 265
+	case "workspace", "keywords":
+		width, height = 526, 236
 	case "about":
 		width, height = 638, min(516, a.h-18)
 	case "manager":
@@ -307,6 +365,8 @@ func (a *desktop) drawDialog() {
 		}
 	case "session":
 		width, height = 462, 225
+	case "question":
+		width, height = 548, 296
 	case "credential":
 		width, height = 416, 221
 	case "document":
@@ -328,7 +388,7 @@ func (a *desktop) drawDialog() {
 		}
 	case "shortcuts":
 		width, height = 790, 486
-	case "notices", "history":
+	case "notices", "history", "log":
 		width, height = 774, min(610, a.h-28)
 	}
 	w, h := min(a.w-30, width), min(a.h-12, height)
@@ -395,6 +455,18 @@ func (a *desktop) drawDialog() {
 		return
 	case "edit":
 		a.drawEditor(body)
+	case "forward", "favorite", "argument", "workspace":
+		a.drawAction(d, body)
+	case "question":
+		q := d.question.q
+		c.text(rect{body.x, body.y, body.w, 23}, q.User+"@"+q.Address, 14, mono, blue, left)
+		info := q.Instruction
+		if info == "" {
+			info = "仅发送给以上服务器，本次回答不会保存。"
+		}
+		c.text(rect{body.x, body.y + 29, body.w, 22}, info, 12, normal, label, left)
+		c.text(rect{body.x, body.y + 59, body.w, 23}, q.Prompt, 14, bold, textColor, left)
+		a.lineField(rect{body.x, body.y + 93, body.w, 54}, "secret", "本次回答", "", "输入后按 Enter 继续", true)
 	case "credential":
 		c.text(rect{body.x, body.y, body.w, 23}, login(d.source), 14, mono, blue, left)
 		a.secretField(rect{body.x, body.y + 31, body.w, 57}, "仅用于本次连接")
@@ -406,6 +478,15 @@ func (a *desktop) drawDialog() {
 		a.drawTrust(body)
 	case "shortcuts":
 		a.drawShortcuts(body)
+	case "keywords":
+		a.lineField(rect{body.x, body.y, body.w, 55}, "filename", "用逗号分隔，最多 8 项", d.old, "例如 error, warn, ready", false)
+		c.text(rect{body.x, body.y + 69, body.w, 23}, "忽略大小写，仅扫描可见区域。清空后确定即可关闭。", 12, normal, label, left)
+	case "log":
+		if d.busy {
+			c.text(body, "正在解密日志…", 13, normal, label, center)
+		} else {
+			a.field("notices", body.pad(0, 5), d.dir, "", textColor, white, mono, 13, false)
+		}
 	case "notices", "history":
 		initial := ""
 		if a.fields["notices"] == nil {
@@ -460,6 +541,16 @@ func (a *desktop) drawDialog() {
 		return
 	}
 	caption := "确定"
+	switch d.kind {
+	case "argument":
+		caption = "填入"
+	case "workspace", "favorite":
+		caption = "保存"
+	case "forward":
+		caption = "开启"
+	case "question":
+		caption = "继续"
+	}
 	size := 78
 	if d.kind == "session" {
 		caption = d.title
@@ -606,12 +697,11 @@ func (a *desktop) drawEditor(r rect) {
 	a.lineField(rect{x + w - 102, y, 102, 54}, "port", "端口", strconv.Itoa(p.Port), "22", false)
 	y += step
 	a.lineField(rect{x, y, half, 54}, "user", "用户名", p.User, "登录用户名", false)
-	auth := "密码"
-	if d.auth == "key" {
-		auth = "SSH 私钥"
-	}
-	a.selectBox(rect{x + half + 16, y, half, 54}, "auth", "认证方式", auth, []string{"密码", "SSH 私钥"}, func(i int) {
-		method := []string{"password", "key"}[i]
+	authTypes := []string{"password", "key", "interactive", "agent"}
+	authLabels := []string{"密码", "SSH 私钥", "交互式认证 / MFA", "Windows OpenSSH Agent"}
+	auth := authLabels[max(0, slices.Index(authTypes, d.auth))]
+	a.selectBox(rect{x + half + 16, y, half, 54}, "auth", "认证方式", auth, authLabels, func(i int) {
+		method := authTypes[i]
 		if method != d.auth {
 			d.auth = method
 			a.set("secret", "")
@@ -628,27 +718,37 @@ func (a *desktop) drawEditor(r rect) {
 		})
 		y += step
 	}
-	ph := "输入登录密码"
-	if d.auth == "key" {
-		ph = "未加密的私钥可留空"
+	if d.auth == "agent" || d.auth == "interactive" {
+		info := "连接时按服务器提示进行验证，回答不保存。"
+		if d.auth == "agent" {
+			info = "使用本机 OpenSSH Agent 中的密钥，不转发 Agent。"
+		}
+		a.c.box(row(), rail, border, 5)
+		a.c.text(row().pad(12, 3), info, 12, normal, label, left)
+		y += step + 26
+	} else {
+		ph := "输入登录密码"
+		if d.auth == "key" {
+			ph = "未加密的私钥可留空"
+		}
+		if p.Remembered && d.remember {
+			ph = "已保存，留空可保留原值"
+		}
+		a.secretField(row(), ph)
+		y += step
+		title := "记住密码"
+		if d.auth == "key" {
+			title = "记住私钥口令"
+		}
+		a.check("remember", rect{x, y, 146, 22}, title, &d.remember)
+		a.c.symbol(rect{x + w - 184, y + 4, 14, 14}, "LockKeyhole", dim)
+		note := "使用当前 Windows 账户加密"
+		if p.Remembered && !d.remember {
+			note = "保存后将清除原有凭据"
+		}
+		a.c.text(rect{x + w - 165, y, 165, 22}, note, 12, normal, dim, right)
+		y += 26
 	}
-	if p.Remembered && d.remember {
-		ph = "已保存，留空可保留原值"
-	}
-	a.secretField(row(), ph)
-	y += step
-	title := "记住密码"
-	if d.auth == "key" {
-		title = "记住私钥口令"
-	}
-	a.check("remember", rect{x, y, 146, 22}, title, &d.remember)
-	a.c.symbol(rect{x + w - 184, y + 4, 14, 14}, "LockKeyhole", dim)
-	note := "使用当前 Windows 账户加密"
-	if p.Remembered && !d.remember {
-		note = "保存后将清除原有凭据"
-	}
-	a.c.text(rect{x + w - 165, y, 165, 22}, note, 12, normal, dim, right)
-	y += 26
 	encoding := "UTF-8"
 	if d.encoding == "gb18030" {
 		encoding = "GB18030 / GBK"
@@ -656,7 +756,19 @@ func (a *desktop) drawEditor(r rect) {
 	a.selectBox(rect{x, y, half, 54}, "encoding", "终端编码", encoding, []string{"UTF-8", "GB18030 / GBK"}, func(i int) { d.encoding = []string{"utf-8", "gb18030"}[i] })
 	a.lineField(rect{x + half + 16, y, half, 54}, "group", "分组", p.Group, "可选，如开发环境", false)
 	y += step
-	a.lineField(row(), "dir", "SFTP 初始目录", p.StartDir, "默认为用户主目录", false)
+	a.lineField(rect{x, y, half, 54}, "dir", "SFTP 初始目录", p.StartDir, "默认为用户主目录", false)
+	ids, names := []string{""}, []string{"直连"}
+	for _, other := range a.profiles {
+		if other.ID != p.ID {
+			ids = append(ids, other.ID)
+			names = append(names, strings.ReplaceAll(other.Name+" · "+other.Address(), "&", "&&"))
+		}
+	}
+	value := "记录已删除"
+	if idx := slices.Index(ids, p.JumpID); idx >= 0 {
+		value = names[idx]
+	}
+	a.selectBox(rect{x + half + 16, y, half, 54}, "jump", "SSH 跳板机", value, names, func(i int) { d.source.JumpID = ids[i] })
 }
 func (a *desktop) drawTrust(r rect) {
 	c, d := &a.c, a.modal

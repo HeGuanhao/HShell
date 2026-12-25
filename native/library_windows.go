@@ -112,6 +112,7 @@ func (a *desktop) drawShortcuts(r rect) {
 			{"下一处 / 上一处", "F3 / Shift+F3"},
 			{"命令输入栏", ""},
 			{"聚焦输入栏", "Ctrl+Shift+L"},
+			{"快捷命令与模板", "Ctrl+Shift+K"},
 			{"上一条 / 下一条", "↑ / ↓"},
 			{"发送命令 / 返回终端", "Enter / Esc"},
 		},

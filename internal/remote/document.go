@@ -226,7 +226,7 @@ func (m *Manager) SaveDocument(id, dir string, d Document, text string) error {
 			return errors.New("带特殊权限的文件仅支持预览")
 		}
 		tmp := path.Join(dir, ".hshell-edit-"+rand.Text()+".part")
-		f, err := c.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+		f, err := c.OpenFileMode(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			return fmt.Errorf("无法在此目录创建临时文件: %w", err)
 		}

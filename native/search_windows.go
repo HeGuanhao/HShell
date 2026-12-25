@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf16"
 
@@ -14,6 +15,7 @@ const maxQuery = 128
 type searchHit struct{ from, to uv.Position }
 
 type terminalSearch struct {
+	pending                        *searchCursor
 	query                          string
 	fuzzy                          bool
 	needle                         []rune
@@ -26,6 +28,7 @@ type terminalSearch struct {
 }
 
 func (s *terminalSearch) invalidate() {
+	s.pending = nil
 	s.valid = false
 	s.total, s.index = 0, 0
 	s.chosen = false
@@ -56,67 +59,81 @@ func (s *terminalSearch) set(q string, fuzzy bool) {
 // Only the viewport is scanned as the user types. A full scrollback scan is
 // explicit (Enter or F3) and uses a bounded ring of cell positions instead of
 // retaining a result object for every occurrence in a large stream of logs.
+type searchCursor struct {
+	positions [maxQuery]uv.Position
+	k, head   int
+}
+
 func (t *sessionTab) scan(lo, hi int, visit func(searchHit, []uv.Position)) {
-	s, e := &t.search, t.term
-	q := s.needle
-	if e == nil || len(q) == 0 {
+	if t.term == nil || len(t.search.needle) == 0 {
 		return
 	}
-	w := e.Width()
-	var positions [maxQuery]uv.Position
-	k, head := 0, 0
+	var cur searchCursor
 	for y := lo; y <= hi; y++ {
-		for x := 0; x < w; {
-			cell := t.cell(x, y)
-			width, content := 1, " "
-			if cell != nil {
-				width = max(cell.Width, 1)
-				if cell.Style.Attrs&uv.AttrConceal != 0 {
-					k = 0
-					x += width
-					continue
-				}
-				if cell.Width == 0 {
-					x++
-					continue
-				}
-				if cell.Content != "" {
-					content = cell.Content
-				}
-			}
-			for _, ch := range content {
-				ch = unicode.ToLower(ch)
-				if s.fuzzy {
-					if q[k] != ch {
-						if k == 1 && q[0] == ch {
-							positions[0] = uv.Pos(x, y)
-						}
-						continue
-					}
-					head = k
-				} else {
-					for k > 0 && q[k] != ch {
-						k = s.prefix[k-1]
-					}
-				}
-				positions[head] = uv.Pos(x, y)
-				head = (head + 1) % len(q)
-				if q[k] == ch {
-					k++
-				}
-				if k == len(q) {
-					visit(searchHit{positions[head], uv.Pos(x+width-1, y)}, positions[:len(q)])
-					k = 0
-				}
-			}
-			x += width
-		}
-		// A soft wrap belongs to the same logical line. Never bridge two
-		// different commands just because one is directly under the other.
-		if k > 0 && y < hi && strings.ContainsRune(e.Text(uv.Pos(w-1, y), uv.Pos(0, y+1)), '\n') {
-			k = 0
-		}
+		line, wrap := t.term.ReadRow(y)
+		cur.line(&t.search, t.term.Width(), y, line, wrap, visit)
 	}
+}
+
+func (cur *searchCursor) line(s *terminalSearch, w, y int, line uv.Line, wrap bool, visit func(searchHit, []uv.Position)) {
+	q := s.needle
+	positions := &cur.positions
+	k, head := cur.k, cur.head
+	for x := 0; x < w; {
+		var cell *uv.Cell
+		if x < len(line) {
+			cell = &line[x]
+		}
+		width, content := 1, " "
+		if cell != nil {
+			width = max(cell.Width, 1)
+			if cell.Style.Attrs&uv.AttrConceal != 0 {
+				k = 0
+				x += width
+				continue
+			}
+			if cell.Width == 0 {
+				x++
+				continue
+			}
+			if cell.Content != "" {
+				content = cell.Content
+			}
+		}
+		for _, ch := range content {
+			ch = unicode.ToLower(ch)
+			if s.fuzzy {
+				if q[k] != ch {
+					if k == 1 && q[0] == ch {
+						positions[0] = uv.Pos(x, y)
+					}
+					continue
+				}
+				head = k
+			} else {
+				for k > 0 && q[k] != ch {
+					k = s.prefix[k-1]
+				}
+			}
+			positions[head] = uv.Pos(x, y)
+			head = (head + 1) % len(q)
+			if q[k] == ch {
+				k++
+			}
+			if k == len(q) {
+				visit(searchHit{positions[head], uv.Pos(x+width-1, y)}, positions[:len(q)])
+				k = 0
+			}
+		}
+		x += width
+	}
+
+	// Preserve a partial match only across a soft wrap, including when
+	// the next row is processed on a later window message.
+	if !wrap {
+		k = 0
+	}
+	cur.k, cur.head = k, head
 }
 
 func (t *sessionTab) visibleMatches() []byte {
@@ -209,35 +226,80 @@ func (a *desktop) find(step int) {
 	}
 	var first, last, next searchHit
 	count, idx := 0, 0
-	t.scan(from, e.Height()-1, func(hit searchHit, _ []uv.Position) {
+	chosen, current := s.chosen, s.current
+	added := e.AddedRows()
+	visit := func(hit searchHit, _ []uv.Position) {
 		count++
 		if count == 1 {
 			first = hit
 		}
 		last = hit
 		if step < 0 {
-			if s.chosen && before(hit.from, s.current.from) || !s.chosen && hit.from.Y <= bottom {
+			if chosen && before(hit.from, current.from) || !chosen && hit.from.Y <= bottom {
 				next, idx = hit, count
 			}
-		} else if idx == 0 && (s.chosen && before(s.current.from, hit.from) || !s.chosen && hit.to.Y >= top) {
+		} else if idx == 0 && (chosen && before(current.from, hit.from) || !chosen && hit.to.Y >= top) {
 			next, idx = hit, count
 		}
-	})
-	if idx == 0 && count > 0 {
-		if step < 0 {
-			next, idx = last, count
-		} else {
-			next, idx = first, 1
+	}
+	cur := new(searchCursor)
+	s.pending = cur
+	done := func() {
+		s.pending = nil
+		if idx == 0 && count > 0 {
+			if step < 0 {
+				next, idx = last, count
+			} else {
+				next, idx = first, 1
+			}
 		}
+		if idx != 0 && !e.IsAltScreen() {
+			shift := int(e.AddedRows() - added)
+			next.from.Y -= shift
+			next.to.Y -= shift
+			if next.from.Y < -e.ScrollbackLen() {
+				s.invalidate()
+				a.invalidate()
+				return
+			}
+		}
+		s.chosen, s.current, s.index, s.total, s.valid = idx > 0, next, idx, count, false
+		if count == 0 {
+			s.total = -1
+		}
+		if idx != 0 && (next.from.Y < top || next.to.Y > bottom) {
+			e.SetScrollOffset(max(0, e.Height()/3-next.from.Y))
+		}
+		a.invalidate()
 	}
-	s.chosen, s.current, s.index, s.total, s.valid = idx > 0, next, idx, count, false
-	if count == 0 {
-		s.total = -1
+
+	if (e.Height()-from)*e.Width() <= 60000 {
+		t.scan(from, e.Height()-1, visit)
+		done()
+		return
 	}
-	if idx != 0 && (next.from.Y < top || next.to.Y > bottom) {
-		e.SetScrollOffset(max(0, e.Height()/3-next.from.Y))
+	width, height := e.Width(), e.Height()
+	snapshot := e.SnapshotForSearch()
+	scratch := make(uv.Line, width)
+	y := from
+	var slice func()
+	slice = func() {
+		if a.active != t || !t.finding || s.pending != cur || t.term != e {
+			return
+		}
+		deadline := time.Now().Add(2 * time.Millisecond)
+		for y < height {
+			line, wrap := snapshot.Row(y, scratch)
+			cur.line(s, width, y, line, wrap, visit)
+			y++
+			if y%8 == 0 && time.Now().After(deadline) {
+				a.yieldWork(slice)
+				return
+			}
+		}
+		done()
 	}
-	a.invalidate()
+	slice()
 }
 
 func (a *desktop) drawFind(r rect, p palette) {
@@ -262,6 +324,8 @@ func (a *desktop) drawFind(r rect, p palette) {
 	status := ""
 	if s.query != "" {
 		switch {
+		case s.pending != nil:
+			status = "查找中…"
 		case s.chosen && s.total > 0:
 			status = fmt.Sprintf("%d/%d", s.index, s.total)
 		case s.valid && s.total < 0:

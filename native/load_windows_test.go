@@ -178,9 +178,13 @@ func TestSessionChurn(t *testing.T) {
 		// Go may grow its pool of OS threads under load. Log early samples too.
 		if cycle == min(n, 50, max(5, n/2)) {
 			base = z.metric("warm")
+			t.Logf("warm handle types %v", handleHistogram())
 		}
 		if (i+1)%50 == 0 || i < 49 && (i+1)%10 == 0 {
 			z.metric(fmt.Sprint("cycle=", i+1))
+			if cycle%250 == 0 {
+				t.Logf("cycle=%d handle types %v", cycle, handleHistogram())
+			}
 		}
 		z.drain()
 	}
@@ -192,6 +196,7 @@ func TestSessionChurn(t *testing.T) {
 		t.Fatal("SSH sessions still alive")
 	}
 	final := z.metric("finished")
+	t.Logf("final handle types %v", handleHistogram())
 	if final.goroutines > base.goroutines+10 || final.gdi > base.gdi+4 || final.objects > base.objects+4 || final.handles > base.handles+24 || final.heap > base.heap+12 {
 		t.Fatalf("unexpected resource growth: warm %s, final %s", base, final)
 	}

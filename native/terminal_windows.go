@@ -63,7 +63,9 @@ func (a *desktop) toggleNumbers() {
 	a.resizeTerminal()
 }
 func (a *desktop) cellCount() (int, int) {
-	r := a.loc.term
+	return a.rowsCols(a.loc.term)
+}
+func (a *desktop) rowsCols(r rect) (int, int) {
 	if r.w == 0 {
 		return 120, 24
 	}
@@ -71,11 +73,19 @@ func (a *desktop) cellCount() (int, int) {
 	return clamp((r.w-28-a.gutter())/w, 12, 600), clamp((r.h-58)/h, 2, 250)
 }
 func (a *desktop) resizeTerminal() {
-	t := a.active
+	if len(a.views) > 0 {
+		for _, v := range a.views {
+			a.resizeOne(v.tab, v.content)
+		}
+		return
+	}
+	a.resizeOne(a.active, a.loc.term)
+}
+func (a *desktop) resizeOne(t *sessionTab, r rect) {
 	if t == nil || t.term == nil || a.hidden {
 		return
 	}
-	cols, rows := a.cellCount()
+	cols, rows := a.rowsCols(r)
 	if t.term.Width() != cols || t.term.Height() != rows {
 		t.clearSelection()
 		t.term.Resize(cols, rows)
@@ -214,11 +224,12 @@ func (a *desktop) drawCells(t *sessionTab, p palette, r rect) {
 	x0, y0 := r.x+14+a.gutter(), r.y+10
 	pos := e.CursorPosition()
 	offset := e.ScrollOffset()
+	keymarks := t.highlight()
 	var highlights []byte
 	if t.finding {
 		highlights = t.visibleMatches()
 	}
-	showCursor := offset == 0 && t.online() && !e.CursorHidden() && a.modal == nil
+	showCursor := t == a.active && offset == 0 && t.online() && !e.CursorHidden() && a.modal == nil
 	if a.prefs.LineNumbers {
 		g := a.gutter()
 		c.fill(rect{r.x, r.y, g + 4, r.h - 45}, p.bar)
@@ -300,6 +311,16 @@ func (a *desktop) drawCells(t *sessionTab, p palette, r rect) {
 				}
 				if st.Underline != uv.UnderlineNone {
 					s.style |= underline
+				}
+			}
+			if len(keymarks) > 0 {
+				switch keymarks[row*e.Width()+col] {
+				case 1:
+					s.fg, s.bg = 0x461b21, 0xffada8
+				case 2:
+					s.fg, s.bg = 0x312707, 0xffde77
+				case 3:
+					s.fg, s.bg = 0x082f2d, 0x7fe0ce
 				}
 			}
 			if len(highlights) > 0 {
@@ -385,6 +406,14 @@ func (a *desktop) drawTerminal(r rect) {
 		return
 	}
 	a.drawOutput(r, p)
+	a.drawCommandBar(r)
+}
+func (a *desktop) drawCommandBar(r rect) {
+	t, c, p := a.active, &a.c, schemes[a.prefs.Theme]
+	if t.state == "opening" {
+		a.button("cancel-connection", rect{r.x + r.w/2 - 53, r.bottom() - 40, 106, 32}, "取消连接", "", false, func() { a.closeTab(t, false) })
+		return
+	}
 	box := rect{r.x + 12, r.bottom() - 43, r.w - 24, 34}
 	a.loc.command = box
 	c.box(box, p.bar, p.edge, 6)
@@ -415,6 +444,9 @@ func (a *desktop) drawTerminal(r rect) {
 		a.field("command", rect{box.x + 35, box.y + 8, x - box.x - 39, 19}, t.draft, "输入命令，Enter 发送，↑ ↓ 查看历史，Esc 返回终端", p.fg, p.bar, mono, 14, false)
 	}
 	if t.finding {
+		if a.loc.term.w >= 345 {
+			r = a.loc.term
+		}
 		a.drawFind(r, p)
 	}
 }

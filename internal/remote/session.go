@@ -35,18 +35,23 @@ type HostCheck struct {
 }
 
 type Manager struct {
-	mu       sync.RWMutex
-	sessions map[string]*session
-	closing  bool
-	wg       sync.WaitGroup
-	book     *profiles.Store
-	emit     func(Event)
-	slots    chan struct{}
+	mu         sync.RWMutex
+	sessions   map[string]*session
+	closing    bool
+	wg         sync.WaitGroup
+	book       *profiles.Store
+	emit       func(Event)
+	slots      chan struct{}
+	handshakes chan struct{}
+	queue      transferPool
+	records    sync.Mutex
+	recovered  map[string]Transfer // protected by records; always revalidate on resume
 }
 
 type session struct {
 	id          string
 	profile     profiles.Profile
+	fingerprint string
 	owner       *Manager
 	ctx         context.Context
 	cancel      context.CancelCauseFunc
@@ -54,6 +59,9 @@ type session struct {
 	fileSlots   chan struct{}
 	answer      chan bool
 	pending     atomic.Bool
+	questionMu  sync.Mutex
+	token       string
+	reply       chan answer
 	client      *ssh.Client
 	shell       *ssh.Session
 	stdin       io.WriteCloser
@@ -64,11 +72,8 @@ type session struct {
 	outstanding chan struct{}
 	monitoring  atomic.Bool
 	previous    *rawSample
-	fileMu      sync.Mutex
-	fileClient  *fileChannel
-	jobsMu      sync.Mutex
-	jobs        map[string]activeTransfer
-	changing    []string
+	streamSlots chan struct{}
+	forward     forwarding
 }
 
 var (
@@ -78,7 +83,7 @@ var (
 )
 
 func New(book *profiles.Store, emit func(Event)) *Manager {
-	return &Manager{book: book, emit: emit, sessions: make(map[string]*session), slots: make(chan struct{}, 3)}
+	return &Manager{book: book, emit: emit, sessions: make(map[string]*session), slots: make(chan struct{}, 3), handshakes: make(chan struct{}, 5)}
 }
 
 func (m *Manager) Open(id, profileID, secret string, cols, rows int) error {
@@ -96,7 +101,7 @@ func (m *Manager) Open(id, profileID, secret string, cols, rows int) error {
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	s := &session{id: id, profile: p, owner: m, ctx: ctx, cancel: cancel, answer: make(chan bool, 1),
-		fileSlots: make(chan struct{}, 6), chunks: make(chan []byte, 4), drained: make(chan struct{}), outstanding: make(chan struct{}, 8), jobs: make(map[string]activeTransfer)}
+		streamSlots: make(chan struct{}, 12), fileSlots: make(chan struct{}, 6), chunks: make(chan []byte, 4), drained: make(chan struct{}), outstanding: make(chan struct{}, 2)}
 	m.sessions[id] = s
 	m.wg.Add(1)
 	go s.run(secret, cols, rows)
@@ -142,6 +147,9 @@ func (m *Manager) Shutdown() {
 	case <-done:
 	case <-time.After(3 * time.Second):
 	}
+	if m.book != nil {
+		_ = m.book.FlushRecent()
+	}
 }
 
 func (s *session) send(kind string, data any) {
@@ -160,6 +168,7 @@ func (s *session) run(secret string, cols, rows int) {
 			err = cause
 		}
 		s.cancel(err)
+		s.forward.closeListeners()
 		s.owner.mu.Lock()
 		delete(s.owner.sessions, s.id)
 		shuttingDown := s.owner.closing
@@ -206,15 +215,7 @@ func friendly(err error) string {
 	return msg
 }
 
-func authentication(p profiles.Profile, secret string) ([]ssh.AuthMethod, error) {
-	if p.Auth == "password" {
-		return []ssh.AuthMethod{ssh.Password(secret), ssh.KeyboardInteractive(func(_, _ string, q []string, echo []bool) ([]string, error) {
-			if len(q) != 1 || len(echo) != 1 || echo[0] {
-				return nil, errors.New("服务器要求额外的交互验证")
-			}
-			return []string{secret}, nil
-		})}, nil
-	}
+func privateKey(p profiles.Profile, secret string) ([]ssh.AuthMethod, error) {
 	f, err := os.Open(p.KeyPath)
 	if err != nil {
 		return nil, fmt.Errorf("无法读取私钥: %w", err)
@@ -243,8 +244,8 @@ func authentication(p profiles.Profile, secret string) ([]ssh.AuthMethod, error)
 	return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil
 }
 
-func (s *session) checkHost(conn net.Conn, key ssh.PublicKey) error {
-	addr := s.profile.Address()
+func (s *session) checkHost(conn net.Conn, p profiles.Profile, key ssh.PublicKey) error {
+	addr := p.Address()
 	fp := ssh.FingerprintSHA256(key)
 	old := s.owner.book.Fingerprint(addr)
 	if old == fp {
@@ -284,31 +285,19 @@ func (m *Manager) Answer(id string, accept bool) error {
 
 func dimension(n, limit int) int { return min(max(n, 2), limit) }
 func (s *session) connect(secret string, cols, rows int) error {
+	select {
+	case s.owner.handshakes <- struct{}{}:
+	case <-s.ctx.Done():
+		return context.Cause(s.ctx)
+	}
+	release := sync.OnceFunc(func() { <-s.owner.handshakes })
+	defer release()
 	p := s.profile
-	auth, err := authentication(p, secret)
+	conn, closeRoute, err := s.establish(secret)
 	if err != nil {
 		return err
 	}
-	dialer := net.Dialer{Timeout: 12 * time.Second, KeepAlive: 20 * time.Second}
-	conn, err := dialer.DialContext(s.ctx, "tcp", p.Address())
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	stop := context.AfterFunc(s.ctx, func() { conn.Close() })
-	defer stop()
-	if err = conn.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
-		return err
-	}
-	config := &ssh.ClientConfig{
-		User: p.User, Auth: auth,
-		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error { return s.checkHost(conn, key) },
-	}
-	c, channels, requests, err := ssh.NewClientConn(conn, p.Address(), config)
-	if err != nil {
-		return err
-	}
-	s.client = ssh.NewClient(c, channels, requests)
+	defer closeRoute()
 	shell, err := s.client.NewSession()
 	if err != nil {
 		return fmt.Errorf("无法建立 SSH 通道: %w", err)
@@ -340,9 +329,8 @@ func (s *session) connect(secret string, cols, rows int) error {
 	if err = conn.SetDeadline(time.Time{}); err != nil {
 		return err
 	}
-	if e := s.owner.book.Touch(p); e != nil {
-		s.send("warning", "无法更新最近连接时间: "+e.Error())
-	}
+	release()
+	s.owner.book.RecordUse(p, func(e error) { s.send("warning", "无法更新最近连接时间: "+e.Error()) })
 	s.active.Store(true)
 	s.send("ready", p.Address())
 	go s.keepAlive()
@@ -395,7 +383,7 @@ func (s *session) Write(buf []byte) (int, error) {
 	return written, nil
 }
 
-// Coalesce rapid, small writes for at most 5 ms. With eight outstanding
+// Coalesce rapid, small writes for at most 5 ms. With two outstanding
 // batches per tab, a saturated renderer can never create an unbounded dispatch queue.
 // Drain the tail before sending the end-of-session event.
 func (s *session) pump() {

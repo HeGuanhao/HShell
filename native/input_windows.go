@@ -75,7 +75,7 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 	}
 	ctrl, shift, alt := m&cvt.ModCtrl != 0, m&cvt.ModShift != 0, m&cvt.ModAlt != 0
 	name := a.fieldKey(hwnd)
-	if alt && !ctrl && (k == win.VK_F4 || strings.ContainsRune("CSEVFH", rune(k))) {
+	if alt && !ctrl && (k == win.VK_F4 || strings.ContainsRune("CSEVFTH", rune(k))) {
 		return false
 	}
 	if f := a.fields[name]; f != nil && f.composing {
@@ -130,6 +130,9 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 	}
 	if ctrl && !alt {
 		switch {
+		case k == 'K' && shift:
+			a.favoriteMenu()
+			return true
 		case k == win.VK_TAB:
 			a.cycleTab(shift)
 			return true
@@ -590,7 +593,7 @@ func (a *desktop) wheel(x, y, delta int) {
 		f.tasksScroll = max(0, f.tasksScroll-2*steps)
 	case y < 43 && len(a.tabs) > 0:
 		a.cycleTab(steps > 0)
-	case a.loc.term.in(x, y) && t != nil && t.term != nil:
+	case a.loc.term.in(x, y) && y < a.loc.term.bottom()-44 && t != nil && t.term != nil:
 		switch {
 		case keyDown(win.VK_CONTROL):
 			a.zoom(steps)

@@ -62,6 +62,17 @@ const (
 	cmdUpdate
 	cmdAbout
 	cmdTaskManager
+	cmdFavorites
+	cmdWorkspaces
+	cmdImportSSH
+	cmdExportSSH
+	cmdForward
+	cmdOnePane
+	cmdTwoPane
+	cmdFourPane
+	cmdRecording
+	cmdReadLog
+	cmdKeywords
 )
 const sysAbout = 0x1ad0
 const (
@@ -85,12 +96,17 @@ var groups = []group{
 	{"连接(&C)", []entry{{cmdNew, "新建连接…\tCtrl+Shift+N"}, {cmdManager, "连接管理…\tCtrl+Shift+O"}, {cmdEdit, "编辑当前连接…"}, {}, {cmdSettings, "偏好设置…"}, {}, {cmdHide, "收进系统托盘"}, {cmdQuit, "退出 HShell\tAlt+F4"}}},
 	{"会话(&S)", []entry{{cmdClone, "在新标签打开相同连接"}, {cmdDisconnect, "断开连接"}, {cmdReconnect, "重连"}, {cmdReconnectAll, "重连所有…"}, {}, {cmdNext, "下一个标签\tCtrl+Tab"}, {cmdPrevious, "上一个标签\tCtrl+Shift+Tab"}, {cmdCloseTab, "关闭当前标签\tCtrl+Shift+W"}}},
 	{"编辑(&E)", []entry{{cmdCopy, "复制选区\tCtrl+Shift+C"}, {cmdPasteSelected, "粘贴选区\t右键"}, {cmdSelectionToCommand, "将选区放入命令栏"}, {cmdPaste, "粘贴剪贴板\tCtrl+V"}, {cmdSelectScreen, "选择当前屏幕"}, {cmdCopyOnSelect, "拖选即复制"}, {}, {cmdFind, "查找终端内容…\tCtrl+Shift+F"}, {cmdFocus, "聚焦命令栏\tCtrl+Shift+L"}, {cmdClear, "清除滚动历史"}}},
-	{"视图(&V)", []entry{{cmdSidebar, "监控侧栏"}, {cmdFiles, "文件面板"}, {cmdNumbers, "显示行号"}, {cmdBottom, "回到最新输出"}, {}, {cmdZoomIn, "放大终端字号\tCtrl++"}, {cmdZoomOut, "缩小终端字号\tCtrl+-"}, {cmdZoomReset, "还原终端字号\tCtrl+0"}}},
+	{"视图(&V)", []entry{{cmdSidebar, "监控侧栏"}, {cmdFiles, "文件面板"}, {cmdNumbers, "显示行号"}, {cmdBottom, "回到最新输出"}, {}, {cmdOnePane, "单窗口"}, {cmdTwoPane, "左右分屏"}, {cmdFourPane, "四分屏"}, {}, {cmdZoomIn, "放大终端字号\tCtrl++"}, {cmdZoomOut, "缩小终端字号\tCtrl+-"}, {cmdZoomReset, "还原终端字号\tCtrl+0"}}},
 	{"文件(&F)", []entry{
 		{cmdPreviewFile, "预览文件\tF3"}, {cmdEditFile, "编辑文件…\tF4"}, {cmdFileProperties, "属性…"}, {},
 		{cmdUpload, "上传文件…"}, {cmdDownload, "下载所选文件…"}, {cmdArchive, "打包传输为 ZIP…"}, {cmdTransfers, "传输队列"}, {},
 		{cmdNewFile, "新建文件…"}, {cmdMakeDir, "新建文件夹…"}, {cmdRenameFile, "重命名…\tF2"}, {cmdFileMode, "文件权限…"}, {cmdDeleteFile, "删除文件或空文件夹…\tDel"}, {},
 		{cmdRefresh, "刷新远程目录\tF5"}, {cmdCopyPath, "复制当前目录路径"}, {cmdFileSort, "排序方式…"}, {cmdTree, "目录树"}, {cmdHidden, "显示隐藏文件"},
+	}},
+	{"工具(&T)", []entry{
+		{cmdFavorites, "快捷命令与模板…\tCtrl+Shift+K"}, {cmdWorkspaces, "工作区…"}, {},
+		{cmdImportSSH, "导入 OpenSSH 配置…"}, {cmdExportSSH, "导出 OpenSSH 配置…"}, {},
+		{cmdForward, "本地端口转发…"}, {}, {cmdKeywords, "关键字高亮…"}, {cmdRecording, "记录当前终端输出"}, {cmdReadLog, "查看最近日志…"},
 	}},
 	{"帮助(&H)", []entry{{cmdShortcuts, "快捷操作"}, {cmdNotices, "第三方许可"}, {cmdTaskManager, "打开任务管理器\tCtrl+Shift+Esc"}, {}, {cmdReleaseNotes, "版本日志…"}, {cmdUpdate, "检查更新…"}, {cmdAbout, "关于 HShell"}}},
 }
@@ -165,6 +181,25 @@ func (a *desktop) canRun(id int) bool {
 	term := t != nil && t.term != nil && t.state != "opening"
 	path := t.online() && a.files.list.Path != "" && !a.files.loading
 	switch id {
+	case cmdKeywords:
+		return term
+	case cmdRecording:
+		if a.recording != nil {
+			return !a.recording.closed
+		}
+		return t.online()
+	case cmdReadLog:
+		return a.recording == nil
+	case cmdForward:
+		return t.online()
+	case cmdOnePane:
+		return t != nil
+	case cmdTwoPane:
+		return t != nil && len(a.tabs) >= 2
+	case cmdFourPane:
+		return t != nil && len(a.tabs) >= 4
+	case cmdExportSSH:
+		return len(a.profiles) > 0
 	case cmdEdit, cmdClone, cmdReconnect:
 		if t == nil {
 			return false
@@ -217,6 +252,16 @@ func (a *desktop) canRun(id int) bool {
 
 func (a *desktop) checked(id int) bool {
 	switch id {
+	case cmdRecording:
+		return a.recording != nil && !a.recording.closed
+	case cmdKeywords:
+		return a.active != nil && a.active.keywords != nil
+	case cmdOnePane:
+		return a.paneCount() == 1
+	case cmdTwoPane:
+		return a.paneCount() == 2
+	case cmdFourPane:
+		return a.paneCount() == 4
 	case cmdCopyOnSelect:
 		return !a.prefs.ManualCopy
 	case cmdSidebar:
@@ -243,6 +288,16 @@ func (a *desktop) refreshMenu(sub win.HMENU, index int) {
 	for _, item := range groups[index].items {
 		if item.id == 0 {
 			continue
+		}
+		if item.id == cmdRecording {
+			label := item.title
+			if r := a.recording; r != nil {
+				label = "停止记录 · " + menuName(r.tab.p.Name)
+				if r.closed {
+					label = "正在结束记录…"
+				}
+			}
+			user.NewProc("ModifyMenuW").Call(uintptr(sub), uintptr(item.id), 0, uintptr(item.id), uintptr(unsafe.Pointer(wide(label))))
 		}
 		flags := uint32(0)
 		if !a.canRun(item.id) {
@@ -279,6 +334,28 @@ func (a *desktop) command(id int) {
 	a.dismissTabMenu()
 	t := a.active
 	switch id {
+	case cmdKeywords:
+		a.keywordDialog()
+	case cmdRecording:
+		a.toggleRecording()
+	case cmdReadLog:
+		a.readLog()
+	case cmdFavorites:
+		a.favoriteMenu()
+	case cmdWorkspaces:
+		a.workspaceMenu()
+	case cmdImportSSH:
+		a.importOpenSSH()
+	case cmdExportSSH:
+		a.exportOpenSSH()
+	case cmdForward:
+		a.forwardMenu()
+	case cmdOnePane:
+		a.setLayout(1)
+	case cmdTwoPane:
+		a.setLayout(2)
+	case cmdFourPane:
+		a.setLayout(4)
 	case cmdNew:
 		a.newConnection()
 	case cmdManager:

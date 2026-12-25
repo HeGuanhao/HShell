@@ -144,6 +144,9 @@ func (a *desktop) sendCommand() {
 }
 
 type sessionTab struct {
+	recording          *recording
+	keywords           *keywords
+	paneDirty          bool
 	prompt             *profiles.Profile
 	id                 string
 	p                  profiles.Profile
@@ -170,10 +173,12 @@ type rate struct{ rx, tx int64 }
 
 func (t *sessionTab) online() bool { return t != nil && t.state == "online" }
 func (t *sessionTab) close() {
+	t.recording.stop()
 	t.clearSelection()
 	t.search = terminalSearch{}
 	if t.term != nil {
 		_ = t.term.Close()
+		t.term.Freeze()
 	}
 	t.history = history{}
 	t.draft = ""
@@ -183,7 +188,9 @@ func (t *sessionTab) close() {
 func (t *sessionTab) mouseOn() bool { return t.online() && len(t.mouseModes) > 0 }
 func newSession(p profiles.Profile, cols, rows, scroll int) *sessionTab {
 	e := cvt.NewEmulator(cols, rows)
+	e.TextOnly()
 	e.SetScrollbackSize(scroll)
+	e.Scrollback().SetByteBudget(tabHistoryBytes)
 	// HShell is a text terminal. Ignore inline images and never allow a remote
 	// program to access the Windows clipboard via escape sequences.
 	e.RegisterApcHandler(func([]byte) bool { return true })
@@ -292,7 +299,9 @@ func (a *desktop) activate(t *sessionTab) {
 	}
 	a.lastClick = multiClick{}
 	a.active = t
+	a.panesChanged()
 	a.fileFocus = false
+	a.files.cancelWork()
 	a.files = fileView{}
 	a.monitorScroll = 0
 	a.set("filter", "")
@@ -332,9 +341,11 @@ func (a *desktop) connect(p profiles.Profile, secret string, replace *sessionTab
 		replace.close()
 		a.remote.Stop(replace.id)
 		a.tabs[idx] = t
+		a.panesChanged()
 	} else {
 		a.tabs = append(a.tabs, t)
 	}
+	a.balanceHistory()
 	if replace == nil || a.active == replace {
 		a.activate(t)
 	}
@@ -376,6 +387,8 @@ func (a *desktop) closeTab(t *sessionTab, ask bool) {
 	t.close()
 	a.remote.Stop(t.id)
 	a.tabs = slices.Delete(a.tabs, idx, idx+1)
+	a.panesChanged()
+	a.balanceHistory()
 	if a.active == t {
 		var next *sessionTab
 		if len(a.tabs) > 0 {
@@ -405,11 +418,20 @@ func (a *desktop) receive(e remote.Event) {
 		return
 	}
 	switch e.Kind {
+	case "question":
+		if t.state == "opening" {
+			a.questions = append(a.questions, authQuestion{e.ID, e.Data.(remote.Question)})
+			a.nextChallenge()
+		}
 	case "host":
+		if t.state != "opening" {
+			return
+		}
 		a.queues = append(a.queues, challenge{e.ID, e.Data.(remote.HostCheck)})
 		a.nextChallenge()
 	case "ready":
 		t.state = "online"
+		a.restoreTransfers(t)
 		a.profiles = a.book.List()
 		if t == a.active {
 			a.resizeTerminal()
@@ -426,6 +448,7 @@ func (a *desktop) receive(e remote.Event) {
 		t.msg = e.Data.(string)
 		t.close()
 		if t == a.active {
+			a.files.cancelWork()
 			a.files = fileView{}
 			a.set("command", "")
 			a.queueSample(100)
@@ -451,13 +474,19 @@ func (a *desktop) feed(t *sessionTab, b []byte) {
 		}
 	}()
 	oldLines, oldOffset := 0, 0
+	var added uint64
 	if t.finding {
 		oldLines, oldOffset = t.term.ScrollbackLen(), t.term.ScrollOffset()
+		added = t.term.AddedRows()
 	}
 	_, _ = t.term.Write(b)
+	if t.keywords != nil {
+		t.keywords.valid = false
+	}
+	a.appendOutput(t, b)
 	if t.finding {
 		// Keep navigation anchored as log output scrolls past the viewport.
-		delta := max(0, t.term.ScrollbackLen()-oldLines, t.term.ScrollOffset()-oldOffset)
+		delta := max(0, t.term.ScrollbackLen()-oldLines, t.term.ScrollOffset()-oldOffset, int(t.term.AddedRows()-added))
 		q := &t.search
 		q.valid = false
 		q.index, q.total = 0, 0
@@ -469,7 +498,8 @@ func (a *desktop) feed(t *sessionTab, b []byte) {
 			}
 		}
 	}
-	if t == a.active {
+	if a.visibleTab(t) {
+		t.paneDirty = true
 		a.scheduleOutput()
 	}
 }

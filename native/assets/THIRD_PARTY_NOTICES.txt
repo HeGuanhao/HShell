@@ -51,8 +51,8 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-charm.land/cvt v1.1.0
----------------------
+charm.land/cvt v1.1.0 (modified for HShell, see third_party in the source tree)
+-------------------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -565,8 +565,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-github.com/pkg/sftp v1.13.13
-----------------------------
+github.com/pkg/sftp v1.13.13 (modified for HShell, see third_party in the source tree)
+--------------------------------------------------------------------------------------
 Copyright (c) 2013, Dave Cheney
 All rights reserved.
 

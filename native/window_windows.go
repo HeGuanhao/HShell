@@ -26,7 +26,7 @@ import (
 
 const (
 	appName        = "HShell"
-	version        = "1.2.1"
+	version        = "1.3.0"
 	appClass       = "HShell.Desktop.1"
 	appMutex       = "Local\\HShell.3d9045c6-8ba2-4517-9bf3-098439fa80d3"
 	wmWork         = 0x8000 + 40
@@ -53,6 +53,11 @@ type zone struct {
 	tab                *sessionTab
 }
 type desktop struct {
+	recording                                     *recording
+	views                                         []pane
+	paneRegion                                    rect
+	paneStart                                     int
+	layout                                        int
 	wakeMu                                        sync.Mutex
 	wake                                          windows.Handle
 	nativeLoops                                   atomic.Int32
@@ -85,6 +90,7 @@ type desktop struct {
 	firstTab                                      int
 	files                                         fileView
 	transfers                                     []task
+	questions                                     []authQuestion
 	queues                                        []challenge
 	modal                                         *popup
 	fields                                        map[string]*field
@@ -101,6 +107,8 @@ type desktop struct {
 	badNotice                                     bool
 	monitorScroll                                 int
 	surrogate                                     uint16
+	sortGate                                      chan struct{}
+	output                                        outputQueue
 	work                                          chan func()
 	done                                          chan struct{}
 	stopping                                      atomic.Bool
@@ -198,7 +206,7 @@ func newDesktop(root string) (*desktop, error) {
 	a := &desktop{root: root, process: localProcess(), inst: win.GetModuleHandle(nil), book: book, profiles: book.List(), prefs: prefs, savedPrefs: prefs, prefsError: prefErr,
 		updates: updateUI{lookup: update.Latest, download: downloadUpgrade},
 		fields:  map[string]*field{}, work: make(chan func(), 256), done: make(chan struct{})}
-	a.remote = remote.New(book, func(e remote.Event) { a.post(func() { a.receive(e) }) })
+	a.remote = remote.New(book, a.dispatchRemote)
 	return a, nil
 }
 
@@ -339,6 +347,7 @@ func (a *desktop) create() error {
 }
 
 func (a *desktop) shutdown() {
+	a.files.cancelWork()
 	if a.stopping.Swap(true) {
 		return
 	}
@@ -357,6 +366,7 @@ func (a *desktop) shutdown() {
 		t.close()
 	}
 	a.remote.Shutdown()
+	a.finishRecording()
 	a.c.close()
 	currentDesktop = nil
 	a.unregister()
@@ -368,17 +378,20 @@ func (a *desktop) post(fn func()) {
 	}
 	select {
 	case a.work <- fn:
-		a.wakeMu.Lock()
-		if a.wake != 0 {
-			windows.SetEvent(a.wake)
-			// Windows file pickers, menus and message boxes run a nested
-			// pump that cannot wait on our event. Keep sessions responsive.
-			if a.nativeLoops.Load() > 0 {
-				win.PostMessage(a.hwnd, wmWork, 0, 0)
-			}
-		}
-		a.wakeMu.Unlock()
+		a.signalWork()
 	case <-a.done:
+	}
+}
+
+func (a *desktop) signalWork() {
+	a.wakeMu.Lock()
+	defer a.wakeMu.Unlock()
+	if a.wake != 0 {
+		windows.SetEvent(a.wake)
+		// Native file pickers and menus cannot wait on the application event.
+		if a.nativeLoops.Load() > 0 {
+			win.PostMessage(a.hwnd, wmWork, 0, 0)
+		}
 	}
 }
 
@@ -671,6 +684,9 @@ func (a *desktop) canPaintOutput() bool {
 }
 func (a *desktop) outputRect() win.RECT {
 	r := a.loc.term
+	if len(a.views) > 0 {
+		r = a.paneRegion
+	}
 	r.h -= 44
 	return a.c.bounds(r)
 }
@@ -691,8 +707,12 @@ func (a *desktop) paint(dc win.HDC, invalid win.RECT) {
 		box := a.loc.term
 		box.h -= 44
 		theme := schemes[a.prefs.Theme]
-		a.c.fill(box, theme.bg)
-		a.drawOutput(a.loc.term, theme)
+		if len(a.views) > 0 {
+			a.paintPanes(theme, false)
+		} else {
+			a.c.fill(box, theme.bg)
+			a.drawOutput(a.loc.term, theme)
+		}
 		a.drawTabMenu()
 		win.BitBlt(dc, invalid.Left, invalid.Top, invalid.Right-invalid.Left, invalid.Bottom-invalid.Top, a.c.dc, invalid.Left, invalid.Top, win.SRCCOPY)
 		return

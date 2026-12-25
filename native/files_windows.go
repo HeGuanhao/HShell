@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	"fmt"
 	"path"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/HeGuanhao/HShell/internal/remote"
@@ -33,10 +35,11 @@ func (a *desktop) pendingCount() int {
 func (a *desktop) transfer(session string, next remote.Transfer) {
 	idx := slices.IndexFunc(a.transfers, func(j task) bool { return j.ID == next.ID })
 	if idx >= 0 {
-		if !a.transfers[idx].busy() {
+		if !a.transfers[idx].busy() && next.State != "queued" {
 			return
 		}
 		a.transfers[idx].Transfer = next
+		a.transfers[idx].tab = session
 	} else {
 		j := task{Transfer: next, tab: session}
 		if t := a.tabByID(session); t != nil {
@@ -46,7 +49,7 @@ func (a *desktop) transfer(session string, next remote.Transfer) {
 	}
 	done := 0
 	a.transfers = slices.DeleteFunc(a.transfers, func(t task) bool {
-		if t.busy() {
+		if t.busy() || t.Persisted {
 			return false
 		}
 		done++
@@ -69,13 +72,74 @@ func (a *desktop) transfer(session string, next remote.Transfer) {
 			}
 		}
 		a.toast(title+next.Name, false)
-	case "failed":
+	case "failed", "unknown", "cleanup":
 		a.toast(next.Name+" · "+next.Message, true)
 	}
 	a.schedule()
 }
 
+func (a *desktop) restoreTransfers(t *sessionTab) {
+	go func() {
+		tasks, err := a.remote.Recover(t.id)
+		if err == nil && len(tasks) == 0 {
+			return
+		}
+		a.post(func() {
+			if a.tabByID(t.id) != t || !t.online() {
+				return
+			}
+			if err != nil {
+				a.toast("读取传输断点失败 · "+err.Error(), true)
+			}
+			added := 0
+			for _, next := range tasks {
+				if slices.ContainsFunc(a.transfers, func(j task) bool { return j.ID == next.ID }) {
+					continue
+				}
+				a.transfers = append(a.transfers, task{Transfer: next, tab: t.id, host: t.p.Name})
+				added++
+			}
+			if added > 0 {
+				a.toast(fmt.Sprintf("发现 %d 个未完成任务，可在传输列表继续或清理", added), false)
+			}
+			a.invalidate()
+		})
+	}()
+}
+
+func (a *desktop) retryTransfer(j task, discard bool) {
+	var target string
+	for _, t := range a.tabs {
+		if t.online() && a.remote.Matches(t.id, j.Transfer) {
+			target = t.id
+			if t == a.active || t.id == j.tab {
+				break
+			}
+		}
+	}
+	if target == "" {
+		a.toast("请先重新连接原主机，主机指纹和登录用户必须一致", true)
+		return
+	}
+	if discard && !a.confirm("取消传输并清理", "清理「"+j.Name+"」的临时文件和断点？已提交的目标文件不会被删除。") {
+		return
+	}
+	go func() {
+		var err error
+		if discard {
+			err = a.remote.Discard(target, j.Transfer)
+		} else {
+			err = a.remote.Resume(target, j.Transfer)
+		}
+		if err != nil {
+			a.post(func() { a.warn(err) })
+		}
+	}()
+}
+
 type fileView struct {
+	cancelLoad, cancelFilter                       context.CancelFunc
+	filtering                                      bool
 	list                                           remote.Listing
 	shown                                          []int
 	selected                                       string
@@ -108,12 +172,17 @@ func (a *desktop) loadFiles(dir, mode string) {
 	// A new request ID protects against stale replies when tabs are switched,
 	// the same tab is re-opened or several directory jumps happen in quick succession.
 	id := rand.Text()
+	f.cancelWork()
+	ctx, stop := context.WithCancel(context.Background())
+	f.cancelLoad = stop
 	f.request = id
 	f.loading = true
 	f.error = ""
 	a.invalidate()
 	go func() {
-		l, err := a.remote.List(t.id, dir)
+		defer stop()
+		l, err := a.remote.ListContext(ctx, t.id, dir)
+		tree := directoryBranch(l)
 		a.post(func() {
 			if a.active != t || !t.online() || a.files.request != id {
 				return
@@ -125,6 +194,9 @@ func (a *desktop) loadFiles(dir, mode string) {
 				if old == "" {
 					f.error = err.Error()
 				} else {
+					if f.shown == nil {
+						a.filterFiles()
+					}
 					a.warn(err)
 				}
 				a.set("path", old)
@@ -156,7 +228,8 @@ func (a *desktop) loadFiles(dir, mode string) {
 			}
 			t.path = l.Path
 			f.list = l
-			f.cache(l)
+			f.shown = nil
+			f.cacheBranch(tree)
 			for p := l.Path; ; p = path.Dir(p) {
 				f.expanded[p] = true
 				if p == "/" {
@@ -194,18 +267,37 @@ func pushRecent(old []string, s string) []string {
 	}
 	return append(old, s)
 }
-func (f *fileView) cache(l remote.Listing) {
+func (f *fileView) cancelWork() {
+	if f.cancelLoad != nil {
+		f.cancelLoad()
+		f.cancelLoad = nil
+	}
+	if f.cancelFilter != nil {
+		f.cancelFilter()
+		f.cancelFilter = nil
+	}
+	f.filtering = false
+}
+func directoryBranch(l remote.Listing) branch {
+	b := branch{dir: l.Path}
+	for _, e := range l.Entries {
+		if e.Kind == "dir" {
+			b.folders = append(b.folders, e.Name)
+		}
+		if len(b.folders) >= 4096 {
+			break
+		}
+	}
+	slices.SortFunc(b.folders, compareNames)
+	return b
+}
+func (f *fileView) cache(l remote.Listing) { f.cacheBranch(directoryBranch(l)) }
+func (f *fileView) cacheBranch(b branch) {
 	f.tree = nil
 	if len(f.expanded) > 128 || f.expanded == nil {
 		f.expanded = map[string]bool{}
 	}
-	f.branchCache = slices.DeleteFunc(f.branchCache, func(v branch) bool { return v.dir == l.Path })
-	b := branch{dir: l.Path}
-	for _, e := range l.Entries {
-		if e.Kind == "dir" && len(b.folders) < 4096 {
-			b.folders = append(b.folders, e.Name)
-		}
-	}
+	f.branchCache = slices.DeleteFunc(f.branchCache, func(v branch) bool { return v.dir == b.dir })
 	f.branchCache = append(f.branchCache, b)
 	total := 0
 	for i := len(f.branchCache) - 1; i >= 0; i-- {
@@ -239,6 +331,7 @@ func (a *desktop) expand(p string) {
 	current := f.request
 	go func() {
 		list, err := a.remote.List(t.id, p)
+		tree := directoryBranch(list)
 		a.post(func() {
 			if a.active != t || !t.online() || a.files.request != current {
 				return
@@ -247,43 +340,110 @@ func (a *desktop) expand(p string) {
 				a.warn(err)
 				return
 			}
-			a.files.cache(list)
+			a.files.cacheBranch(tree)
 			a.files.expanded[p] = true
 			a.invalidate()
 		})
 	}()
 }
-func (a *desktop) filterFiles() {
+func (a *desktop) filterFiles() { a.filterDirectory(false) }
+func (a *desktop) filterDirectory(debounce bool) {
 	f := &a.files
+	if f.cancelFilter != nil {
+		f.cancelFilter()
+		f.cancelFilter = nil
+	}
+	f.filtering = false
+	entries, shown := f.list.Entries, f.shown
 	query := strings.ToLower(strings.TrimSpace(a.value("filter")))
-	f.shown = f.shown[:0]
+	hidden, column, desc := a.prefs.ShowHidden, f.sort, f.desc
+	selected := f.selected
 	f.scroll = 0
-	found := false
-	for i, e := range f.list.Entries {
-		if !a.prefs.ShowHidden && strings.HasPrefix(e.Name, ".") {
+	apply := func(rows []int, found int) {
+		f.shown = rows
+		f.filtering = false
+		if f.selected == selected {
+			if found < 0 {
+				f.selected = ""
+			}
+			f.selectedIndex = found
+		}
+		a.invalidate()
+	}
+	if len(entries) <= 2048 {
+		apply(filteredRows(context.Background(), entries, shown[:0], query, selected, hidden, column, desc))
+		return
+	}
+	// Large listings are immutable. Do not pass the UI's backing slice to a worker.
+	ctx, cancel := context.WithCancel(context.Background())
+	f.cancelFilter = cancel
+	f.filtering = true
+	f.shown = nil
+	a.invalidate()
+	if a.sortGate == nil {
+		a.sortGate = make(chan struct{}, 1)
+	}
+	gate := a.sortGate
+	go func() {
+		if debounce {
+			timer := time.NewTimer(120 * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+			}
+		}
+		select {
+		case gate <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		rows, found := filteredRows(ctx, entries, nil, query, selected, hidden, column, desc)
+		<-gate
+		if ctx.Err() != nil {
+			return
+		}
+		a.post(func() {
+			if ctx.Err() == nil {
+				apply(rows, found)
+				f.cancelFilter = nil
+				cancel()
+			}
+		})
+	}()
+}
+
+func filteredRows(ctx context.Context, entries []remote.Entry, shown []int, query, selected string, hidden bool, column int, desc bool) ([]int, int) {
+	found := -1
+	if cap(shown) < len(entries) && query == "" {
+		shown = make([]int, 0, len(entries))
+	}
+	for i, e := range entries {
+		if i%256 == 0 && ctx.Err() != nil {
+			return nil, -1
+		}
+		if !hidden && strings.HasPrefix(e.Name, ".") {
 			continue
 		}
 		if query != "" && !strings.Contains(strings.ToLower(e.Name), query) {
 			continue
 		}
-		f.shown = append(f.shown, i)
-		if e.Name == f.selected {
-			found = true
+		shown = append(shown, i)
+		if e.Name == selected {
+			found = i
 		}
-	}
-	if !found {
-		f.selected = ""
 	}
 	// Sort the filtered indices, never the source snapshot or the tree cache.
 	keys := make([]string, 0)
-	if f.sort == 2 {
-		keys = make([]string, len(f.list.Entries))
-		for _, i := range f.shown {
-			keys[i] = fileType(f.list.Entries[i])
+	if column == 2 {
+		keys = make([]string, len(entries))
+		for _, i := range shown {
+			keys[i] = fileType(entries[i])
 		}
 	}
-	slices.SortFunc(f.shown, func(i, j int) int {
-		l, r := f.list.Entries[i], f.list.Entries[j]
+	slices.SortFunc(shown, func(i, j int) int {
+		l, r := entries[i], entries[j]
 		if (l.Kind == "dir") != (r.Kind == "dir") {
 			if l.Kind == "dir" {
 				return -1
@@ -291,7 +451,7 @@ func (a *desktop) filterFiles() {
 			return 1
 		}
 		var n int
-		switch f.sort {
+		switch column {
 		case 1:
 			if l.Kind != "dir" {
 				n = cmp.Compare(l.Size, r.Size)
@@ -308,12 +468,12 @@ func (a *desktop) filterFiles() {
 		if n == 0 {
 			n = compareNames(l.Name, r.Name)
 		}
-		if f.desc {
+		if desc {
 			return -n
 		}
 		return n
 	})
-	a.invalidate()
+	return shown, found
 }
 func (a *desktop) sortFiles(column int, desc bool) {
 	if column < 0 || column >= len(fileColumns) {
@@ -328,6 +488,9 @@ func (a *desktop) sortFiles(column int, desc bool) {
 
 func (a *desktop) currentFile() (remote.Entry, bool) {
 	f := &a.files
+	if f.filtering {
+		return remote.Entry{}, false
+	}
 	if f.selected != "" {
 		if f.selectedIndex >= 0 && f.selectedIndex < len(f.list.Entries) && f.list.Entries[f.selectedIndex].Name == f.selected {
 			return f.list.Entries[f.selectedIndex], true
@@ -364,8 +527,8 @@ func (a *desktop) upload(files []string) {
 	if len(files) == 0 {
 		return
 	}
-	if len(files) > 100 {
-		a.toast("请分批上传，每批最多 100 个文件", true)
+	if len(files) > 64 {
+		a.toast("请分批上传，每批最多 64 个文件", true)
 		return
 	}
 	go func() {
@@ -396,7 +559,7 @@ func (a *desktop) download(e remote.Entry) {
 		return
 	}
 	remotePath := path.Join(a.files.list.Path, e.Name)
-	dest := a.chooseFiles("下载文件", suggestedName(remotePath), true, false)
+	dest := a.chooseFiles("下载文件（请选择新文件名）", suggestedName(remotePath), true, false)
 	if len(dest) != 1 {
 		return
 	}
@@ -408,7 +571,7 @@ func (a *desktop) download(e remote.Entry) {
 }
 func (a *desktop) selectedTarget() (remote.Entry, bool) {
 	f := &a.files
-	if !a.active.online() || f.loading || f.tasks || a.prefs.Folded || f.editingPath {
+	if !a.active.online() || f.loading || f.filtering || f.tasks || a.prefs.Folded || f.editingPath {
 		return remote.Entry{}, false
 	}
 	e, ok := a.currentFile()

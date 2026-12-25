@@ -68,7 +68,7 @@ func (a *desktop) hoverTab(x, y int) {
 	// The frame includes the narrow gap below the tab so moving onto an
 	// action never passes through the terminal underneath it.
 	const width = 302
-	left := clamp(z.x+(z.w-width)/2, a.loc.term.x+6, a.w-width-7)
+	left := clamp(z.x+(z.w-width)/2, a.loc.files.x+6, a.w-width-7)
 	m := &a.tabMenu
 	m.target = t
 	m.anchor = z.rect

@@ -4,6 +4,12 @@ go 1.26.0
 
 tool github.com/tc-hib/go-winres
 
+// CVT v1.1.0 with the bounded history and lazy ANSI buffer patches.
+replace charm.land/cvt => ./third_party/cvt
+
+// Stream directory entries via the pinned SFTP decoder.
+replace github.com/pkg/sftp => ./third_party/sftp
+
 require (
 	charm.land/cvt v1.1.0
 	github.com/charmbracelet/ultraviolet v0.0.0-20261216112014-4a8c41abade1

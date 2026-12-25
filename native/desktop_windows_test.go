@@ -446,6 +446,8 @@ func TestDesktop(t *testing.T) {
 	if z.active != nil || len(z.tabs) != 0 || z.fields["command"].shown {
 		t.Fatal("stale tab state")
 	}
+	// Shutdown flushes batched last-use timestamps before the next launch.
+	z.remote.Shutdown()
 	saved, err := profiles.Load(filepath.Join(z.root, "connections.json"))
 	if err != nil || len(saved.List()) != 1 || !saved.List()[0].Remembered || saved.List()[0].LastUsed == 0 {
 		t.Fatal("persistence", err)

@@ -1,5 +1,6 @@
 [CmdletBinding()]
-param([switch]$SkipTests, [switch]$DesktopTests, [switch]$TrayTests, [switch]$SignUpdate)
+param([switch]$SkipTests, [switch]$DesktopTests, [switch]$TrayTests, [switch]$SignUpdate,
+    [ValidateNotNullOrEmpty()][string]$OutputDirectory = 'build/bin')
 
 $ErrorActionPreference = 'Stop'
 $oldParallel = $env:GOMAXPROCS
@@ -26,17 +27,21 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'HShell tests failed' }
     }
 
-    New-Item -ItemType Directory -Path build/bin -Force | Out-Null
-    go build -p 1 -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -H=windowsgui' -o build/bin/HShell.exe ./native
+    $dir = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
+    $exe = Join-Path $dir 'HShell.exe'
+    go build -p 1 -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -H=windowsgui' -o $exe ./native
     if ($LASTEXITCODE -ne 0) { throw 'Failed to build HShell' }
     if ($SignUpdate) {
-        $version = (Get-Item -LiteralPath build/bin/HShell.exe).VersionInfo.ProductVersion
+        $version = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
         $version = ([version]$version).ToString(3)
-        go run -mod=readonly ./tools/release -version $version
+        go run -mod=readonly ./tools/release -dir $dir -version $version
         if ($LASTEXITCODE -ne 0) { throw 'HShell update signing failed' }
     }
-    Get-Item -LiteralPath build/bin/HShell.exe | Select-Object FullName, Length
-    Get-FileHash -LiteralPath build/bin/HShell.exe -Algorithm SHA256
+    $artifact = Get-Item -LiteralPath $exe
+    $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    Write-Output "HShell $($artifact.VersionInfo.ProductVersion) ($($artifact.Length) bytes)"
+    Write-Output $artifact.FullName
+    Write-Output "SHA256 $hash"
 } finally {
     $env:GOMAXPROCS = $oldParallel
     $env:GOARCH = $oldArch

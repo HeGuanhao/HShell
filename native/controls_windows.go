@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"time"
 	"unicode/utf16"
@@ -48,7 +49,7 @@ func (a *desktop) field(key string, r rect, initial, placeholder string, fg, bg 
 		if key == "command" || key == "secret" || key == "notices" {
 			limit = 65536
 		}
-		if key == "document" {
+		if key == "document" || key == "notices" {
 			limit = 1<<20 - 1
 		}
 		if key == "mode" {
@@ -205,7 +206,7 @@ func (a *desktop) changed(hwnd win.HWND) {
 		}
 		a.invalidate()
 	case "filter":
-		a.filterFiles()
+		a.filterDirectory(true)
 	case "command":
 		if t := a.active; t != nil && !t.history.recalling {
 			t.history.reset()
@@ -394,9 +395,17 @@ func (a *desktop) chooseFiles(title, suggest string, save, multi bool) []string 
 		Flags: win.OFN_EXPLORER | win.OFN_PATHMUSTEXIST | win.OFN_NOCHANGEDIR | win.OFN_HIDEREADONLY}
 	of.LStructSize = uint32(unsafe.Sizeof(of))
 	if save {
-		of.Flags |= win.OFN_OVERWRITEPROMPT
+		// All save flows publish a new file. Avoid asking to overwrite an
+		// existing path which cannot safely be replaced by the worker.
 		if win.GetSaveFileName(&of) {
-			return []string{readWide(b)}
+			dest := readWide(b)
+			if _, err := os.Lstat(dest); err == nil {
+				a.toast("所选文件已存在，请使用新文件名", true)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				a.warn(err)
+			} else {
+				return []string{dest}
+			}
 		}
 		return nil
 	}
@@ -438,8 +447,8 @@ func (a *desktop) drop(h win.HDROP) {
 		return
 	}
 	n := win.DragQueryFile(h, 0xffffffff, nil, 0)
-	if n > 100 {
-		a.toast("请分批上传，每批最多 100 个文件", true)
+	if n > 64 {
+		a.toast("请分批上传，每批最多 64 个文件", true)
 		return
 	}
 	paths := make([]string, 0, n)
