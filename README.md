@@ -4,19 +4,42 @@
 
 [下载 HShell.exe](https://github.com/HeGuanhao/HShell/releases/latest/download/HShell.exe) · [版本与校验值](https://github.com/HeGuanhao/HShell/releases/latest) · [版本日志](internal/update/CHANGELOG.md) · [测试方法](docs/testing.md)
 
-本页对应 **v1.3.2**，可查看[提示音与静音](#声音与通知)、[字体、背景和命令着色](#终端外观)、[断点续传](#断点续传)、[分屏、工作区和跳板连接](#工作区和常用工具)。顶部下载入口始终指向 GitHub 最新正式版。仅推送源码分支不会触发更新提示。
+## 一分钟上手
 
-在同一台 Windows 电脑的回环测试中，50 个会话突发输出后，测试进程的工作集中位数从 791.53 降至 144.61 MiB。30 个后台会话持续输出时，前台回显 P95 从 19 降至 9 毫秒。部分场景的 CPU 时间、小文件传输和单窗口连续刷屏耗时增加。详见 [v1.3.0 实测数据、测试范围和已知限制](docs/validation-1.3.md)。
+从第一次 SSH 登录开始，在终端里找出两条 `WARN` 告警，再把 `worker.log` 下载到本机。
+
+https://github.com/user-attachments/assets/d0fc2380-3004-45ea-b5d5-607d59998da5
+
+[下载演示 MP4（1080p，8.97 MB）](https://raw.githubusercontent.com/HeGuanhao/HShell/main/docs/demo/HShell-demo.mp4) · [查看仓库中的视频](docs/demo/HShell-demo.mp4) · [第一次连接](#第一次连接) · [快捷键](#快捷键)
+
+| 视频进度 | 跟着操作 |
+| --- | --- |
+| 00:03 | 保存连接，双击记录，首次登录前向管理员核对主机指纹 |
+| 00:16 | 查看左侧 CPU 和内存，在[终端外观](#终端外观)中调整字重、配色和日志着色 |
+| 00:26 | 用 `tail` 查看最近 8 行日志，按 `↑` 调出上一条命令，按 `Ctrl+Shift+F` 查找 `WARN` |
+| 00:39 | 在下方文件面板筛选 `log`，通过 SFTP 下载文件，在传输列表查看进度 |
+| 00:51 | 右键底部扬声器[试听提示音](#声音与通知)，单击扬声器切换静音 |
+
+<details>
+<summary>查看 9 秒动图和完整工作区截图</summary>
+
+[![HShell 操作预览，查找两条 WARN 告警、浏览文件夹、查看日志下载进度](docs/demo/play.gif)](https://github.com/user-attachments/assets/d0fc2380-3004-45ea-b5d5-607d59998da5)
 
 ![HShell 工作区](docs/workspace.png)
 
-截图由程序的原生绘制代码生成，服务器、命令输出和监控指标使用演示数据。正式程序首次打开时没有预置连接。
+</details>
+
+视频和截图使用 HShell 测试会话与示例数据。视频省略了选择本地保存位置的步骤。首次启动时没有预置连接。
+
+本页对应 **v1.3.2**，可查看[提示音与静音](#声音与通知)、[字体、背景和命令着色](#终端外观)、[断点续传](#断点续传)、[分屏、工作区和跳板连接](#工作区和常用工具)。顶部下载入口始终指向 GitHub 最新正式版。仅推送源码分支不会触发更新提示。
 
 ## 在任务管理器中查看 HShell 占用
 
 - 打开「关于 HShell」。右上角显示本次运行的文件名和进程号（PID），点击 PID 即可复制。窗口收进托盘时，将鼠标停在 HShell 图标上也能看到 PID。
 - 点击「打开任务管理器」或按 `Ctrl+Shift+Esc`。在「进程」里找蓝色终端图标和「HShell 远程终端」。如果浏览器把文件另存为 `HShell (1).exe`，在「详细信息」里按实际文件名和 PID 核对。每次重启后请以新 PID 为准。
 - 这里查看的是本机 HShell 的 CPU 和内存。左侧系统监控显示远端服务器的占用。HShell 不安装 Windows 服务，也不为显示进程信息新增后台采样。
+
+在同一台 Windows 电脑的回环测试中，50 个会话突发输出后，测试进程的工作集中位数从 791.53 降至 144.61 MiB。30 个后台会话持续输出时，前台回显 P95 从 19 降至 9 毫秒。部分场景的 CPU 时间、小文件传输和单窗口连续刷屏耗时增加。详见 [v1.3.0 实测数据、测试范围和已知限制](docs/validation-1.3.md)。
 
 ## 检查更新与升级
 
