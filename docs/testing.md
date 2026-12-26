@@ -13,6 +13,60 @@
 | 界面 | 100%、125%、150%、175% 缩放、编辑表单、局部与完整绘制像素比对、键盘消息优先级 |
 | 托盘 | Explorer 注册与移除、单击事件、显示、隐藏和退出三个菜单分支 |
 
+## v1.3.1 外观与绘制
+
+[Windows 实测报告](validation-1.3.1.md) 包括默认像素、字体来源、绘制开销、并发、连接循环、异常样本和未验证项。[每轮矩阵数据](measurements-v1.3.1.csv) 中的时间单位为毫秒，内存单位为 MiB。测试进程包括回环服务器、Windows 窗口和测试驱动。
+
+以下命令在新的 PowerShell 窗口中从仓库根目录运行。建议分开做负载、构建和竞态检测。不要把连接配置或实际服务器输出放入截图目录。
+
+```powershell
+$env:HSHELL_UI_TEST = '1'
+$env:GOARCH = 'amd64'
+$env:CGO_ENABLED = '0'
+$env:GOMAXPROCS = '3'
+$env:GOMEMLIMIT = '256MiB'
+go tool go-winres make --arch amd64 --out native/rsrc
+go vet -mod=readonly -p 1 ./...
+go test -mod=readonly -p 1 -count=1 -timeout=180s ./...
+.\tools\check-dependencies.ps1
+
+# 仅使用程序绘制的测试窗口，覆盖原始字体、预览和三种应用后的外观
+$env:HSHELL_SNAPSHOT_DIR = (New-Item -ItemType Directory -Force build\appearance).FullName
+go test -p 1 -count=1 -v -run '^(TestPreview|TestAppearancePreview)$' ./native
+$env:HSHELL_SNAPSHOT_DIR = ''
+
+# 同一段 120 列 × 24 行文字。每项预热后采集 5 轮，每轮绘制 200 次
+$env:HSHELL_PAINT_BENCH = '1'
+foreach ($history in @('0', '1')) {
+    $env:HSHELL_PAINT_HISTORY = $history
+    foreach ($mode in @('', 'cached', 'dirty')) {
+        $env:HSHELL_PAINT_MODE = $mode
+        go test -p 1 -count=1 -v -run '^TestTerminalPaintCost$' ./native
+    }
+}
+$env:HSHELL_PAINT_BENCH = ''
+
+# 置 1 为舒适阅读并开启两项着色，置 0 为默认外观
+$env:HSHELL_TEST_APPEARANCE = '1'
+foreach ($n in @(1, 10, 30, 31, 50)) {
+    $env:HSHELL_MATRIX = "$n"
+    go test -v -p 1 -count=1 -timeout=4m -run '^TestWindowsMatrix$' ./native
+}
+$env:HSHELL_MATRIX = ''
+$env:HSHELL_CYCLES = '1500'
+go test -p 1 -count=1 -v -timeout=12m -run '^TestSessionChurn$' ./native
+$env:HSHELL_BATCHES = '200'
+go test -p 1 -count=1 -v -timeout=5m -run '^TestContinuousOutput$' ./native
+$env:HSHELL_SOAK_SECONDS = '600'
+go test -p 1 -count=1 -v -timeout=12m -run '^TestSoak$' ./native
+```
+
+- `TestAppearanceLegacy` 和 `TestAppearanceWindow` 验证旧配置、加密重载、预览取消、父窗口的未提交设置和重置范围。`TestBundledFontNotices` 按[来源记录](../native/assets/fonts/SOURCES.md)核对压缩包内的字体和许可。
+- `TestAppearanceFontsAndDPI` 通过 Windows GDI 核对实际选用的家族和字重。`TestAppearanceResources` 和 `TestAppearanceHideRestore` 检查反复切换、隐藏和恢复后字体句柄、草稿与 SSH 状态。
+- `TestColorSynchronizedFrame`、`TestVisibleMarksFollowHeldWideWrap` 和 `TestLocalColorPrecedence` 覆盖同步更新、中文换行、历史滚动、ANSI 和本地标记的优先级。`TestDraftColorKeepsNativeEditing` 核对命令栏的选择、光标、组合输入标志、右键粘贴、撤销与历史翻阅。
+- 绘制测试的空模式使用原有字体且关闭新着色，`cached` 复用着色标记，`dirty` 每次重算。要对照旧版，可把相同的 `native/paintcost_windows_test.go` 放入 `f926747` 的独立测试副本，仅移除旧版不存在的 `z.prepareFonts()`、两个着色赋值和 `tab.invalidateColors()`。旧版只运行空模式。比较默认界面时用两版 `TestPreview` 的 `workspace.png` 客户区，左闭右开取 x 为 246 至 1364，y 为 43 至 549。
+- `.\tools\measure.ps1 -Baseline f926747 -Repeat 1` 可按仓库常规负载设置复测新旧两版的默认外观。该脚本另设 Go 并行度和内存参数，数据应与上述 `GOMAXPROCS=3` 配置分开比较。
+
 ## v1.3.0 的验证和复测入口
 
 本轮数据见 [v1.3.0 Windows 对照报告](validation-1.3.md) 和 [分轮实测值](measurements-v1.3.csv)。下文较早版本的结果保留作历史记录。各轮测试使用临时凭据和回环服务。关闭其他占用较大的程序有助于减少计时波动。
