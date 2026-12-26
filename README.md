@@ -6,11 +6,11 @@
 
 ## 一分钟上手
 
-从第一次 SSH 登录开始，在终端里找出两条 `WARN` 告警，再把 `worker.log` 下载到本机。
+从第一次 SSH 登录开始，在终端里找出两条 `WARN` 告警，再把 `worker.log` 下载到本机。打开播放器声音可听**普通话讲解**。
 
-https://github.com/user-attachments/assets/d0fc2380-3004-45ea-b5d5-607d59998da5
+https://github.com/user-attachments/assets/1b1cf206-4af8-40f3-8f71-89d8d62349cf
 
-[下载演示 MP4（1080p，8.97 MB）](https://raw.githubusercontent.com/HeGuanhao/HShell/main/docs/demo/HShell-demo.mp4) · [第一次连接](#第一次连接) · [快捷键](#快捷键)
+[下载演示 MP4（1080p，9.19 MB）](https://raw.githubusercontent.com/HeGuanhao/HShell/main/docs/demo/HShell-demo.mp4) · [第一次连接](#第一次连接) · [快捷键](#快捷键)
 
 | 视频进度 | 跟着操作 |
 | --- | --- |
@@ -20,7 +20,7 @@ https://github.com/user-attachments/assets/d0fc2380-3004-45ea-b5d5-607d59998da5
 | 00:39 | 在下方文件面板筛选 `log`，通过 SFTP 下载文件，在传输列表查看进度 |
 | 00:51 | 右键底部扬声器[试听提示音](#声音与通知)，单击扬声器切换静音 |
 
-打开播放器声音，从 **00:48** 起可以听到 HShell 的下载完成和传输异常提示音。
+从 **00:48** 开始，可以听到 HShell 的下载完成和传输异常提示音。
 
 <details>
 <summary>查看 9 秒动图和完整工作区截图</summary>
@@ -29,9 +29,11 @@ https://github.com/user-attachments/assets/d0fc2380-3004-45ea-b5d5-607d59998da5
 
 ![HShell 工作区](docs/workspace.png)
 
+演示使用本机测试会话和示例数据，省略了选择保存位置的系统窗口。普通话讲解由 [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh) 在本地合成，配乐由 Sound 生成，提示音来自 HShell。
+
 </details>
 
-视频和截图使用 HShell 测试会话与示例数据。视频省略了选择本地保存位置的步骤。首次启动时没有预置连接。
+首次启动时没有预置连接。请用自己的服务器地址登录。
 
 本页对应 **v1.3.2**，可查看[提示音与静音](#声音与通知)、[字体、背景和命令着色](#终端外观)、[断点续传](#断点续传)、[分屏、工作区和跳板连接](#工作区和常用工具)。顶部下载入口始终指向 GitHub 最新正式版。仅推送源码分支不会触发更新提示。
 
