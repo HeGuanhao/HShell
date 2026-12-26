@@ -10,7 +10,7 @@
 
 https://github.com/user-attachments/assets/d0fc2380-3004-45ea-b5d5-607d59998da5
 
-[下载演示 MP4（1080p，8.97 MB）](https://raw.githubusercontent.com/HeGuanhao/HShell/main/docs/demo/HShell-demo.mp4) · [查看仓库中的视频](docs/demo/HShell-demo.mp4) · [第一次连接](#第一次连接) · [快捷键](#快捷键)
+[下载演示 MP4（1080p，8.97 MB）](https://raw.githubusercontent.com/HeGuanhao/HShell/main/docs/demo/HShell-demo.mp4) · [第一次连接](#第一次连接) · [快捷键](#快捷键)
 
 | 视频进度 | 跟着操作 |
 | --- | --- |
@@ -20,10 +20,12 @@ https://github.com/user-attachments/assets/d0fc2380-3004-45ea-b5d5-607d59998da5
 | 00:39 | 在下方文件面板筛选 `log`，通过 SFTP 下载文件，在传输列表查看进度 |
 | 00:51 | 右键底部扬声器[试听提示音](#声音与通知)，单击扬声器切换静音 |
 
+打开播放器声音，从 **00:48** 起可以听到 HShell 的下载完成和传输异常提示音。
+
 <details>
 <summary>查看 9 秒动图和完整工作区截图</summary>
 
-[![HShell 操作预览，查找两条 WARN 告警、浏览文件夹、查看日志下载进度](docs/demo/play.gif)](https://github.com/user-attachments/assets/d0fc2380-3004-45ea-b5d5-607d59998da5)
+[![HShell 操作预览，查找两条 WARN 告警、浏览文件夹、查看日志下载进度](docs/demo/play.gif)](#一分钟上手)
 
 ![HShell 工作区](docs/workspace.png)
 
