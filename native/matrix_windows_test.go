@@ -25,6 +25,7 @@ func TestWindowsMatrix(t *testing.T) {
 	}
 	z := newStudio(t)
 	z.prefs.NoMonitor = true
+	z.loadTestAppearance()
 	_, first := z.launch()
 	z.activate(nil)
 	for i := 1; i < n; i++ {

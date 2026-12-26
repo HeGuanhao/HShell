@@ -19,6 +19,7 @@ func TestSoak(t *testing.T) {
 		t.Skip("set HSHELL_SOAK_SECONDS to 20 or more")
 	}
 	z := newStudio(t)
+	z.loadTestAppearance()
 	_, tab := z.launch()
 	z.queueSample(1)
 	check := uint32(min(60000, seconds*1000/4))

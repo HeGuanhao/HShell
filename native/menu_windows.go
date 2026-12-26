@@ -73,6 +73,11 @@ const (
 	cmdRecording
 	cmdReadLog
 	cmdKeywords
+	cmdAppearance
+	cmdComfortable
+	cmdCommandColors
+	cmdStatusColors
+	cmdColorKeywords
 )
 const sysAbout = 0x1ad0
 const (
@@ -97,6 +102,10 @@ var groups = []group{
 	{"会话(&S)", []entry{{cmdClone, "在新标签打开相同连接"}, {cmdDisconnect, "断开连接"}, {cmdReconnect, "重连"}, {cmdReconnectAll, "重连所有…"}, {}, {cmdNext, "下一个标签\tCtrl+Tab"}, {cmdPrevious, "上一个标签\tCtrl+Shift+Tab"}, {cmdCloseTab, "关闭当前标签\tCtrl+Shift+W"}}},
 	{"编辑(&E)", []entry{{cmdCopy, "复制选区\tCtrl+Shift+C"}, {cmdPasteSelected, "粘贴选区\t右键"}, {cmdSelectionToCommand, "将选区放入命令栏"}, {cmdPaste, "粘贴剪贴板\tCtrl+V"}, {cmdSelectScreen, "选择当前屏幕"}, {cmdCopyOnSelect, "拖选即复制"}, {}, {cmdFind, "查找终端内容…\tCtrl+Shift+F"}, {cmdFocus, "聚焦命令栏\tCtrl+Shift+L"}, {cmdClear, "清除滚动历史"}}},
 	{"视图(&V)", []entry{{cmdSidebar, "监控侧栏"}, {cmdFiles, "文件面板"}, {cmdNumbers, "显示行号"}, {cmdBottom, "回到最新输出"}, {}, {cmdOnePane, "单窗口"}, {cmdTwoPane, "左右分屏"}, {cmdFourPane, "四分屏"}, {}, {cmdZoomIn, "放大终端字号\tCtrl++"}, {cmdZoomOut, "缩小终端字号\tCtrl+-"}, {cmdZoomReset, "还原终端字号\tCtrl+0"}}},
+	{"外观(&A)", []entry{
+		{cmdAppearance, "字体、背景与预览…"}, {cmdComfortable, "舒适阅读预设…"}, {},
+		{cmdCommandColors, "命令与参数着色"}, {cmdStatusColors, "日志状态着色"}, {cmdColorKeywords, "当前标签关键字高亮…"},
+	}},
 	{"文件(&F)", []entry{
 		{cmdPreviewFile, "预览文件\tF3"}, {cmdEditFile, "编辑文件…\tF4"}, {cmdFileProperties, "属性…"}, {},
 		{cmdUpload, "上传文件…"}, {cmdDownload, "下载所选文件…"}, {cmdArchive, "打包传输为 ZIP…"}, {cmdTransfers, "传输队列"}, {},
@@ -181,7 +190,7 @@ func (a *desktop) canRun(id int) bool {
 	term := t != nil && t.term != nil && t.state != "opening"
 	path := t.online() && a.files.list.Path != "" && !a.files.loading
 	switch id {
-	case cmdKeywords:
+	case cmdKeywords, cmdColorKeywords:
 		return term
 	case cmdRecording:
 		if a.recording != nil {
@@ -254,7 +263,11 @@ func (a *desktop) checked(id int) bool {
 	switch id {
 	case cmdRecording:
 		return a.recording != nil && !a.recording.closed
-	case cmdKeywords:
+	case cmdCommandColors:
+		return a.prefs.CommandColors
+	case cmdStatusColors:
+		return a.prefs.StatusColors
+	case cmdKeywords, cmdColorKeywords:
 		return a.active != nil && a.active.keywords != nil
 	case cmdOnePane:
 		return a.paneCount() == 1
@@ -318,6 +331,7 @@ func (a *desktop) clearScrollback() {
 		return
 	}
 	t.term.ClearScrollback()
+	t.invalidateColors()
 	t.clearSelection()
 	t.search.invalidate()
 	a.invalidate()
@@ -334,7 +348,17 @@ func (a *desktop) command(id int) {
 	a.dismissTabMenu()
 	t := a.active
 	switch id {
-	case cmdKeywords:
+	case cmdAppearance, cmdComfortable:
+		a.appearanceDialog(id == cmdComfortable)
+	case cmdCommandColors, cmdStatusColors:
+		p := a.prefs.appearance
+		if id == cmdCommandColors {
+			p.CommandColors = !p.CommandColors
+		} else {
+			p.StatusColors = !p.StatusColors
+		}
+		a.applyAppearance(p)
+	case cmdKeywords, cmdColorKeywords:
 		a.keywordDialog()
 	case cmdRecording:
 		a.toggleRecording()

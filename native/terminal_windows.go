@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -18,12 +19,20 @@ import (
 
 type palette struct {
 	bg, fg, bar, sub, edge, cursor, sel ink
+	name                                string
+	light                               bool
+	tints                               *[roleCount]ink
 }
 
 var schemes = []palette{
-	{navy, 0xe0eaf6, darkBar, soft, 0x2c4663, 0x78e2c4, 0x355b82},
-	{0x16191f, 0xe0e7f1, 0x0f1217, 0xbec6d4, 0x374150, 0x86e5bd, 0x44505e},
-	{0xfafbfe, 0x172943, 0xe9eff5, 0x3e5773, 0xc8d3e3, 0x2768cf, 0xb9d7ff},
+	{navy, 0xe0eaf6, darkBar, soft, 0x2c4663, 0x78e2c4, 0x355b82, "深海蓝", false, &oceanRoles},
+	{0x16191f, 0xe0e7f1, 0x0f1217, 0xbec6d4, 0x374150, 0x86e5bd, 0x44505e, "石墨黑", false, &graphiteRoles},
+	{0xfafbfe, 0x172943, 0xe9eff5, 0x3e5773, 0xc8d3e3, 0x2768cf, 0xb9d7ff, "浅色", true, &dayRoles},
+	{0x102722, 0xdcefe4, 0x0b1d19, 0xb3d1c4, 0x305149, 0x7ce8bc, 0x305c50, "松林绿", false, &pineRoles},
+	{0x211d32, 0xeee9ff, 0x191527, 0xc6bedf, 0x48415f, 0xe3b3ff, 0x514274, "暮光紫", false, &twilightRoles},
+	{0x050608, 0xf7f9ff, 0x101114, 0xc6cedc, 0x383d48, 0xffdc71, 0x34476a, "曜石黑", false, &blackRoles},
+	{0xfff6e5, 0x392f24, 0xf4e9d4, 0x6f5d4c, 0xe1d0b4, 0x9b5017, 0xf5d599, "暖纸", true, &paperRoles},
+	{0xeaf6f1, 0x17392e, 0xddeee8, 0x416759, 0xb9d6ca, 0x006858, 0xa8dfcd, "薄荷", true, &mintRoles},
 }
 var ansiColors = [16]ink{0x34475e, 0xff7e85, 0x6ce1b4, 0xf8d580, 0x71b4ff, 0xcba0ff, 0x66d8ed, 0xd7e4f4, 0x758ba4, 0xff979c, 0x93f3c6, 0xffe797, 0x97ccff, 0xe2baff, 0x9aeeff, 0xffffff}
 var lightANSI = [16]ink{0x223044, 0xb42338, 0x047a48, 0x9d5f0a, 0x175dc5, 0x874199, 0x10768b, 0xc6ccd8, 0x52617d, 0xcc333b, 0x008956, 0x8d6b13, 0x176cbe, 0xa54cb5, 0x087e9a, 0xeeeeee}
@@ -49,7 +58,7 @@ func termInk(c color.Color, fallback ink, light bool) ink {
 	return ink((r>>8)<<16 | (g>>8)<<8 | (b >> 8))
 }
 
-func (a *desktop) cellSize() (int, int) { return (a.prefs.Font*3 + 2) / 5, a.prefs.Font + 6 }
+func (a *desktop) cellSize() (int, int) { return a.prefs.cellSize() }
 func (a *desktop) gutter() int {
 	if !a.prefs.LineNumbers {
 		return 0
@@ -89,6 +98,7 @@ func (a *desktop) resizeOne(t *sessionTab, r rect) {
 	if t.term.Width() != cols || t.term.Height() != rows {
 		t.clearSelection()
 		t.term.Resize(cols, rows)
+		t.invalidateColors()
 		t.search.invalidate()
 		a.invalidate()
 	}
@@ -216,22 +226,37 @@ type runStyle struct {
 }
 
 func (a *desktop) drawCells(t *sessionTab, p palette, r rect) {
+	a.drawGrid(t, p, r, a.prefs.appearance, &a.c.live, a.gutter())
+}
+
+func (a *desktop) drawGrid(t *sessionTab, p palette, r rect, look appearance, fonts *gridFonts, gutter int) {
 	e, c := t.term, &a.c
 	if e == nil {
 		return
 	}
-	cw, ch := a.cellSize()
-	x0, y0 := r.x+14+a.gutter(), r.y+10
+	cw, ch := look.cellSize()
+	x0, y0 := r.x+14+gutter, r.y+10
 	pos := e.CursorPosition()
 	offset := e.ScrollOffset()
-	keymarks := t.highlight()
+	view := e.PaintView()
+	var scratch uv.Line
+	if offset > 0 || t.finding && e.ScrollbackLen() > 0 {
+		if len(c.historyRow) < e.Width() {
+			c.historyRow = make(uv.Line, e.Width())
+		}
+		scratch = c.historyRow
+		defer clear(scratch)
+	}
+	keymarks := t.highlight(view, scratch)
+	colors := t.colorMarks(look, view, scratch)
+	roles := p.tints
 	var highlights []byte
 	if t.finding {
-		highlights = t.visibleMatches()
+		highlights = t.visibleMatches(view, scratch)
 	}
 	showCursor := t == a.active && offset == 0 && t.online() && !e.CursorHidden() && a.modal == nil
-	if a.prefs.LineNumbers {
-		g := a.gutter()
+	if gutter > 0 {
+		g := gutter
 		c.fill(rect{r.x, r.y, g + 4, r.h - 45}, p.bar)
 		c.fill(rect{r.x + g + 3, r.y + 5, 1, r.h - 54}, p.edge)
 		base := e.ScrollbackLen() - offset
@@ -247,15 +272,25 @@ func (a *desktop) drawCells(t *sessionTab, p palette, r rect) {
 		}
 	}
 	clip := c.clip(rect{x0, y0, r.right() - x0 - 7, r.h - 55})
+	// SaveDC must own the font before batching selections.
+	if clip == 0 {
+		return
+	}
 	defer c.restore(clip)
 	// Position each glyph at its cell boundary. GetTextExtent alone drifts
 	// across mixed narrow/CJK runs, especially at fractional DPI settings.
 	var chars [1536]uint16
 	var advances [1536]int32
+	// RestoreDC restores the original selections once per pane. Avoid reselecting
+	// the same font and allocating a LazyProc argument slice for each token.
+	var selected win.HFONT
+	lastColor := ink(0xffffffff)
+	extTextOut := extText.Addr()
 	limitW, limitH := min(e.Width(), (r.w-10)/cw), min(e.Height(), (r.h-40)/ch)
 	var style runStyle
 	for row := 0; row < limitH; row++ {
 		y := y0 + row*ch
+		cells, _ := view.Row(row-offset, scratch)
 		start, count := 0, 0
 		flush := func(end int) {
 			if end <= start {
@@ -268,18 +303,30 @@ func (a *desktop) drawCells(t *sessionTab, p palette, r rect) {
 			if count == 0 {
 				return
 			}
-			prev := win.SelectObject(c.dc, win.HGDIOBJ(c.font(a.prefs.Font, style.style)))
-			win.SetTextColor(c.dc, bgr(style.fg))
+			font := fonts.get(c, style.style)
+			if selected != font.handle {
+				win.SelectObject(c.dc, win.HGDIOBJ(font.handle))
+				selected = font.handle
+			}
+			if lastColor != style.fg {
+				win.SetTextColor(c.dc, bgr(style.fg))
+				lastColor = style.fg
+			}
 			top := c.px(y + 2)
 			if style.style&mono == 0 {
 				top = c.px(y)
 			}
-			extText.Call(uintptr(c.dc), uintptr(c.px(line.x)), uintptr(top), 0, 0, uintptr(unsafe.Pointer(&chars[0])), uintptr(count), uintptr(unsafe.Pointer(&advances[0])))
-			win.SelectObject(c.dc, prev)
+			if look.Face != 0 || look.Spacing != 0 {
+				top = c.px(y) + (c.px(y+ch)-c.px(y)-font.height)/2
+			}
+			syscall.SyscallN(extTextOut, uintptr(c.dc), uintptr(c.px(line.x)), uintptr(top), 0, 0, uintptr(unsafe.Pointer(&chars[0])), uintptr(count), uintptr(unsafe.Pointer(&advances[0])))
 			count = 0
 		}
 		for col := 0; col < limitW; {
-			cell := t.cell(col, row-offset)
+			var cell *uv.Cell
+			if col < len(cells) {
+				cell = &cells[col]
+			}
 			width := 1
 			content := " "
 			s := runStyle{p.fg, p.bg, mono}
@@ -289,8 +336,13 @@ func (a *desktop) drawCells(t *sessionTab, p palette, r rect) {
 					content = cell.Content
 				}
 				st := cell.Style
-				s.fg = termInk(st.Fg, p.fg, a.prefs.Theme == 2)
-				s.bg = termInk(st.Bg, p.bg, a.prefs.Theme == 2)
+				s.fg = termInk(st.Fg, p.fg, p.light)
+				s.bg = termInk(st.Bg, p.bg, p.light)
+				if len(colors) > 0 && st.Fg == nil && st.Bg == nil && st.Attrs&(uv.AttrReverse|uv.AttrConceal) == 0 {
+					if role := colors[row*e.Width()+col]; role != plainText {
+						s.fg = roles[role]
+					}
+				}
 				if st.Attrs&uv.AttrReverse != 0 {
 					s.fg, s.bg = s.bg, s.fg
 				}
@@ -441,7 +493,11 @@ func (a *desktop) drawCommandBar(r rect) {
 		c.text(rect{x, box.y, 70, 34}, fmt.Sprintf("%d × %d", t.term.Width(), t.term.Height()), 12, mono, p.sub, center)
 		x -= 27
 		a.tool("send", rect{x, box.y + 4, 26, 26}, "CornerDownLeft", "发送命令 · Enter", sky, a.sendCommand)
-		a.field("command", rect{box.x + 35, box.y + 8, x - box.x - 39, 19}, t.draft, "输入命令，Enter 发送，↑ ↓ 查看历史，Esc 返回终端", p.fg, p.bar, mono, 14, false)
+		fieldHeight := 19
+		if a.prefs.Face != 0 || a.prefs.Weight != 0 {
+			fieldHeight = clamp(c.logical(c.live.get(c, commandFont).height)+2, 19, 30)
+		}
+		a.field("command", rect{box.x + 35, box.y + (box.h-fieldHeight+1)/2, x - box.x - 39, fieldHeight}, t.draft, "输入命令，Enter 发送，↑ ↓ 查看历史，Esc 返回终端", p.fg, p.bar, mono, 14, false)
 	}
 	if t.finding {
 		if a.loc.term.w >= 345 {

@@ -75,7 +75,7 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 	}
 	ctrl, shift, alt := m&cvt.ModCtrl != 0, m&cvt.ModShift != 0, m&cvt.ModAlt != 0
 	name := a.fieldKey(hwnd)
-	if alt && !ctrl && (k == win.VK_F4 || strings.ContainsRune("CSEVFTH", rune(k))) {
+	if alt && !ctrl && (k == win.VK_F4 || strings.ContainsRune("CSEVAFTH", rune(k))) {
 		return false
 	}
 	if f := a.fields[name]; f != nil && f.composing {

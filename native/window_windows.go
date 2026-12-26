@@ -26,7 +26,7 @@ import (
 
 const (
 	appName        = "HShell"
-	version        = "1.3.0"
+	version        = "1.3.1"
 	appClass       = "HShell.Desktop.1"
 	appMutex       = "Local\\HShell.3d9045c6-8ba2-4517-9bf3-098439fa80d3"
 	wmWork         = 0x8000 + 40
@@ -452,6 +452,15 @@ func (a *desktop) visibility(visible bool) {
 			a.c.release()
 			a.c.harbor.release()
 			a.c.releaseLogos()
+			a.detachCommandFont()
+			a.c.releaseGrid()
+			for _, tab := range a.tabs {
+				tab.colors = colorGrid{}
+				if tab.keywords != nil {
+					tab.keywords.marks = nil
+					tab.keywords.valid = false
+				}
+			}
 		}
 		win.KillTimer(a.hwnd, sampleTimer)
 		win.KillTimer(a.hwnd, drawTimer)
@@ -727,6 +736,7 @@ func (a *desktop) paint(dc win.HDC, invalid win.RECT) {
 }
 
 func (a *desktop) render() {
+	a.prepareFonts()
 	clear(a.areas)
 	a.areas = a.areas[:0]
 	a.loc = layout{}

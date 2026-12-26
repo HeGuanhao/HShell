@@ -19,6 +19,7 @@ type field struct {
 	fg, bg                                   ink
 	visible, shown, custom, composing, empty bool
 	cue                                      string
+	colored                                  bool
 }
 
 func (a *desktop) field(key string, r rect, initial, placeholder string, fg, bg ink, style, size int, secret bool) {
@@ -72,12 +73,19 @@ func (a *desktop) field(key string, r rect, initial, placeholder string, fg, bg 
 		win.InvalidateRect(f.hwnd, nil, true)
 	}
 	f.visible = true
-	font := a.c.font(size, style)
+	var font win.HFONT
+	if key == "command" && a.c.live.spec.size > 0 {
+		font = a.c.live.get(&a.c, commandFont).handle
+	} else {
+		font = a.c.font(size, style)
+	}
 	if f.font != font {
 		f.font = font
 		win.SendMessage(f.hwnd, win.WM_SETFONT, uintptr(font), 1)
 	}
-	if f.fg != fg || f.bg != bg {
+	colored := key == "command" && a.prefs.CommandColors
+	if f.fg != fg || f.bg != bg || f.colored != colored {
+		f.colored = colored
 		f.fg = fg
 		f.bg = bg
 		win.InvalidateRect(f.hwnd, nil, true)
@@ -208,6 +216,9 @@ func (a *desktop) changed(hwnd win.HWND) {
 	case "filter":
 		a.filterDirectory(true)
 	case "command":
+		if f := a.fields[key]; f != nil && f.colored && !f.composing {
+			win.InvalidateRect(hwnd, nil, false)
+		}
 		if t := a.active; t != nil && !t.history.recalling {
 			t.history.reset()
 		}

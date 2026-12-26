@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode"
 
+	"charm.land/cvt"
 	"github.com/HeGuanhao/HShell/internal/transcript"
 	uv "github.com/charmbracelet/ultraviolet"
 )
@@ -114,7 +115,7 @@ type keywords struct {
 	patterns     []terminalSearch
 	marks        []byte
 	w, h, offset int
-	valid        bool
+	valid, held  bool
 }
 
 func (t *sessionTab) setKeywords(raw string) error {
@@ -144,13 +145,13 @@ func (t *sessionTab) setKeywords(raw string) error {
 
 // Only dirty visible grids are scanned. Search highlights and selection
 // take precedence, without altering the contents that get copied.
-func (t *sessionTab) highlight() []byte {
+func (t *sessionTab) highlight(view cvt.PaintView, scratch uv.Line) []byte {
 	k, e := t.keywords, t.term
 	if k == nil || e == nil {
 		return nil
 	}
 	w, h, off := e.Width(), e.Height(), e.ScrollOffset()
-	if k.valid && k.w == w && k.h == h && k.offset == off {
+	if k.valid && k.held == view.Held() && k.w == w && k.h == h && k.offset == off {
 		return k.marks
 	}
 	if cap(k.marks) < w*h {
@@ -159,14 +160,15 @@ func (t *sessionTab) highlight() []byte {
 		k.marks = k.marks[:w*h]
 		clear(k.marks)
 	}
-	k.valid, k.w, k.h, k.offset = true, w, h, off
+	k.valid, k.held, k.w, k.h, k.offset = true, view.Held(), w, h, off
 	var cursors [8]searchCursor
 	for row := 0; row < h; row++ {
 		y := row - off
-		line, wrap := e.ReadRow(y)
+		line, wrap := view.Row(y, scratch)
 		for i := range k.patterns {
-			cursors[i].line(&k.patterns[i], w, y, line, wrap, func(_ searchHit, places []uv.Position) {
-				for _, pos := range places {
+			cur, pattern := &cursors[i], &k.patterns[i]
+			cur.line(pattern, w, y, line, wrap, func(_ searchHit) {
+				for _, pos := range cur.positions[:len(pattern.needle)] {
 					k.marks[(pos.Y+off)*w+pos.X] = byte(1 + i%3)
 				}
 			})

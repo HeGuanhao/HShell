@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"github.com/HeGuanhao/HShell/internal/brand"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
 )
@@ -166,7 +167,8 @@ const (
 )
 
 type canvas struct {
-	dpi int
+	historyRow uv.Line
+	dpi        int
 	bitmap
 	harbor, icons                  bitmap
 	homeLogo, aboutLogo, smallLogo bitmap
@@ -174,6 +176,8 @@ type canvas struct {
 	mask                           *image.Alpha
 	cache                          map[glyphStyle]win.POINT
 	fonts                          map[fontKey]win.HFONT
+	families                       [len(fontChoices)]privateFamily
+	live, sample                   gridFonts
 }
 
 func (c *canvas) freeFonts() {
@@ -183,6 +187,7 @@ func (c *canvas) freeFonts() {
 	c.fonts = nil
 }
 func (c *canvas) close() {
+	c.releaseGrid()
 	c.release()
 	c.icons.release()
 	c.harbor.release()
@@ -307,11 +312,16 @@ func (c *canvas) font(size, style int) win.HFONT {
 	if f := c.fonts[k]; f != 0 {
 		return f
 	}
-	lf := win.LOGFONT{LfHeight: -c.px(size), LfCharSet: win.DEFAULT_CHARSET, LfWeight: 400, LfQuality: win.CLEARTYPE_QUALITY}
 	face := "Microsoft YaHei UI"
 	if style&mono != 0 {
 		face = "Consolas"
 	}
+	f := c.makeFont(face, size, style)
+	c.fonts[k] = f
+	return f
+}
+func (c *canvas) makeFont(face string, size, style int) win.HFONT {
+	lf := win.LOGFONT{LfHeight: -c.px(size), LfCharSet: win.DEFAULT_CHARSET, LfWeight: 400, LfQuality: win.CLEARTYPE_QUALITY}
 	if style&bold != 0 {
 		lf.LfWeight = 700
 	}
@@ -325,9 +335,7 @@ func (c *canvas) font(size, style int) win.HFONT {
 		lf.LfStrikeOut = 1
 	}
 	copy(lf.LfFaceName[:], utf16.Encode([]rune(face)))
-	f := win.CreateFontIndirect(&lf)
-	c.fonts[k] = f
-	return f
+	return win.CreateFontIndirect(&lf)
 }
 
 const (

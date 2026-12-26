@@ -82,13 +82,20 @@ func dispatchEdit(hwnd win.HWND, msg uint32, w, l, id, ref uintptr) uintptr {
 	case 0x10e: // WM_IME_ENDCOMPOSITION
 		f.composing = false
 		win.InvalidateRect(hwnd, nil, true)
+	case win.WM_LBUTTONUP, win.WM_KEYUP, win.EM_SETSEL:
+		result := forward()
+		if f.colored && !f.composing {
+			win.InvalidateRect(hwnd, nil, false)
+		}
+		return result
 	case win.WM_PAINT, 0x318, 0x317: // WM_PRINTCLIENT and WM_PRINT
 		result := forward()
-		if f.cue == "" || f.composing || win.SendMessage(hwnd, win.WM_GETTEXTLENGTH, 0, 0) != 0 {
+		// WM_PRINT asks the control to paint with WM_PRINTCLIENT.
+		if msg == 0x317 || f.composing || f.cue == "" {
 			return result
 		}
-		if msg == 0x317 {
-			// WM_PRINT asks the control to paint with WM_PRINTCLIENT.
+		n := int(win.SendMessage(hwnd, win.WM_GETTEXTLENGTH, 0, 0))
+		if n > 0 && !f.colored {
 			return result
 		}
 		dc := win.HDC(w)
@@ -101,6 +108,10 @@ func dispatchEdit(hwnd win.HWND, msg uint32, w, l, id, ref uintptr) uintptr {
 		}
 		var bounds win.RECT
 		win.GetClientRect(hwnd, &bounds)
+		if n > 0 {
+			a.paintDraft(f, dc, bounds, n)
+			return result
+		}
 		size := 12
 		if key == "quick" {
 			size = 14
@@ -108,7 +119,7 @@ func dispatchEdit(hwnd win.HWND, msg uint32, w, l, id, ref uintptr) uintptr {
 		previous := win.SelectObject(dc, win.HGDIOBJ(a.c.font(size, normal)))
 		oldMode := win.SetBkMode(dc, win.TRANSPARENT)
 		shade := ink(0x96abc5)
-		if f.bg == white || f.bg == schemes[2].bar {
+		if f.bg == white || (key == "command" || key == "query") && schemes[a.prefs.Theme].light {
 			shade = 0x788da7
 		}
 		old := win.SetTextColor(dc, bgr(shade))

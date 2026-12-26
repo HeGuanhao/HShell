@@ -15,7 +15,7 @@ $oldSource = Join-Path $folder 'reference'
 $settings = @{
     GOARCH='amd64'; CGO_ENABLED='0'; GOMAXPROCS='4'; GOGC='65'; GOMEMLIMIT='1200MiB'
     HSHELL_UI_TEST='1'; HSHELL_TRAY_TEST='0'; HSHELL_SNAPSHOT_DIR=''; HSHELL_TEST_EXE=''
-    HSHELL_MATRIX=''; HSHELL_MEMTEST='1'; HSHELL_CYCLES='300'; HSHELL_BATCHES='100'
+    HSHELL_MATRIX=''; HSHELL_TEST_APPEARANCE='0'; HSHELL_MEMTEST='1'; HSHELL_CYCLES='300'; HSHELL_BATCHES='100'
     HSHELL_SOAK_SECONDS="$SoakSeconds"
 }
 $original = @{}
@@ -49,7 +49,11 @@ try {
     if ($LASTEXITCODE) { throw 'Fetch the baseline revision before benchmarking' }
     Expand-Archive -LiteralPath $zip -DestinationPath $oldSource
     foreach ($fixture in @("matrix_windows_test.go", "handles_windows_test.go", "load_windows_test.go")) {
-        Copy-Item -LiteralPath "native/$fixture" -Destination (Join-Path $oldSource "native/$fixture") -Force
+        # Historical test binaries do not contain the optional v1.3.1 font
+        # setup. Run both default configurations with identical workloads.
+        $text = [IO.File]::ReadAllText((Join-Path $root "native/$fixture"))
+        $text = $text.Replace('z.loadTestAppearance()', '')
+        [IO.File]::WriteAllText((Join-Path $oldSource "native/$fixture"), $text, [Text.UTF8Encoding]::new($false))
     }
     Build-MatrixBinary $oldSource 'before'
     Build-MatrixBinary $root 'after'

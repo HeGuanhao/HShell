@@ -31,10 +31,11 @@ func (e *Emulator) SnapshotForSearch() *SearchRows {
 		out.rows[i] = s.lines[j]
 		out.wraps[i] = s.wrapped[j].wrap() != noWrap
 	}
+	view := e.PaintView()
 	for y := range e.Height() {
-		line, kind := e.row(y)
+		line, wrap := view.Row(y, nil)
 		out.rows[n+y] = storedLine{raw: slices.Clone(line)}
-		out.wraps[n+y] = kind != noWrap
+		out.wraps[n+y] = wrap
 	}
 	return out
 }

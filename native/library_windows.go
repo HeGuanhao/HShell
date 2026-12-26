@@ -69,8 +69,9 @@ func (a *desktop) drawSettings(r rect) {
 	c, d := &a.c, a.modal
 	p := &d.prefs
 	x, y, w := r.x, r.y, (r.w-16)/2
-	themes := []string{"深海蓝", "石墨黑", "浅色"}
-	a.selectBox(rect{x, y, w, 56}, "theme", "终端配色", themes[p.Theme], themes, func(i int) { p.Theme = i })
+	c.text(rect{x, y, w + 60, 21}, "终端外观", 12, normal, label, left)
+	c.text(rect{x, y + 22, r.w - 159, 31}, fontChoices[p.Face].name+"  ·  "+strconv.Itoa(p.Font)+" px  ·  "+schemes[p.Theme].name, 13, normal, textColor, left)
+	a.button("settings-appearance", rect{r.right() - 149, y + 12, 149, 33}, "字体、背景与着色…", "", false, func() { a.appearanceDialog(false) })
 	combo := func(x, y int, id, title, unit string, values []int, target *int) {
 		list := make([]string, len(values))
 		for i, v := range values {
@@ -78,7 +79,6 @@ func (a *desktop) drawSettings(r rect) {
 		}
 		a.selectBox(rect{x, y, w, 56}, id, title, strconv.Itoa(*target)+unit, list, func(i int) { *target = values[i] })
 	}
-	combo(x+w+16, y, "font", "终端字号", " px", []int{11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25}, &p.Font)
 	y += 68
 	combo(x, y, "history", "每个会话保留的滚动行数", " 行", []int{500, 1000, 2000, 3000, 5000}, &p.Scrollback)
 	combo(x+w+16, y, "interval", "监控间隔", " 秒", []int{3, 4, 5, 10, 15, 30, 60}, &p.Interval)

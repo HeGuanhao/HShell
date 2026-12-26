@@ -21,6 +21,9 @@ type authQuestion struct {
 }
 
 type popup struct {
+	demoSize                             int
+	parent                               *popup
+	demo                                 *sessionTab
 	question                             authQuestion
 	action                               tabAction
 	kind, title, icon                    string
@@ -80,6 +83,10 @@ func (a *desktop) dismissOrBack() {
 	}
 	if a.modal.kind == "trust" {
 		a.answer(false)
+		return
+	}
+	if a.modal.kind == "appearance" && a.modal.parent != nil {
+		a.display(a.modal.parent, "terminal")
 		return
 	}
 	if a.modal.kind == "history" {
@@ -271,11 +278,24 @@ func (a *desktop) submitDialog(launch bool) {
 			a.manager()
 			a.toast("连接记录已保存", false)
 		}
+	case "appearance":
+		if d.parent != nil {
+			d.parent.prefs.appearance = d.prefs.appearance
+			a.display(d.parent, "terminal")
+		} else {
+			a.dismiss()
+			a.applyAppearance(d.prefs.appearance)
+		}
 	case "settings":
+		prev := a.prefs
 		a.prefs = d.prefs
 		for _, t := range a.tabs {
-			if t.term != nil {
+			if !a.prefs.CommandColors && !a.prefs.StatusColors {
+				t.colors = colorGrid{}
+			}
+			if t.term != nil && prev.Scrollback != a.prefs.Scrollback {
 				t.search.invalidate()
+				t.invalidateColors()
 				t.term.SetScrollbackSize(a.prefs.Scrollback)
 			}
 			if a.prefs.NoMonitor {
@@ -381,6 +401,8 @@ func (a *desktop) drawDialog() {
 		width, height = 424, 204
 	case "settings":
 		width, height = 498, 416
+	case "appearance":
+		width, height = 790, 526
 	case "trust":
 		width, height = 520, 288
 		if d.challenge.check.Previous != "" {
@@ -472,6 +494,8 @@ func (a *desktop) drawDialog() {
 		a.secretField(rect{body.x, body.y + 31, body.w, 57}, "仅用于本次连接")
 	case "name":
 		a.lineField(rect{body.x, body.y + 6, body.w, 58}, "filename", "名称", d.old, "请输入名称", false)
+	case "appearance":
+		a.drawAppearance(body)
 	case "settings":
 		a.drawSettings(body)
 	case "trust":
@@ -502,6 +526,10 @@ func (a *desktop) drawDialog() {
 	c.fill(foot, rail)
 	c.fill(rect{foot.x, foot.y, foot.w, 1}, border)
 	x, y := r.right()-22, foot.y+11
+	if d.kind == "appearance" {
+		a.appearanceFooter(x, y, r.x+22)
+		return
+	}
 	if d.kind == "properties" {
 		a.link("copy-properties", rect{r.x + 18, y, 136, 33}, "复制属性", "Copy", blue, func() { a.copy(fileDetails(d)) })
 		a.button("close-properties", rect{x - 82, y, 82, 33}, "关闭", "", false, a.dismiss)

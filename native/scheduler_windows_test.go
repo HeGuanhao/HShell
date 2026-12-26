@@ -204,7 +204,7 @@ func TestStylesAndLinkHistory(t *testing.T) {
 func TestVisibleKeywordsRespectConcealAndScroll(t *testing.T) {
 	tab := newSession(blank(), 24, 5, 1000)
 	defer tab.close()
-	if tab.highlight() != nil {
+	if tab.highlight(tab.term.PaintView(), nil) != nil {
 		t.Fatal("highlight enabled by default")
 	}
 	if err := tab.setKeywords("错误，WARN,密文"); err != nil {
@@ -212,26 +212,26 @@ func TestVisibleKeywordsRespectConcealAndScroll(t *testing.T) {
 	}
 	tab.term.Write([]byte("错误 Warn \x1b[8m密文\x1b[0m\r\n"))
 	original := tab.term.String()
-	m := tab.highlight()
+	m := tab.highlight(tab.term.PaintView(), nil)
 	if m[0] != 1 || m[2] != 1 || m[5] != 2 || m[8] != 2 || m[10] != 0 || m[12] != 0 || tab.term.String() != original {
 		t.Fatal("marks, conceal, or content changed", m[:14])
 	}
-	if &tab.highlight()[0] != &m[0] {
+	if &tab.highlight(tab.term.PaintView(), nil)[0] != &m[0] {
 		t.Fatal("cache reallocated")
 	}
 	d := &desktop{hidden: true}
 	d.feed(tab, []byte(strings.Repeat("other\r\n", 30)))
-	if !bytes.Equal(tab.highlight(), make([]byte, len(m))) {
+	if !bytes.Equal(tab.highlight(tab.term.PaintView(), nil), make([]byte, len(m))) {
 		t.Fatal("stale visible highlights")
 	}
 	tab.term.SetScrollOffset(2000)
-	if tab.highlight()[0] != 1 {
+	if tab.highlight(tab.term.PaintView(), nil)[0] != 1 {
 		t.Fatal("keyword in history")
 	}
 	if tab.setKeywords("1,2,3,4,5,6,7,8,9") == nil || tab.setKeywords(strings.Repeat("啊", 65)) == nil {
 		t.Fatal("terms not bounded")
 	}
-	if err := tab.setKeywords(" "); err != nil || tab.highlight() != nil {
+	if err := tab.setKeywords(" "); err != nil || tab.highlight(tab.term.PaintView(), nil) != nil {
 		t.Fatal("disable failed")
 	}
 }

@@ -183,7 +183,14 @@ func (a *desktop) drawFrame() {
 		icon = "ShieldCheck"
 	}
 	c.symbol(rect{w - 238, h - 19, 14, 14}, icon, label)
-	c.text(rect{w - 218, h - 25, 206, 25}, fmt.Sprintf("SSH   |   %s   |   %d px   |   v%s", encoding, a.prefs.Font, version), 11, normal, label, right)
+	c.text(rect{w - 220, h - 25, 92, 25}, "SSH   |   "+encoding+"   |", 11, normal, label, right)
+	sizeLink := rect{w - 126, h - 24, 54, 23}
+	a.area("appearance", sizeLink, "终端外观 · 字体、背景与着色", func() { a.appearanceDialog(false) })
+	if a.hot == "appearance" {
+		c.box(sizeLink, pale, pale, 4)
+	}
+	c.text(sizeLink, strconv.Itoa(a.prefs.Font)+" px", 11, bold, blue, center)
+	c.text(rect{w - 71, h - 25, 60, 25}, "|   v"+version, 11, normal, label, left)
 	a.area("about", rect{w - 68, h - 24, 62, 23}, "关于 HShell · 检查更新", a.about)
 }
 func (a *desktop) drawToolbar() {

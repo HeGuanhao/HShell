@@ -24,6 +24,7 @@ func (a *desktop) balanceHistory() {
 		t.term.Scrollback().SetByteBudget(limit)
 		if t.term.ScrollbackLen() != before {
 			t.clearSelection()
+			t.invalidateColors()
 			t.search.invalidate()
 		}
 	}

@@ -259,7 +259,7 @@ func TestSearchAcrossSoftWrap(t *testing.T) {
 	defer tab.close()
 	tab.term.Write([]byte("12345678abCD\r\nab\r\ncd"))
 	tab.search.set("ABcd", false)
-	m := tab.visibleMatches()
+	m := tab.visibleMatches(tab.term.PaintView(), nil)
 	if len(m) != 50 || m[8] != 1 || m[9] != 1 || m[10] != 1 || m[11] != 1 || tab.search.visible != 1 {
 		t.Fatalf("soft wraps vs hard breaks: %v", m)
 	}

@@ -7,6 +7,7 @@ import (
 	"unicode"
 	"unicode/utf16"
 
+	"charm.land/cvt"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -22,7 +23,7 @@ type terminalSearch struct {
 	prefix                         []int
 	marks                          []byte
 	width, height, offset, visible int
-	valid, chosen                  bool
+	valid, chosen, held            bool
 	current                        searchHit
 	index, total                   int
 }
@@ -64,21 +65,24 @@ type searchCursor struct {
 	k, head   int
 }
 
-func (t *sessionTab) scan(lo, hi int, visit func(searchHit, []uv.Position)) {
+func (t *sessionTab) scan(cur *searchCursor, view cvt.PaintView, scratch uv.Line, lo, hi int, visit func(searchHit)) {
 	if t.term == nil || len(t.search.needle) == 0 {
 		return
 	}
-	var cur searchCursor
 	for y := lo; y <= hi; y++ {
-		line, wrap := t.term.ReadRow(y)
+		line, wrap := view.Row(y, scratch)
 		cur.line(&t.search, t.term.Width(), y, line, wrap, visit)
 	}
 }
 
-func (cur *searchCursor) line(s *terminalSearch, w, y int, line uv.Line, wrap bool, visit func(searchHit, []uv.Position)) {
+func (cur *searchCursor) line(s *terminalSearch, w, y int, line uv.Line, wrap bool, visit func(searchHit)) {
 	q := s.needle
 	positions := &cur.positions
 	k, head := cur.k, cur.head
+	// CVT omits the padding cell before a wide character that wrapped.
+	if wrap {
+		w = min(w, len(line))
+	}
 	for x := 0; x < w; {
 		var cell *uv.Cell
 		if x < len(line) {
@@ -121,7 +125,7 @@ func (cur *searchCursor) line(s *terminalSearch, w, y int, line uv.Line, wrap bo
 				k++
 			}
 			if k == len(q) {
-				visit(searchHit{positions[head], uv.Pos(x+width-1, y)}, positions[:len(q)])
+				visit(searchHit{positions[head], uv.Pos(x+width-1, y)})
 				k = 0
 			}
 		}
@@ -136,13 +140,13 @@ func (cur *searchCursor) line(s *terminalSearch, w, y int, line uv.Line, wrap bo
 	cur.k, cur.head = k, head
 }
 
-func (t *sessionTab) visibleMatches() []byte {
+func (t *sessionTab) visibleMatches(view cvt.PaintView, scratch uv.Line) []byte {
 	e, s := t.term, &t.search
 	if e == nil || len(s.needle) == 0 {
 		return nil
 	}
 	w, h, off := e.Width(), e.Height(), e.ScrollOffset()
-	if s.valid && s.width == w && s.height == h && s.offset == off {
+	if s.valid && s.held == view.Held() && s.width == w && s.height == h && s.offset == off {
 		return s.marks
 	}
 	n := w * h
@@ -153,14 +157,17 @@ func (t *sessionTab) visibleMatches() []byte {
 		clear(s.marks)
 	}
 	s.width, s.height, s.offset, s.visible = w, h, off, 0
-	s.valid = true
+	s.valid, s.held = true, view.Held()
 	lo, hi := -off, h-off-1
 	extend := (len(s.needle)*2 + w - 1) / w
 	oldest := -e.ScrollbackLen()
 	if e.IsAltScreen() {
 		oldest = 0
 	}
-	t.scan(max(oldest, lo-extend), min(e.Height()-1, hi+extend), func(hit searchHit, positions []uv.Position) {
+	// The visitor reads the local ring directly. Passing its slice through an
+	// arbitrary callback would move the ring to the heap on every repaint.
+	var cur searchCursor
+	t.scan(&cur, view, scratch, max(oldest, lo-extend), min(e.Height()-1, hi+extend), func(hit searchHit) {
 		if hit.to.Y < lo || hit.from.Y > hi {
 			return
 		}
@@ -169,7 +176,7 @@ func (t *sessionTab) visibleMatches() []byte {
 		if s.chosen && hit == s.current {
 			shade = 2
 		}
-		for _, pos := range positions {
+		for _, pos := range cur.positions[:len(s.needle)] {
 			if pos.Y >= lo && pos.Y <= hi {
 				s.marks[(pos.Y+off)*w+pos.X] = shade
 			}
@@ -228,7 +235,7 @@ func (a *desktop) find(step int) {
 	count, idx := 0, 0
 	chosen, current := s.chosen, s.current
 	added := e.AddedRows()
-	visit := func(hit searchHit, _ []uv.Position) {
+	visit := func(hit searchHit) {
 		count++
 		if count == 1 {
 			first = hit
@@ -274,7 +281,11 @@ func (a *desktop) find(step int) {
 	}
 
 	if (e.Height()-from)*e.Width() <= 60000 {
-		t.scan(from, e.Height()-1, visit)
+		var scratch uv.Line
+		if from < 0 {
+			scratch = make(uv.Line, e.Width())
+		}
+		t.scan(cur, e.PaintView(), scratch, from, e.Height()-1, visit)
 		done()
 		return
 	}

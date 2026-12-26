@@ -255,6 +255,9 @@ func (e *Emulator) beginSync() {
 	for y, line := range s.buf.Lines {
 		copy(snap.buf.Lines[y], line)
 	}
+	// Keep display-only search and color spans on the same soft-wrapped
+	// lines while applications update the live buffer.
+	snap.wrapped = append(snap.wrapped[:0], s.wrapped...)
 	snap.cur = s.cur
 	// Scrolling moves the images, so they are copied too.
 	snap.gfx.placements = make([]*placement, len(s.gfx.placements))

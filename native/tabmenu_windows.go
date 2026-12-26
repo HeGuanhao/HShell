@@ -92,7 +92,7 @@ func (a *desktop) drawTabMenu() {
 	}
 	b := m.frame.rect
 	r := rect{b.x, b.y + 4, b.w, 43}
-	if a.prefs.Theme == 2 && a.active != nil {
+	if a.active != nil && schemes[a.prefs.Theme].light {
 		c.box(rect{r.x + 1, r.y + 2, r.w, r.h}, 0xdbe4ef, 0xdbe4ef, 9)
 	} else {
 		c.box(rect{r.x + 1, r.y + 2, r.w, r.h}, 0x071222, 0x071222, 9)

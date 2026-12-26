@@ -20,14 +20,14 @@ import (
 )
 
 type preferences struct {
+	appearance
 	ManualCopy, LineNumbers                          bool
-	Font, Scrollback, Interval, Left, Bottom         int
-	Theme                                            int
+	Scrollback, Interval, Left, Bottom               int
 	NoMonitor, NoSidebar, Folded, ShowHidden, NoTree bool
 }
 
 func defaultPrefs() preferences {
-	return preferences{Font: 15, Scrollback: 1000, Interval: 4, Left: 246, Bottom: 245}
+	return preferences{appearance: defaultAppearance(), Scrollback: 1000, Interval: 4, Left: 246, Bottom: 245}
 }
 func readPrefs(root string) (preferences, error) {
 	var p preferences
@@ -48,8 +48,7 @@ func readPrefs(root string) (preferences, error) {
 	if !slices.Contains([]int{3, 4, 5, 10, 15, 30, 60}, p.Interval) {
 		p.Interval = 4
 	}
-	p.Font = clamp(p.Font, 11, 25)
-	p.Theme = clamp(p.Theme, 0, 2)
+	p.appearance.normalize()
 	p.Left = clamp(p.Left, 204, 2000)
 	p.Bottom = clamp(p.Bottom, 165, 2400)
 	if legacy {
@@ -146,6 +145,7 @@ func (a *desktop) sendCommand() {
 type sessionTab struct {
 	recording          *recording
 	keywords           *keywords
+	colors             colorGrid
 	paneDirty          bool
 	prompt             *profiles.Profile
 	id                 string
@@ -176,6 +176,7 @@ func (t *sessionTab) close() {
 	t.recording.stop()
 	t.clearSelection()
 	t.search = terminalSearch{}
+	t.colors = colorGrid{}
 	if t.term != nil {
 		_ = t.term.Close()
 		t.term.Freeze()
@@ -480,9 +481,7 @@ func (a *desktop) feed(t *sessionTab, b []byte) {
 		added = t.term.AddedRows()
 	}
 	_, _ = t.term.Write(b)
-	if t.keywords != nil {
-		t.keywords.valid = false
-	}
+	t.invalidateColors()
 	a.appendOutput(t, b)
 	if t.finding {
 		// Keep navigation anchored as log output scrolls past the viewport.

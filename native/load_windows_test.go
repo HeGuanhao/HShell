@@ -90,6 +90,7 @@ func TestSessionChurn(t *testing.T) {
 		t.Skip("set HSHELL_CYCLES to a positive integer")
 	}
 	z := newStudio(t)
+	z.loadTestAppearance()
 	t.Logf("pid=%d GOMAXPROCS=%d", os.Getpid(), runtime.GOMAXPROCS(0))
 	z.metric("home")
 	srv, tab := z.launch()
@@ -209,6 +210,7 @@ func TestContinuousOutput(t *testing.T) {
 		t.Skip("set HSHELL_BATCHES to a positive integer")
 	}
 	z := newStudio(t)
+	z.loadTestAppearance()
 	_, tab := z.launch()
 	start := time.Now()
 	last := start

@@ -31,16 +31,12 @@ const exampleOutput = "\x1b[2J\x1b[H" +
 	"你好，HShell\r\n" +
 	"\x1b[1;32mdemo@dev-linux\x1b[0m:\x1b[1;34m~\x1b[0m$ "
 
-func TestPreview(t *testing.T) {
-	if os.Getenv("HSHELL_SNAPSHOT_DIR") == "" {
-		t.Skip("no screenshot directory")
-	}
-	z := newStudio(t)
-	_, sess := z.launch()
+func (z *studio) previewData(sess *sessionTab) {
+	z.t.Helper()
 	z.sample()
 	z.wait("sample", func() bool { return !sess.sampling })
 	if sess.stats == nil {
-		t.Fatal(sess.sampleError)
+		z.t.Fatal(sess.sampleError)
 	}
 	sess.p.Host = "192.0.2.18"
 	sess.p.Port = 22
@@ -62,6 +58,15 @@ func TestPreview(t *testing.T) {
 		e.Owner = "1000/1000"
 		e.Modified = time.Date(2026, 12, 25, 9, minutes[e.Name], 0, 0, time.Local).UnixMilli()
 	}
+}
+
+func TestPreview(t *testing.T) {
+	if os.Getenv("HSHELL_SNAPSHOT_DIR") == "" {
+		t.Skip("no screenshot directory")
+	}
+	z := newStudio(t)
+	_, sess := z.launch()
+	z.previewData(sess)
 	z.feed(sess, []byte(exampleOutput))
 	z.mx, z.my = 0, 0
 	z.notice = ""
