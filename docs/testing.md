@@ -13,6 +13,26 @@
 | 界面 | 100%、125%、150%、175% 缩放、编辑表单、局部与完整绘制像素比对、键盘消息优先级 |
 | 托盘 | Explorer 注册与移除、单击事件、显示、隐藏和退出三个菜单分支 |
 
+## v1.3.2 提示音与静音
+
+[Windows 实测报告](validation-1.3.2.md) 记录提示音生成开销、WinMM 静音设备测试、Win32 菜单交互和升级验证。常规测试捕获事件，不向扬声器播放声音。测试窗口使用独立配置、内存剪贴板和本机回环服务。
+
+```powershell
+$env:HSHELL_UI_TEST = '1'
+go tool go-winres make --arch amd64 --out native/rsrc
+go test -mod=readonly -p 1 -count=1 -v -run '^TestSound' -bench '^BenchmarkSound' -benchmem ./native
+
+# 可选。在本机音频设备上播放全零采样，并在指定目录导出 7 个可手动试听的 WAV。
+$env:HSHELL_SILENT_AUDIO_TEST = '1'
+$env:HSHELL_SOUND_DIR = (New-Item -ItemType Directory -Force build\sound-preview).FullName
+go test -mod=readonly -p 1 -count=1 -v -run '^TestSound(Waves|SilentWinMM)$' ./native
+Remove-Item Env:HSHELL_SILENT_AUDIO_TEST, Env:HSHELL_SOUND_DIR
+```
+
+手工验收时，分别在扬声器和耳机上试听传输完成、传输异常与意外断开，确认容易区分。上传和下载一个新文件，再测试多个小文件、已存在的目标、暂停、取消、断网及重连。收进托盘后再完成一次传输。勾选全部静音，退出重开，确认原有事件开关仍在、试听不可用、实际传输无声。取消静音并检查底部扬声器图标。
+
+本次新旧版本对照使用 `tools/measure.ps1 -Baseline 4186a80a81f94087ab9a5301d6a7a75519d3fe7c -Repeat 2`，另有一轮在加入周期计数前完成。每档用同一组回环数据运行，不测物理声卡。详见[逐轮数据](measurements-v1.3.2.csv)。`tools/check-upgrade.ps1` 已增加 v1.3.0 和 v1.3.1 的更新器。
+
 ## v1.3.1 外观与绘制
 
 [Windows 实测报告](validation-1.3.1.md) 包括默认像素、字体来源、绘制开销、并发、连接循环、异常样本和未验证项。[每轮矩阵数据](measurements-v1.3.1.csv) 中的时间单位为毫秒，内存单位为 MiB。测试进程包括回环服务器、Windows 窗口和测试驱动。
