@@ -55,6 +55,7 @@ func (a *desktop) transfer(session string, next remote.Transfer) {
 		done++
 		return done > 50
 	})
+	a.transferSound(next.State)
 	switch next.State {
 	case "done":
 		title := "下载完成 · "

@@ -21,16 +21,19 @@ import (
 
 type preferences struct {
 	appearance
+	Sound                                            soundPrefs
 	ManualCopy, LineNumbers                          bool
 	Scrollback, Interval, Left, Bottom               int
 	NoMonitor, NoSidebar, Folded, ShowHidden, NoTree bool
 }
 
 func defaultPrefs() preferences {
-	return preferences{appearance: defaultAppearance(), Scrollback: 1000, Interval: 4, Left: 246, Bottom: 245}
+	return preferences{appearance: defaultAppearance(), Sound: defaultSounds(), Scrollback: 1000, Interval: 4, Left: 246, Bottom: 245}
 }
 func readPrefs(root string) (preferences, error) {
-	var p preferences
+	// Seed only the new field. Legacy format validation must still catch
+	// missing required values such as Font and Scrollback.
+	p := preferences{Sound: defaultSounds()}
 	path := filepath.Join(root, "settings.json")
 	legacy, err := profiles.ReadConfig(path, &p)
 	if errors.Is(err, os.ErrNotExist) {
@@ -49,6 +52,7 @@ func readPrefs(root string) (preferences, error) {
 		p.Interval = 4
 	}
 	p.appearance.normalize()
+	p.Sound.normalize()
 	p.Left = clamp(p.Left, 204, 2000)
 	p.Bottom = clamp(p.Bottom, 165, 2400)
 	if legacy {
@@ -146,6 +150,8 @@ type sessionTab struct {
 	recording          *recording
 	keywords           *keywords
 	colors             colorGrid
+	reconnecting       bool
+	bellPending        bool
 	paneDirty          bool
 	prompt             *profiles.Profile
 	id                 string
@@ -199,6 +205,7 @@ func newSession(p profiles.Profile, cols, rows, scroll int) *sessionTab {
 	e.RegisterOscHandler(52, func([]byte) bool { return true })
 	t := &sessionTab{id: rand.Text(), p: p, state: "opening", term: e, lastCols: cols, lastRows: rows, mouseModes: make(map[ansi.Mode]bool), path: p.StartDir}
 	e.SetCallbacks(cvt.Callbacks{
+		Bell: func() { t.bellPending = true },
 		EnableMode: func(m ansi.Mode) {
 			switch m {
 			case ansi.ModeMouseX10, ansi.ModeMouseNormal, ansi.ModeMouseHighlight, ansi.ModeMouseButtonEvent, ansi.ModeMouseAnyEvent:
@@ -226,7 +233,7 @@ func (a *desktop) pumpInput(t *sessionTab) {
 				err = a.remote.Input(id, chunk)
 			}
 			if err != nil {
-				a.remote.Stop(id)
+				a.remote.AbortInput(id)
 				a.post(func() {
 					if t.online() {
 						a.warn(err)
@@ -257,7 +264,7 @@ func (a *desktop) pumpInput(t *sessionTab) {
 				select {
 				case data <- string(buf[:end]):
 				default:
-					a.remote.Stop(id)
+					a.remote.AbortInput(id)
 					// Posting can block on the UI's bounded queue. Keep this pipe reader
 					// available while the UI finishes its current large write.
 					go a.post(func() { a.toast("SSH 输入积压过多，已断开该会话以避免误发命令", true) })
@@ -337,6 +344,7 @@ func (a *desktop) connect(p profiles.Profile, secret string, replace *sessionTab
 	t := newSession(p, cols, rows, a.prefs.Scrollback)
 	idx := slices.Index(a.tabs, replace)
 	if idx >= 0 {
+		t.reconnecting = true
 		replace.state = "closed"
 		a.discardChallenge(replace.id)
 		replace.close()
@@ -431,7 +439,15 @@ func (a *desktop) receive(e remote.Event) {
 		a.queues = append(a.queues, challenge{e.ID, e.Data.(remote.HostCheck)})
 		a.nextChallenge()
 	case "ready":
+		if t.state != "opening" {
+			return
+		}
 		t.state = "online"
+		if t.reconnecting {
+			a.notify(soundRestored)
+		} else {
+			a.notify(soundOnline)
+		}
 		a.restoreTransfers(t)
 		a.profiles = a.book.List()
 		if t == a.active {
@@ -445,6 +461,9 @@ func (a *desktop) receive(e remote.Event) {
 	case "warning":
 		a.toast(e.Data.(string), true)
 	case "closed", "passphrase":
+		if t.online() && e.Unexpected {
+			a.notify(soundLost)
+		}
 		t.state = "closed"
 		t.msg = e.Data.(string)
 		t.close()
@@ -481,6 +500,12 @@ func (a *desktop) feed(t *sessionTab, b []byte) {
 		added = t.term.AddedRows()
 	}
 	_, _ = t.term.Write(b)
+	if t.bellPending {
+		t.bellPending = false
+		if t == a.active && t.online() {
+			a.notify(soundBell)
+		}
+	}
 	t.invalidateColors()
 	a.appendOutput(t, b)
 	if t.finding {

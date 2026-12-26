@@ -22,9 +22,10 @@ import (
 )
 
 type Event struct {
-	ID   string `json:"id"`
-	Kind string `json:"kind"`
-	Data any    `json:"data"`
+	ID         string `json:"id"`
+	Kind       string `json:"kind"`
+	Data       any    `json:"data"`
+	Unexpected bool   `json:"unexpected,omitempty"`
 }
 
 type HostCheck struct {
@@ -135,6 +136,14 @@ func (m *Manager) Stop(id string) {
 	}
 }
 
+// AbortInput closes the failed input path without reporting a manual stop.
+// A network write can fail before shell.Wait observes the same disconnect.
+func (m *Manager) AbortInput(id string) {
+	if s := m.get(id); s != nil {
+		s.cancel(errors.New("SSH 输入已中断，请重新连接"))
+	}
+}
+
 func (m *Manager) Shutdown() {
 	m.mu.Lock()
 	m.closing = true
@@ -164,7 +173,7 @@ func (s *session) run(secret string, cols, rows int) {
 		if recover() != nil {
 			err = errors.New("此会话发生内部错误，请重新连接")
 		}
-		s.active.Store(false)
+		wasOnline := s.active.Swap(false)
 		if cause := context.Cause(s.ctx); cause != nil {
 			err = cause
 		}
@@ -184,7 +193,10 @@ func (s *session) run(secret string, cols, rows int) {
 		if err == nil {
 			s.send("closed", "远程会话已结束")
 		} else {
-			s.send("closed", friendly(err))
+			var exit *ssh.ExitError
+			// Distinguish transport loss from user disconnect and shell exit.
+			lost := wasOnline && !errors.Is(err, errStop) && !errors.As(err, &exit)
+			s.owner.emit(Event{ID: s.id, Kind: "closed", Data: friendly(err), Unexpected: lost})
 		}
 	}()
 	err = s.connect(secret, cols, rows)

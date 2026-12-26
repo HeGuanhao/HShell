@@ -392,6 +392,7 @@ func (a *desktop) copy(s string) {
 		a.warn(e)
 		return
 	}
+	a.notify(soundCopy)
 	a.toast("已复制到剪贴板", false)
 }
 

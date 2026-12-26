@@ -85,7 +85,7 @@ func (a *desktop) dismissOrBack() {
 		a.answer(false)
 		return
 	}
-	if a.modal.kind == "appearance" && a.modal.parent != nil {
+	if (a.modal.kind == "appearance" || a.modal.kind == "sounds") && a.modal.parent != nil {
 		a.display(a.modal.parent, "terminal")
 		return
 	}
@@ -278,6 +278,14 @@ func (a *desktop) submitDialog(launch bool) {
 			a.manager()
 			a.toast("连接记录已保存", false)
 		}
+	case "sounds":
+		if d.parent != nil {
+			d.parent.prefs.Sound = d.prefs.Sound
+			a.display(d.parent, "terminal")
+		} else {
+			a.dismiss()
+			a.applySounds(d.prefs.Sound)
+		}
 	case "appearance":
 		if d.parent != nil {
 			d.parent.prefs.appearance = d.prefs.appearance
@@ -288,6 +296,7 @@ func (a *desktop) submitDialog(launch bool) {
 		}
 	case "settings":
 		prev := a.prefs
+		a.applySounds(d.prefs.Sound)
 		a.prefs = d.prefs
 		for _, t := range a.tabs {
 			if !a.prefs.CommandColors && !a.prefs.StatusColors {
@@ -399,6 +408,8 @@ func (a *desktop) drawDialog() {
 		width, height = 558, 284
 	case "name":
 		width, height = 424, 204
+	case "sounds":
+		width, height = 594, 500
 	case "settings":
 		width, height = 498, 416
 	case "appearance":
@@ -494,6 +505,8 @@ func (a *desktop) drawDialog() {
 		a.secretField(rect{body.x, body.y + 31, body.w, 57}, "仅用于本次连接")
 	case "name":
 		a.lineField(rect{body.x, body.y + 6, body.w, 58}, "filename", "名称", d.old, "请输入名称", false)
+	case "sounds":
+		a.drawSounds(body)
 	case "appearance":
 		a.drawAppearance(body)
 	case "settings":
@@ -584,7 +597,15 @@ func (a *desktop) drawDialog() {
 		caption = d.title
 		size = 102
 	}
+	if d.kind == "sounds" {
+		caption = "应用"
+		if d.parent != nil {
+			caption = "确定"
+		}
+		a.button("sound-defaults", rect{r.x + 20, y, 100, 33}, "恢复默认", "", false, func() { d.prefs.Sound = defaultSounds(); a.invalidate() })
+	}
 	if d.kind == "settings" {
+		a.link("settings-sounds", rect{r.x + 134, y, 133, 33}, "声音与通知…", "Volume2", blue, a.soundDialog)
 		caption = "应用"
 		a.button("defaults", rect{r.x + 20, y, 100, 33}, "恢复默认", "", false, func() { d.prefs = defaultPrefs(); a.invalidate() })
 	}
@@ -674,7 +695,7 @@ func (a *desktop) secretField(r rect, placeholder string) {
 		a.invalidate()
 	})
 }
-func (a *desktop) check(id string, r rect, s string, checked *bool) {
+func (a *desktop) check(id string, r rect, s string, checked *bool) *zone {
 	c := &a.c
 	tint, edge := white, hint
 	if *checked {
@@ -687,7 +708,7 @@ func (a *desktop) check(id string, r rect, s string, checked *bool) {
 		c.symbol(box.pad(1, 1), "Check", white)
 	}
 	c.text(rect{r.x + 22, r.y, r.w - 22, r.h}, s, 12, normal, label, left)
-	a.area(id, r, s, func() { *checked = !*checked; a.invalidate() })
+	return a.area(id, r, s, func() { *checked = !*checked; a.invalidate() })
 }
 
 func (a *desktop) selectBox(r rect, id, title, value string, options []string, set func(int)) {

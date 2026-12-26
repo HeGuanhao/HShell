@@ -78,7 +78,11 @@ const (
 	cmdCommandColors
 	cmdStatusColors
 	cmdColorKeywords
+	cmdSounds
+	cmdMute
 )
+
+const cmdSoundBase = 2600
 const sysAbout = 0x1ad0
 const (
 	menuPopup     = 0x10
@@ -117,6 +121,7 @@ var groups = []group{
 		{cmdImportSSH, "导入 OpenSSH 配置…"}, {cmdExportSSH, "导出 OpenSSH 配置…"}, {},
 		{cmdForward, "本地端口转发…"}, {}, {cmdKeywords, "关键字高亮…"}, {cmdRecording, "记录当前终端输出"}, {cmdReadLog, "查看最近日志…"},
 	}},
+	soundMenu(),
 	{"帮助(&H)", []entry{{cmdShortcuts, "快捷操作"}, {cmdNotices, "第三方许可"}, {cmdTaskManager, "打开任务管理器\tCtrl+Shift+Esc"}, {}, {cmdReleaseNotes, "版本日志…"}, {cmdUpdate, "检查更新…"}, {cmdAbout, "关于 HShell"}}},
 }
 var appendItem = user.NewProc("AppendMenuW")
@@ -260,7 +265,12 @@ func (a *desktop) canRun(id int) bool {
 }
 
 func (a *desktop) checked(id int) bool {
+	if c := menuCue(id); c != noSound {
+		return *a.prefs.Sound.flag(c)
+	}
 	switch id {
+	case cmdMute:
+		return a.prefs.Sound.Muted
 	case cmdRecording:
 		return a.recording != nil && !a.recording.closed
 	case cmdCommandColors:
@@ -346,8 +356,19 @@ func (a *desktop) command(id int) {
 		return
 	}
 	a.dismissTabMenu()
+	if c := menuCue(id); c != noSound {
+		p := a.prefs.Sound
+		flag := p.flag(c)
+		*flag = !*flag
+		a.applySounds(p)
+		return
+	}
 	t := a.active
 	switch id {
+	case cmdMute:
+		a.toggleMute()
+	case cmdSounds:
+		a.soundDialog()
 	case cmdAppearance, cmdComfortable:
 		a.appearanceDialog(id == cmdComfortable)
 	case cmdCommandColors, cmdStatusColors:

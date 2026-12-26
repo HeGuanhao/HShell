@@ -31,6 +31,27 @@ func (f *fixture) disconnectedJob() Transfer {
 	return job
 }
 
+func TestDisconnectReason(t *testing.T) {
+	f := setup(t, false)
+	f.open("user", f.server.Password, true)
+	f.m.Stop("user")
+	f.m.AbortInput("user") // a pending write may notice a user stop
+	if e := f.wait("closed"); e.Unexpected || e.Data != errStop.Error() {
+		t.Fatal("manual stop misclassified", e)
+	}
+	f.open("input", f.server.Password, false)
+	f.m.AbortInput("input")
+	if e := f.wait("closed"); !e.Unexpected || e.Data == errStop.Error() {
+		t.Fatal("failed input reported as a manual stop", e)
+	}
+	if err := f.m.Open("login", f.p.ID, "incorrect", 100, 24); err != nil {
+		t.Fatal(err)
+	}
+	if e := f.wait("closed"); e.Unexpected {
+		t.Fatal("login failure reported as a lost session")
+	}
+}
+
 func TestNetworkLossResumeBothDirections(t *testing.T) {
 	f := setup(t, false)
 	var armed atomic.Bool

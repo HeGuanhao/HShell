@@ -26,7 +26,7 @@ import (
 
 const (
 	appName        = "HShell"
-	version        = "1.3.1"
+	version        = "1.3.2"
 	appClass       = "HShell.Desktop.1"
 	appMutex       = "Local\\HShell.3d9045c6-8ba2-4517-9bf3-098439fa80d3"
 	wmWork         = 0x8000 + 40
@@ -41,6 +41,7 @@ const (
 	prefsTimer     = 6
 	copyTimer      = 7
 	selectionTimer = 8
+	soundTimer     = 9
 )
 
 type layout struct {
@@ -53,6 +54,7 @@ type zone struct {
 	tab                *sessionTab
 }
 type desktop struct {
+	sounds                                        notificationSounds
 	recording                                     *recording
 	views                                         []pane
 	paneRegion                                    rect
@@ -172,6 +174,7 @@ func runDesktop(root string) error {
 	if err != nil {
 		return err
 	}
+	a.sounds.player.play = a.playNotification
 	err = a.run(true, true)
 	if p := a.updates.pending; p != nil {
 		defer p.Close()
@@ -352,6 +355,7 @@ func (a *desktop) shutdown() {
 		return
 	}
 	close(a.done)
+	a.sounds.player.clear()
 	a.wakeMu.Lock()
 	if a.wake != 0 {
 		windows.CloseHandle(a.wake)
@@ -680,6 +684,8 @@ func dispatchWindow(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 			a.invalidate()
 		case prefsTimer:
 			a.savePrefs()
+		case soundTimer:
+			a.flushBatchSound()
 		}
 	default:
 		return win.DefWindowProc(hwnd, msg, w, l)

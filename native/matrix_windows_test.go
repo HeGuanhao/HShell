@@ -11,10 +11,25 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
 )
+
+// Record an independent counter alongside GetProcessTimes for periodic
+// workloads. Compare like-for-like on the same PC, not cycles to seconds.
+var queryProcessCycles = windows.NewLazySystemDLL("kernel32.dll").NewProc("QueryProcessCycleTime")
+
+func processCycles(t *testing.T) uint64 {
+	t.Helper()
+	var cycles uint64
+	ok, _, err := queryProcessCycles.Call(uintptr(windows.CurrentProcess()), uintptr(unsafe.Pointer(&cycles)))
+	if ok == 0 {
+		t.Fatal(err)
+	}
+	return cycles
+}
 
 // Fresh test process for each population. Both sides of SSH, the SFTP memory
 // fixture and a real Win32 window count towards the process footprint.
@@ -52,6 +67,7 @@ func TestWindowsMatrix(t *testing.T) {
 	}
 	var msg win.MSG
 	var quiet time.Duration
+	var idleCycles uint64
 	for tick := 0; tick < 5; {
 		if z.nextMessage(&msg) <= 0 {
 			t.Fatal("message loop stopped")
@@ -61,6 +77,7 @@ func TestWindowsMatrix(t *testing.T) {
 			if tick == 2 {
 				z.metric(fmt.Sprintf("idle n=%d", n))
 				quiet = processCPU(t, windows.CurrentProcess())
+				idleCycles = processCycles(t)
 			}
 			continue
 		}
@@ -68,9 +85,10 @@ func TestWindowsMatrix(t *testing.T) {
 		win.DispatchMessage(&msg)
 	}
 	win.KillTimer(z.hwnd, idleTimer)
-	t.Logf("n=%d idleCPU3s=%s", n, processCPU(t, windows.CurrentProcess())-quiet)
+	t.Logf("n=%d idleCPU3s=%s cycles=%d", n, processCPU(t, windows.CurrentProcess())-quiet, processCycles(t)-idleCycles)
 	setup := time.Now()
 	xferCPU := processCPU(t, windows.CurrentProcess())
+	xferCycles := processCycles(t)
 	dir := t.TempDir()
 	sample := bytes.Repeat([]byte("测试数据\x00"), 1024)
 	for i, tab := range z.tabs {
@@ -112,7 +130,7 @@ func TestWindowsMatrix(t *testing.T) {
 			t.Fatal("round trip", i, err)
 		}
 	}
-	t.Logf("n=%d fileCPU=%s fileTime=%s", n, processCPU(t, windows.CurrentProcess())-xferCPU, time.Since(setup))
+	t.Logf("n=%d fileCPU=%s fileTime=%s cycles=%d", n, processCPU(t, windows.CurrentProcess())-xferCPU, time.Since(setup), processCycles(t)-xferCycles)
 	z.metric("roundtrip")
 	// Post an echo while all other tabs produce a fixed number of bytes.
 	cpu := processCPU(t, windows.CurrentProcess())
@@ -235,6 +253,7 @@ func (z *studio) sustainedOutput(first *sessionTab) {
 	failures := make(chan error, len(producers))
 	clock := time.Now()
 	cpu := processCPU(t, windows.CurrentProcess())
+	cycles := processCycles(t)
 	for _, tab := range producers {
 		go func() {
 			// Stagger the streams to reduce (but not eliminate) overlap.
@@ -296,5 +315,5 @@ func (z *studio) sustainedOutput(first *sessionTab) {
 		t.Fatal("missing foreground actions")
 	}
 	slices.Sort(echo)
-	t.Logf("continuous streams=%d bytes=%d samples=%d elapsed=%s cpu=%s p50=%s p95=%s maxEcho=%s maxSwitchPair=%s maxRender=%s", len(producers), len(producers)*batches*len(chunk), len(echo), time.Since(clock), processCPU(t, windows.CurrentProcess())-cpu, echo[len(echo)/2], echo[(len(echo)*95-1)/100], slices.Max(echo), slices.Max(pane), slices.Max(paint))
+	t.Logf("continuous streams=%d bytes=%d samples=%d elapsed=%s cpu=%s p50=%s p95=%s maxEcho=%s maxSwitchPair=%s maxRender=%s cycles=%d", len(producers), len(producers)*batches*len(chunk), len(echo), time.Since(clock), processCPU(t, windows.CurrentProcess())-cpu, echo[len(echo)/2], echo[(len(echo)*95-1)/100], slices.Max(echo), slices.Max(pane), slices.Max(paint), processCycles(t)-cycles)
 }

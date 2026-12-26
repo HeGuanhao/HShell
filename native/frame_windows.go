@@ -157,6 +157,20 @@ func (a *desktop) drawFrame() {
 	a.area("about-logo", rect{8, h - 24, 24, 24}, "关于 HShell · 版本日志", a.about)
 	c.text(rect{34, h - 25, 88, 25}, fmt.Sprintf("%d 个活动会话", count), 12, normal, blue, left)
 	c.fill(rect{115, h - 18, 1, 12}, border)
+	speaker, tip, tint := "Volume2", "单击静音 · 右键设置声音", label
+	if a.prefs.Sound.Muted {
+		speaker, tip, tint = "VolumeX", "已静音 · 单击恢复 · 右键设置声音", blue
+	}
+	soundLink := rect{w - 281, h - 24, 28, 23}
+	if a.hot == "mute" {
+		c.box(soundLink, pale, pale, 4)
+		if !a.prefs.Sound.Muted {
+			tip = "音量 " + strconv.Itoa(a.prefs.Sound.Volume) + "% · " + tip
+		}
+		tint = blue
+	}
+	c.symbol(rect{soundLink.x + 6, h - 20, 16, 16}, speaker, tint)
+	a.area("mute", soundLink, tip, a.toggleMute).menu = a.soundDialog
 	message, encoding := "就绪", "UTF-8"
 	if a.active != nil {
 		message = login(a.active.p)
@@ -174,9 +188,9 @@ func (a *desktop) drawFrame() {
 		message = "● 正在记录 " + r.tab.p.Name + "   " + message
 		shade = red
 	}
-	c.text(rect{128, h - 25, w - 462, 25}, message, 12, normal, shade, left)
+	c.text(rect{128, h - 25, w - 514, 25}, message, 12, normal, shade, left)
 	if count := a.pendingCount(); count > 0 {
-		c.text(rect{w - 353, h - 25, 90, 25}, fmt.Sprintf("%d 项传输中", count), 12, normal, blue, right)
+		c.text(rect{w - 381, h - 25, 90, 25}, fmt.Sprintf("%d 项传输中", count), 12, normal, blue, right)
 	}
 	icon := "Monitor"
 	if a.active.online() {

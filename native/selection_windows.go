@@ -79,6 +79,7 @@ func (a *desktop) finishSelection(alwaysCopy bool) {
 		if err := clip.put(a.hwnd, s); err != nil {
 			a.warn(err)
 		} else {
+			a.notify(soundCopy)
 			a.copied = true
 			win.SetTimer(a.hwnd, copyTimer, 1200, 0)
 		}
