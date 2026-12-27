@@ -248,8 +248,9 @@ func (j *job) forget() error {
 	return nil
 }
 
-// A user cancellation owns a fresh bounded cleanup channel. Never remove a
-// destination, a directory or a symlink. A failed cleanup keeps the record.
+// Cancellations share a bounded delete-only subsystem, separate from file
+// transfers. Never remove a destination, directory or symlink. A failed
+// cleanup keeps the record.
 func (j *job) cleanup() error {
 	c := j.record
 	if c == nil {
@@ -284,11 +285,15 @@ func (j *job) cleanup() error {
 	} else {
 		ctx, cancel := context.WithTimeout(j.s.ctx, 8*time.Second)
 		defer cancel()
-		fc, err := j.s.openFiles(ctx, true)
+		var link transferLink
+		defer link.close()
+		fc, grace, err := link.acquire(ctx, j, true)
+		if grace != nil {
+			defer grace()
+		}
 		if err != nil {
 			return err
 		}
-		defer fc.Close()
 		if err = verifyCanonicalPath(ctx, fc.Client, path.Dir(tmp)); err != nil {
 			return err
 		}
@@ -296,6 +301,9 @@ func (j *job) cleanup() error {
 		if err == nil {
 			if !st.Mode().IsRegular() {
 				return diag.New(diag.Checksum, "临时文件类型发生变化")
+			}
+			if err = ctx.Err(); err != nil {
+				return err
 			}
 			err = fc.Remove(tmp)
 		}

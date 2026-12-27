@@ -18,8 +18,8 @@ func TestIdlePreferences(t *testing.T) {
 	if err := profiles.WriteConfig(config, map[string]int{"Font": 15, "Scrollback": 1000, "Interval": 4}); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := readPrefs(root); err != nil || got.IdleMinutes != 30 {
-		t.Fatal("legacy settings missing time limit", err)
+	if got, err := readPrefs(root); err != nil || got.IdleMinutes != 30 || got.TransferLimit != 10 {
+		t.Fatal("missing defaults for legacy settings", err)
 	}
 	p := defaultPrefs()
 	for _, n := range append([]int{-10, 999999}, idleMinutes...) {
@@ -105,12 +105,38 @@ func TestDefaultIdleWallClock(t *testing.T) {
 	}
 }
 
+func TestTransferLimitPreferences(t *testing.T) {
+	root := t.TempDir()
+	config := filepath.Join(root, "settings.json")
+	for _, n := range []int{-1, 0, 1, 4, 6, 10, 11, 19, 20, 21, 999} {
+		p := defaultPrefs()
+		p.TransferLimit = n
+		if err := profiles.WriteConfig(config, p); err != nil {
+			t.Fatal(err)
+		}
+		want := n
+		if n < 1 || n > 20 {
+			want = 10
+		}
+		if got, err := readPrefs(root); err != nil || got.TransferLimit != want {
+			t.Fatalf("stored %d: got %d, want %d (%v)", n, got.TransferLimit, want, err)
+		}
+	}
+}
+
 func TestTransferLimitsAndEstimate(t *testing.T) {
 	z := newStudio(t)
-	if z.prefs.TransferLimit != 4 {
-		t.Fatal("default limit")
+	options := limitOptions(cmdParallel)
+	if z.prefs.TransferLimit != 10 || len(options) != 20 || !z.checked(options[9].id) {
+		t.Fatal("default limit or number of choices")
 	}
-	for i, v := range limitOptions(cmdParallel) {
+	if parallelValue(cmdParallelBase-1) != 0 || parallelValue(cmdParallelBase+20) != 0 {
+		t.Fatal("invalid transfer limit accepted")
+	}
+	for i, v := range options {
+		if strings.Contains(v.title, "默认") != (i == 9) {
+			t.Fatal(v.title)
+		}
 		win.SendMessage(z.hwnd, win.WM_COMMAND, uintptr(v.id), 0)
 		if z.prefs.TransferLimit != i+1 || !z.checked(v.id) {
 			t.Fatal(v.title)

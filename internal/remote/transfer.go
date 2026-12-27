@@ -114,8 +114,8 @@ func (m *Manager) Download(id, remote, local string) error {
 const (
 	MaxFileBatch             = 256
 	maxTransferQueue         = 384
-	DefaultParallelTransfers = 4
-	MaxParallelTransfers     = 6
+	DefaultParallelTransfers = 10
+	MaxParallelTransfers     = 20
 )
 
 var (
@@ -295,31 +295,11 @@ func (m *Manager) worker() {
 		if j == nil {
 			return
 		}
-		if link.s != j.s || j.discard {
+		if link.pool != &j.s.transfers || j.discard {
 			link.close()
 		}
 		j.execute(&link)
 	}
-}
-
-// A worker may carry a healthy subsystem directly to its next job on the
-// same SSH session. It is never shared with another worker, retained while
-// idle, or reused across cancellation, failure or a reconnect.
-type transferLink struct {
-	s    *session
-	ctx  context.Context
-	stop context.CancelFunc
-	fc   *fileChannel
-}
-
-func (l *transferLink) close() {
-	if l.stop != nil {
-		l.stop()
-	}
-	if l.fc != nil {
-		_ = l.fc.Close()
-	}
-	*l = transferLink{}
 }
 
 func (m *Manager) Cancel(id, jobID string) { m.interrupt(id, jobID, errCancel) }
@@ -391,21 +371,11 @@ func (j *job) execute(link *transferLink) {
 		}
 		j.State = "running"
 		j.s.send("transfer", j.Transfer)
-		// Allow CLOSE to reach the server between blocks. Interrupt stalled
-		// I/O after a bounded grace period, without closing the shell.
-		if link.s == nil {
-			link.s = j.s
-			link.ctx, link.stop = context.WithCancel(j.s.ctx)
+		var fc *fileChannel
+		fc, grace, err = link.acquire(j.ctx, j, false)
+		if err != nil {
+			return
 		}
-		stop := link.stop
-		grace = context.AfterFunc(j.ctx, func() { time.AfterFunc(300*time.Millisecond, stop) })
-		if link.fc == nil {
-			link.fc, err = j.s.openFiles(link.ctx, false)
-			if err != nil {
-				return
-			}
-		}
-		fc := link.fc
 		if j.Direction == "archive" {
 			err = j.archive(fc.Client)
 		} else {

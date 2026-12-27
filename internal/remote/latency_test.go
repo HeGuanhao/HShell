@@ -86,6 +86,13 @@ func TestTransferLatency(t *testing.T) {
 		t.Skip("opt-in loopback transfer measurement")
 	}
 	f := delayedFixture(t, 8*time.Millisecond)
+	if value := os.Getenv("HSHELL_TRANSFER_BENCH_LIMIT"); value != "" {
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 1 || n > MaxParallelTransfers {
+			t.Fatalf("invalid benchmark limit: %q", value)
+		}
+		f.m.SetTransferLimit(n)
+	}
 	dir := t.TempDir()
 	for _, work := range []struct{ count, size int }{{36, 16 << 10}, {1, 12<<20 + 67}} {
 		files := make([]string, work.count)

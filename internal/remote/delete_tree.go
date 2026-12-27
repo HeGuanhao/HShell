@@ -145,6 +145,9 @@ func (s *session) removeOnServer(ctx context.Context, c *sftp.Client, target str
 func (s *session) runTreeRequest(ctx context.Context, c *sftp.Client, target string, e Entry, state *requestState) error {
 	sh, err := s.client.NewSession()
 	if err != nil {
+		if channelUnavailable(err) {
+			return diag.New(diag.ChannelLimit, "服务器未接受额外的 SSH 命令通道，无法同时核对 SFTP 路径，未执行删除")
+		}
 		return errTreeSupport
 	}
 	defer sh.Close()

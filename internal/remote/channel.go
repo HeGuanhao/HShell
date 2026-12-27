@@ -16,7 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// Each operation owns its SFTP subsystem, never the interactive SSH transport.
+// File operations and transfer groups own independent SFTP subsystems.
 // Closing only an ssh.Channel does not unblock Read until the peer replies.
 // A local pipe lets cancellation interrupt both directions immediately. The
 // bridge limit also bounds peers that ignore CHANNEL_OPEN or CHANNEL_CLOSE.
@@ -68,7 +68,31 @@ func (p packetStream) Write(data []byte) (int, error) {
 	return p.Conn.Write(data)
 }
 
+func channelUnavailable(err error) bool {
+	var refusal *ssh.OpenChannelError
+	return errors.As(err, &refusal) && (refusal.Reason == ssh.ResourceShortage || refusal.Reason == ssh.ConnectionFailed)
+}
+
 func (s *session) openFiles(ctx context.Context, deleteOnly bool) (*fileChannel, error) {
+	// Local close and the server releasing an SSH session are asynchronous.
+	// Retry only an explicit channel refusal, before the subsystem starts.
+	// Never replay an SFTP operation or retry a denied subsystem.
+	fc, err := s.openFilesOnce(ctx, deleteOnly)
+	for _, delay := range [...]time.Duration{40 * time.Millisecond, 120 * time.Millisecond} {
+		if diag.Of(err, diag.SFTP) != diag.ChannelLimit {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(delay):
+		}
+		fc, err = s.openFilesOnce(ctx, deleteOnly)
+	}
+	return fc, err
+}
+
+func (s *session) openFilesOnce(ctx context.Context, deleteOnly bool) (*fileChannel, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -81,7 +105,8 @@ func (s *session) openFiles(ctx context.Context, deleteOnly bool) (*fileChannel,
 	stop := context.AfterFunc(ctx, func() { _ = app.Close() })
 	timer := time.AfterFunc(18*time.Second, func() { _ = app.Close() })
 	defer timer.Stop()
-	go s.serveFiles(ctx, bridge)
+	refused := make(chan error, 1)
+	go s.serveFiles(ctx, bridge, refused)
 	state, _ := ctx.Value(requestKey{}).(*requestState)
 	stream := packetStream{app, state}
 	var w io.WriteCloser = stream
@@ -95,16 +120,25 @@ func (s *session) openFiles(ctx context.Context, deleteOnly bool) (*fileChannel,
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		select {
+		case reason := <-refused:
+			if channelUnavailable(reason) {
+				return nil, diag.New(diag.ChannelLimit, "服务器未接受新的文件通道，请等待其他操作结束后重试")
+			}
+			return nil, diag.Errorf(diag.SFTP, "服务器未接受新的文件通道，请稍后重试: %w", reason)
+		default:
+		}
 		return nil, diag.Errorf(diag.SFTP, "无法打开 SFTP 通道，请确认服务器已开启 SFTP: %w", err)
 	}
 	return &fileChannel{client, stop}, nil
 }
 
-func (s *session) serveFiles(ctx context.Context, peer net.Conn) {
+func (s *session) serveFiles(ctx context.Context, peer net.Conn, refused chan<- error) {
 	defer func() { <-s.streamSlots }()
 	defer peer.Close()
 	ch, requests, err := s.client.OpenChannel("session", nil)
 	if err != nil {
+		refused <- err
 		return
 	}
 	defer ch.Close()

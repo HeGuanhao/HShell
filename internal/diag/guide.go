@@ -80,6 +80,7 @@ const (
 	TreeSupport     Code = "HS4018"
 	TreeGuard       Code = "HS4019"
 	TreeIncomplete  Code = "HS4020"
+	ChannelLimit    Code = "HS4021"
 	Instance        Code = "HS5001"
 	Window          Code = "HS5002"
 	Tray            Code = "HS5003"

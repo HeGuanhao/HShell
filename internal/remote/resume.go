@@ -26,6 +26,20 @@ const (
 	transferWindow = 1 << 20
 )
 
+// Keep the aggregate number of 32 KiB SFTP requests close to the old
+// six-file budget. Powers of two preserve checkpoint alignment and allow
+// a file to resume with a different window after changing the limit.
+func transferBuffer(total int64, active int) int {
+	window := transferBlock
+	if total >= transferWindow {
+		window = transferWindow
+		for window > transferBlock && window*active > 6*transferWindow {
+			window /= 2
+		}
+	}
+	return int(max(1, min(total, int64(window))))
+}
+
 type endpoint struct {
 	name   string
 	remote *sftp.Client
@@ -201,11 +215,7 @@ func (j *job) copyFile(client *sftp.Client) (err error) {
 		return err
 	}
 	j.Total = info.Size()
-	window := transferBlock
-	if j.Total >= transferWindow {
-		window = transferWindow
-	}
-	buf = make([]byte, max(1, min(j.Total, int64(window))))
+	buf = make([]byte, transferBuffer(j.Total, len(j.s.owner.slots)))
 	mod := info.ModTime().UnixNano()
 	if !fresh && (rec.Total != j.Total || rec.Modified != mod) {
 		return diag.New(diag.Stale, "源文件大小或修改时间已变化，请清理断点后重新传输")

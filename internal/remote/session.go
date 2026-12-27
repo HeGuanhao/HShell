@@ -79,6 +79,8 @@ type session struct {
 	monitoring  atomic.Bool
 	previous    *rawSample
 	streamSlots chan struct{}
+	transfers   transferChannels
+	cleanups    transferChannels
 	forward     forwarding
 }
 

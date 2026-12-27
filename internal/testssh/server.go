@@ -33,6 +33,8 @@ type Server struct {
 	Interactive      atomic.Bool
 	TunnelPort       atomic.Int32
 	DisableSFTP      atomic.Bool
+	MaxSessions      atomic.Int32
+	RefuseNext       atomic.Bool
 	TreeMode         atomic.Int32
 	TreeRequests     atomic.Int32
 	TreeCommits      atomic.Int32
@@ -168,6 +170,7 @@ func (s *Server) serve(conn net.Conn) {
 	}
 	defer c.Close()
 	go ssh.DiscardRequests(reqs)
+	var sessions atomic.Int32
 	for next := range in {
 		if next.ChannelType() == "direct-tcpip" {
 			go s.loopbackTunnel(next)
@@ -177,11 +180,19 @@ func (s *Server) serve(conn net.Conn) {
 			next.Reject(ssh.UnknownChannelType, "unsupported")
 			continue
 		}
+		if limit := s.MaxSessions.Load(); s.RefuseNext.Swap(false) || (limit > 0 && sessions.Load() >= limit) {
+			next.Reject(ssh.ResourceShortage, "session limit")
+			continue
+		}
 		ch, requests, e := next.Accept()
 		if e != nil {
 			return
 		}
-		go s.handle(ch, requests)
+		sessions.Add(1)
+		go func() {
+			defer sessions.Add(-1)
+			s.handle(ch, requests)
+		}()
 	}
 }
 

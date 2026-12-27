@@ -18,7 +18,7 @@ const (
 var idleMinutes = []int{1, 5, 10, 15, 30, 60, 120, 240, 0}
 
 // Native submenus can be reached with either mouse or keyboard, including
-// when no SSH session exists. The setting applies to each tab independently.
+// when no SSH session exists. Idle time is per tab, the file limit is global.
 func limitOptions(parent int) []entry {
 	if parent == cmdParallel {
 		options := make([]entry, remote.MaxParallelTransfers)
@@ -77,8 +77,12 @@ func (a *desktop) appendLimits(parent win.HMENU, item entry, options []entry) bo
 	if child == 0 {
 		return false
 	}
-	for _, v := range options {
-		if !appendNative(child, 0, uintptr(v.id), v.title) {
+	for i, v := range options {
+		var flags uintptr
+		if item.id == cmdParallel && i == 10 {
+			flags = 0x20 // MF_MENUBARBREAK: two columns of ten on small displays.
+		}
+		if !appendNative(child, flags, uintptr(v.id), v.title) {
 			win.DestroyMenu(child)
 			return false
 		}

@@ -1,8 +1,8 @@
 # HShell 验证记录
 
-## v1.4.0 安装、传输及安全提示
+## v1.4.1 并发传输与安装
 
-本版环境和数据见 [v1.4.0 验证结果](validation-1.4.0.md)。以下是新版的复测入口。旧章节记录当时的版本，复现旧版构建或更新行为时请检出对应标签。
+本版数据见 [v1.4.1 验证结果](validation-1.4.1.md)。[v1.4.0 验证结果](validation-1.4.0.md) 记录了引入 MSI、旧版导入和安全提示时的测试。复现旧版构建或更新行为时请检出对应标签。
 
 在 Windows x64 上按 [构建说明](../README.md#开发者构建) 准备工具。在测试账户打开独立的 PowerShell 窗口，以下命令从仓库根目录运行。DPAPI 测试要在同一账户下生成和读取模拟凭据。
 
@@ -17,9 +17,15 @@ go vet -mod=readonly -p 1 ./...
 .\tools\check-upgrade.ps1
 # .\tools\check-upgrade.ps1 -SourceRoot D:\fixtures
 
+$parallel = '^Test(ParallelTransferChannels|ParallelMixedReconnect|ParallelCancelStalledSetup|TransferBuffer|ParallelBatchResizing|CancelParallelUploads)$'
+go test -mod=readonly -p 1 -count=5 -shuffle=on -run $parallel -v ./internal/remote
+
+# 第一次测版本默认值，第二次测 20 并发。测试限值只影响计时用例。
 $env:HSHELL_TRANSFER_BENCH = '1'
 go test -mod=readonly -count=3 -run '^TestTransferLatency$' -v ./internal/remote
-Remove-Item Env:HSHELL_TRANSFER_BENCH
+$env:HSHELL_TRANSFER_BENCH_LIMIT = '20'
+go test -mod=readonly -count=3 -run '^TestTransferLatency$' -v ./internal/remote
+Remove-Item Env:HSHELL_TRANSFER_BENCH, Env:HSHELL_TRANSFER_BENCH_LIMIT
 $pattern = '^Test(ReselectUpload|ParallelBatch|InterruptedLarge|ResumeAcross|NetworkLoss|UploadPermission|DownloadResume|CancelActive|CancelQueued|ConcurrentTabs|DeleteTree|IdleRealSession)'
 go test -mod=readonly -p 1 -count=15 -timeout=5m -shuffle=1798332146066707100 -v -run $pattern ./internal/remote
 go test -mod=readonly -run '^$' -fuzz '^FuzzGuard$' -fuzztime 30s -parallel 3 ./internal/guard
@@ -41,19 +47,19 @@ Remove-Item Env:HSHELL_REAL_IDLE_TEST, Env:HSHELL_UI_TEST
 **安装测试会实际注册、升级及卸载程序。** 仅在没有现有 HShell 安装、进程和同名快捷方式的测试账户中运行。以下第二个包仅用于模拟未来升级，不能发布。
 
 ```powershell
-.\installer\build.ps1 -Exe .\build\obj\app\HShell.exe -Version '1.4.1' -OutputDirectory .\build\upgrade-qa
+.\installer\build.ps1 -Exe .\build\obj\app\HShell.exe -Version '1.4.2' -OutputDirectory .\build\upgrade-qa
 .\installer\test-msi.ps1 -UpgradePackage .\build\upgrade-qa\HShell-x64.msi
 ```
 
 **服务器端删除测试**在一次性 Linux 测试环境执行 `python3 -I -S tools/testdata/test_delete_tree.py`。它会在临时目录中创建并删除测试文件。仅在独立的纯内存虚拟机中，具备 BusyBox 和挂载权限时，设置 `HSHELL_RAMFS_MOUNTS=1` 增测绑定挂载保护。常规 Go 测试只通过本机模拟的 SSH 服务检查协议，不执行被测的终端命令。
 
-**发布校验**需要维护者用项目密钥签过的本地更新清单。可选的 `HSHELL_RELEASE_JSON` 指向 GitHub API 返回的单条公开 Release JSON。第二组命令仅在 v1.4.0 为最新版本期间运行，会访问 GitHub 和下载 MSI，不启动安装。
+**发布校验**需要维护者用项目密钥签过的本地更新清单。可选的 `HSHELL_RELEASE_JSON` 指向 GitHub API 返回的单条公开 Release JSON。第二组命令仅在 v1.4.1 为最新版本期间运行，会访问 GitHub 和下载 MSI，不启动安装。
 
 ```powershell
 $env:HSHELL_RELEASE_DIR = (Resolve-Path 'build\release').Path
 go test -count=1 -v -run '^TestPublisherArtifacts$' ./internal/update
 Remove-Item Env:HSHELL_RELEASE_DIR
-$env:HSHELL_VERIFY_RELEASE = '1.4.0'
+$env:HSHELL_VERIFY_RELEASE = '1.4.1'
 go test -count=1 -timeout 5m -v -run '^TestPublicRelease$' ./internal/update
 Remove-Item Env:HSHELL_VERIFY_RELEASE
 ```
@@ -169,7 +175,7 @@ go test -v -count=3 -timeout=3m -run '^TestSFTPLargeDirectoryAndFreshNavigation$
 $env:HSHELL_SOAK_SECONDS = '2400'
 go test -v -count=1 -timeout=45m -run '^TestSoak$' ./native
 
-# 当前分支的旧版数据迁移复测见上方 v1.4.0 章节。
+# 当前分支的旧版数据迁移复测见上方 v1.4.1 章节。
 ```
 
 如需 **8 小时或 24 小时** 驻留测试，分别设置 `HSHELL_SOAK_SECONDS` 为 `28800` 或 `86400`，使用上面的 `TestSoak`，将测试超时分别改为 `-timeout=9h` 或 `-timeout=25h`。如要在新旧两版各运行一次，可用 `.\tools\measure.ps1 -SoakSeconds 28800` 或 `86400`，总时长约为两倍加上多终端测量时间。脚本不会注册计划任务，不会启动已安装的 HShell。

@@ -82,6 +82,27 @@ func TestDeleteTreeProofAndResults(t *testing.T) {
 	f.readUntil("live")
 }
 
+func TestDeleteTreeNeedsSeparateCommandChannel(t *testing.T) {
+	f, dir := remoteFixture(t)
+	f.server.TreeMode.Store(testssh.TreeConfirm)
+	if err := f.m.Mkdir("tab", dir, "keep"); err != nil {
+		t.Fatal(err)
+	}
+	entry := lookupEntry(t, f, dir, "keep")
+	f.server.MaxSessions.Store(2) // shell + SFTP, no room for the proof helper
+	err := f.m.DeleteTree("tab", dir, entry)
+	if diag.Of(err, diag.Other) != diag.ChannelLimit || f.server.TreeRequests.Load() != 0 || f.server.TreeCommits.Load() != 0 {
+		t.Fatalf("expected refusal before any request: %v", err)
+	}
+	lookupEntry(t, f, dir, "keep")
+	f.server.MaxSessions.Store(1)
+	if _, err := f.m.List("tab", dir); diag.Of(err, diag.Other) != diag.ChannelLimit {
+		t.Fatalf("expected an SFTP channel refusal: %v", err)
+	}
+	f.server.MaxSessions.Store(0)
+	lookupEntry(t, f, dir, "keep")
+}
+
 func TestDeleteTreeProtectsPausedTransfer(t *testing.T) {
 	f := setup(t, false)
 	armed := pauseAtFirstBlock(f)
