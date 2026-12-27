@@ -3,7 +3,6 @@ package main
 import (
 	"strings"
 	"time"
-	"unicode"
 
 	"charm.land/cvt"
 	"github.com/HeGuanhao/HShell/internal/diag"
@@ -219,7 +218,9 @@ func (a *desktop) pasteText(s string) {
 		return
 	}
 	a.remote.Activity(t.id)
-	if strings.IndexFunc(s, unicode.IsControl) >= 0 && !a.allowCommand(t, s, "粘贴", true) {
+	t.forgetPasteApproval()
+	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r")
+	if strings.ContainsRune(s, '\r') && !a.allowCommand(t, s, "粘贴") {
 		return
 	}
 	if a.closing || a.active != t || !t.online() || t.term == nil {
@@ -227,7 +228,6 @@ func (a *desktop) pasteText(s string) {
 	}
 	t.clearSelection()
 	t.term.SetScrollOffset(0)
-	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r")
 	if !t.term.IsAltScreen() {
 		t.pending.Add(s)
 	}

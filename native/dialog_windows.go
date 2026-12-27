@@ -427,7 +427,7 @@ func (a *desktop) drawDialog() {
 	case "delete-file":
 		width, height = 558, 284
 		if d.treeDelete {
-			width, height = 614, 392
+			width, height = 614, 292
 		}
 	case "name":
 		width, height = 424, 204
@@ -491,10 +491,7 @@ func (a *desktop) drawDialog() {
 		a.drawAbout(r)
 		return
 	case "delete-file":
-		question, warning := "确定要永久删除这个文件吗？", "文件不会进入回收站，删除后无法撤销。"
-		if d.entry.Kind == "dir" {
-			question, warning = "确定要删除这个空文件夹吗？", "只删除空文件夹。含有文件或子目录时会停止。"
-		}
+		question, warning := "确定删除根目录下的这个空目录吗？", "只删除空目录。含有文件或子目录时会停止。"
 		if d.treeDelete {
 			question = "永久删除目录及其全部内容？"
 			warning = "包括隐藏文件和子目录。无法撤销，中断时可能只删除一部分。"
@@ -502,18 +499,10 @@ func (a *desktop) drawDialog() {
 		c.text(rect{body.x, body.y, body.w, 25}, question, 15, bold, textColor, left)
 		c.text(rect{body.x, body.y + 28, body.w, 22}, warning, 13, normal, red, left)
 		box := rect{body.x, body.y + 60, body.w, body.h - 66}
-		if d.treeDelete {
-			box.h -= 100
-			c.text(rect{body.x, box.bottom() + 5, body.w, 23}, "需要 Linux、Python 3.7+ 和 SSH 命令权限。只删除链接本身。", 12, normal, label, left)
-			a.lineField(rect{body.x, box.bottom() + 36, body.w, 58}, "filename", "输入目录名确认　"+d.entry.Name, "", "完整输入目录名，再点击红色按钮", false)
-		}
 		c.box(box, white, border, 6)
 		initial := ""
 		if a.fields["notices"] == nil {
-			initial = "服务器    " + login(d.tab.p) + "\r\n文件路径  " + path.Join(d.dir, d.entry.Name)
-			if d.entry.Kind != "dir" {
-				initial += "\r\n文件大小  " + pretty(d.entry.Size)
-			}
+			initial = "服务器    " + login(d.tab.p) + "\r\n目录路径  " + path.Join(d.dir, d.entry.Name)
 		}
 		a.field("notices", box.pad(11, 9), initial, "", textColor, white, mono, 13, false)
 	case "session":
@@ -600,10 +589,7 @@ func (a *desktop) drawDialog() {
 	}
 	if d.kind == "delete-file" {
 		var cancel, confirm func()
-		caption := "删除文件"
-		if d.entry.Kind == "dir" {
-			caption = "删除空目录"
-		}
+		caption := "删除空目录"
 		if d.treeDelete {
 			caption = "永久删除"
 		}
@@ -611,7 +597,7 @@ func (a *desktop) drawDialog() {
 			caption = "正在删除…"
 		} else {
 			cancel = a.dismissOrBack
-			if a.fields["notices"] != nil && (!d.treeDelete || a.value("filename") == d.entry.Name) {
+			if a.fields["notices"] != nil {
 				confirm = func() { a.applyDeleteFile(d) }
 			}
 		}

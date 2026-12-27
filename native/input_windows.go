@@ -384,15 +384,21 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 	}
 	if code != 0 {
 		if !t.term.IsAltScreen() {
+			submit := k == win.VK_RETURN || ctrl && (k == 'J' || k == 'M')
+			if !submit {
+				t.forgetPasteApproval()
+			}
 			switch {
-			case k == win.VK_RETURN || ctrl && (k == 'J' || k == 'M'):
-				if !a.allowCommand(t, "", "发送回车", false) {
+			case submit:
+				if !a.allowCommand(t, "", "发送回车") {
 					return true
 				}
 				t.pending.Clear()
 			case k == win.VK_BACK && !ctrl && !alt:
 				t.pending.Backspace()
-			case ctrl && (k == 'C' || k == 'U') || k == win.VK_UP || k == win.VK_DOWN:
+			default:
+				// History, cursor motion and shell shortcuts can replace or
+				// edit the line in ways that a local append cannot model.
 				t.pending.Clear()
 			}
 		}
@@ -420,9 +426,10 @@ func (a *desktop) character(u uint16) {
 	t := a.active
 	a.remote.Activity(t.id)
 	if !t.term.IsAltScreen() {
-		if (r == '\r' || r == '\n') && !a.allowCommand(t, "", "发送回车", false) {
+		if (r == '\r' || r == '\n') && !a.allowCommand(t, "", "发送回车") {
 			return
 		}
+		t.forgetPasteApproval()
 		t.pending.Add(string(r))
 	}
 	t.clearSelection()

@@ -686,18 +686,15 @@ func (a *desktop) deleteSelection(tree bool) {
 	if !ok || a.modal != nil || a.active.deleting || tree && !e.CanDeleteTree(a.files.list.Path) {
 		return
 	}
-	d := &popup{kind: "delete-file", treeDelete: tree, title: "删除远程文件", icon: "Trash2", tab: a.active, dir: a.files.list.Path, entry: e}
-	if !guard.Sensitive(path.Join(d.dir, e.Name)) {
+	d := &popup{kind: "delete-file", treeDelete: tree, title: "删除一级目录", icon: "Trash2", tab: a.active, dir: a.files.list.Path, entry: e}
+	if e.Kind != "dir" || !guard.RootOrChild(path.Join(d.dir, e.Name)) {
 		a.submitDelete(d)
 		return
 	}
-	focus := "terminal"
 	if tree {
-		d.title, focus = "永久删除敏感目录", "filename"
-	} else if e.Kind == "dir" {
-		d.title = "删除远程空文件夹"
+		d.title = "永久删除一级目录"
 	}
-	a.display(d, focus)
+	a.display(d, "terminal")
 }
 func (a *desktop) applyDeleteFile(d *popup) {
 	if a.modal != d || d.kind != "delete-file" || d.busy || d.tab.deleting {
@@ -709,7 +706,7 @@ func (a *desktop) applyDeleteFile(d *popup) {
 		a.problem(diag.Stale, "会话、目录或文件已变化，请重新选择")
 		return
 	}
-	if d.treeDelete && (!e.CanDeleteTree(d.dir) || a.value("filename") != e.Name) {
+	if d.treeDelete && !e.CanDeleteTree(d.dir) {
 		return
 	}
 	a.submitDelete(d)
@@ -893,7 +890,7 @@ func (a *desktop) drawFiles(r rect) {
 	if _, ok := a.selectedTarget(); ok && !t.deleting {
 		remove = a.requestDeleteFile
 	}
-	a.tool("delete-file", rect{x, y + 6, 27, 27}, "Trash2", "永久删除所选文件或空目录 · Del · 普通路径直接执行", red, remove)
+	a.tool("delete-file", rect{x, y + 6, 27, 27}, "Trash2", "永久删除所选文件或空目录 · Del · 仅一级目录需确认", red, remove)
 	x += 29
 	eye := "EyeOff"
 	if a.prefs.ShowHidden {

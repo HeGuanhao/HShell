@@ -76,11 +76,15 @@ func TestPreview(t *testing.T) {
 	z.snap("full-file-toolbar")
 	for i, e := range z.files.list.Entries {
 		if e.Name == "report.csv" {
-			z.files.list.Entries[i].Name = "example.pem"
-			z.files.selected = "example.pem"
+			previousPath := z.files.list.Path
+			z.files.list.Path = "/"
+			z.files.list.Entries[i].Name = "projects"
+			z.files.list.Entries[i].Kind = "dir"
+			z.files.selected = "projects"
 			z.click("delete-file", false)
 			z.snap("full-file-delete")
 			z.click("cancel", false)
+			z.files.list.Path = previousPath
 			z.files.list.Entries[i] = e
 			break
 		}

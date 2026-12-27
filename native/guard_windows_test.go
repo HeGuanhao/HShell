@@ -7,13 +7,11 @@ import (
 
 	"charm.land/cvt"
 	"github.com/HeGuanhao/HShell/internal/profiles"
+	"github.com/HeGuanhao/HShell/internal/testssh"
 	"github.com/lxn/win"
 )
 
-// testssh is a memory-only echo service. It never executes these strings.
-func TestCommandGuardWire(t *testing.T) {
-	z := newStudio(t)
-	srv, tab := z.launch()
+func guardWire(t *testing.T, srv *testssh.Server) (func(string), func()) {
 	check := func(want string) {
 		t.Helper()
 		var received string
@@ -39,6 +37,14 @@ func TestCommandGuardWire(t *testing.T) {
 		case <-time.After(70 * time.Millisecond):
 		}
 	}
+	return check, silent
+}
+
+// testssh is a memory-only echo service. It never executes these strings.
+func TestCommandGuardWire(t *testing.T) {
+	z := newStudio(t)
+	srv, tab := z.launch()
+	check, silent := guardWire(t, srv)
 	const sample = "sudo rm -rf /"
 	const secret = "fixture_Secret_123"
 	count := 0
@@ -139,4 +145,126 @@ func TestGuardWrappedPrompt(t *testing.T) {
 	if tab.visibleCommand() != "" {
 		t.Fatal("alt screen editor content was treated as a prompt")
 	}
+}
+
+func TestPasteGuardWire(t *testing.T) {
+	z := newStudio(t)
+	srv, tab := z.launch()
+	check, silent := guardWire(t, srv)
+	z.fileFocus = false
+	z.focus("terminal")
+	prompt := func(line string) {
+		z.feed(tab, []byte("\x1b[2J\x1b[H$ "+line))
+	}
+	count, allow := 0, false
+	z.confirmRisk = func(title, msg string) bool {
+		if title != "危险命令确认" || !strings.Contains(msg, "一级目录") {
+			t.Fatalf("unexpected paste prompt %q %q", title, msg)
+		}
+		count++
+		return allow
+	}
+	want := func(n int) {
+		t.Helper()
+		if count != n {
+			t.Fatalf("got %d confirmations, want %d", count, n)
+		}
+	}
+	prompt("")
+	z.pasteText("pwd\r\nls /tmp\ncat\t/etc/hosts\r")
+	check("pwd\rls /tmp\rcat\t/etc/hosts\r")
+	z.pasteText("echo\tok")
+	check("echo\tok")
+	z.press('C', z.hwnd, cvt.ModCtrl)
+	check("\x03")
+	prompt("")
+	z.feed(tab, []byte("\x1b[?2004h"))
+	z.pasteText("echo 'rm -rf /'\nrm -rf /work/tmp\nrm -f /README\n")
+	check("\x1b[200~echo 'rm -rf /'\rrm -rf /work/tmp\rrm -f /README\r\x1b[201~")
+	z.feed(tab, []byte("\x1b[?2004l"))
+	want(0)
+
+	// A single decision covers all commands, including the unfinished tail.
+	const multi = "pwd\r\nrm -rf /tmp\nrmdir /projects"
+	prompt("")
+	z.pasteText(multi)
+	want(1)
+	silent()
+	allow = true
+	z.pasteText(multi)
+	check("pwd\rrm -rf /tmp\rrmdir /projects")
+	want(2)
+	prompt("rmdir /projects")
+	z.press(win.VK_RETURN, z.hwnd, 0)
+	check("\r")
+	want(2)
+	allow = false
+	prompt("rmdir /projects")
+	z.press(win.VK_RETURN, z.hwnd, 0)
+	want(3)
+	silent()
+
+	// A changed command or local edit must not inherit a previous approval.
+	for i, line := range []string{"rm -r /other", "rmdir /projects"} {
+		allow = true
+		prompt("")
+		z.pasteText(multi)
+		check("pwd\rrm -rf /tmp\rrmdir /projects")
+		if i == 1 {
+			z.character(' ')
+			check(" ")
+		}
+		allow = false
+		prompt(line)
+		z.press(win.VK_RETURN, z.hwnd, 0)
+		want(5 + 2*i)
+		silent()
+		z.press('C', z.hwnd, cvt.ModCtrl)
+		check("\x03")
+	}
+	// A single pasted line without a newline is still editable until Enter.
+	prompt("")
+	z.pasteText("rm -r /app")
+	check("rm -r /app")
+	want(7)
+	z.press(win.VK_RETURN, z.hwnd, 0)
+	want(8)
+	silent()
+	z.press('C', z.hwnd, cvt.ModCtrl)
+	check("\x03")
+
+	// Text pasted into a full-screen editor is not a shell submission.
+	z.feed(tab, []byte("\x1b[?1049h"))
+	z.pasteText("rm -rf /\n")
+	check("rm -rf /\r")
+	z.feed(tab, []byte("\x1b[?1049l"))
+	want(8)
+
+	// The visible path may only be a prefix of the already submitted input.
+	prompt("")
+	z.pasteText("rm -rf /work/cache")
+	check("rm -rf /work/cache")
+	prompt("rm -rf /work")
+	z.press(win.VK_RETURN, z.hwnd, 0)
+	want(8)
+	check("\r")
+	prompt("")
+	z.pasteText("rm -rf /work")
+	check("rm -rf /work")
+	prompt("rm -rf /")
+	z.press(win.VK_RETURN, z.hwnd, 0)
+	want(9)
+	silent()
+	z.press('C', z.hwnd, cvt.ModCtrl)
+	check("\x03")
+	z.feed(tab, []byte("\x1b[2J\x1b[Hcustom prompt > "))
+	z.pasteText("rm -rf /work\npwd\n")
+	want(10)
+	silent()
+	prompt("")
+	z.pasteText("echo ")
+	check("echo ")
+	z.pasteText("rm -rf /work\n")
+	want(10)
+	check("rm -rf /work\r")
 }

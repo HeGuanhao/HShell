@@ -204,10 +204,6 @@ func (a *desktop) changed(hwnd win.HWND) {
 		}
 	}
 	switch key {
-	case "filename":
-		if d := a.modal; d != nil && d.treeDelete {
-			a.invalidate()
-		}
 	case "mode":
 		if d := a.modal; d != nil && d.kind == "permissions" && !d.busy {
 			if mode, ok := parsePermissions(a.value("mode")); ok {

@@ -1,28 +1,22 @@
-// Package guard recognises common destructive shell operations. It never
-// evaluates a command, expands an environment variable or opens a file.
+// Package guard recognises shell commands that remove the root directory or
+// its immediate subdirectories. It never evaluates input or probes the server.
 package guard
 
 import (
 	"path"
+	"strconv"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// Reasons are fixed strings. Do not put the command, tokens or secrets in
-// alerts, logs, notifications or diagnostic history.
+// Never put command text or secrets into the prompt or diagnostic history.
 type Risk string
 
-const (
-	Root      Risk = "操作可能删除根目录、根目录下的一级路径或其全部内容。"
-	Protected Risk = "操作可能删除或覆盖系统文件、用户主目录、密钥或重要配置。"
-	Dynamic   Risk = "变量或子命令为空时，删除范围可能扩展到根目录。"
-	Disk      Risk = "操作可能直接覆盖磁盘或破坏文件系统。"
-	Complex   Risk = "内容过长或过于复杂，无法可靠判断执行范围。"
-)
+const Root Risk = "操作可能删除根目录或根目录下的一级目录。"
 
-// SystemTree is a hard boundary for the file manager's recursive action.
-// Commands targeting these paths are always subject to confirmation.
+// SystemTree is the independent hard boundary for recursive file management.
+// A path may be off limits even when it does not need a confirmation dialog.
 func SystemTree(p string) bool {
 	p = path.Clean(p)
 	switch p {
@@ -54,39 +48,23 @@ func SystemTree(p string) bool {
 	return false
 }
 
-// Sensitive is shared by the terminal and file manager. Judge the target,
-// not the presence of -r, a wildcard or a directory with many descendants.
-func Sensitive(p string) bool {
-	p = path.Clean(p)
-	if SystemTree(p) || path.Dir(p) == "/" || p == "/var/log" {
-		return true
-	}
-	for part := range strings.SplitSeq(p, "/") {
-		switch part {
-		case ".git", ".config":
-			return true
-		}
-	}
-	name := path.Base(p)
-	switch name {
-	case ".env", ".profile", ".bashrc", ".zshrc", ".bash_profile", "authorized_keys", "id_rsa", "id_ed25519", "id_ecdsa", "known_hosts":
-		return true
-	}
-	return strings.HasPrefix(name, ".env.") || strings.HasSuffix(name, ".pem") || strings.HasSuffix(name, ".key")
+// RootOrChild is for directory targets only. A file name or extension never
+// makes a path sensitive. Relative paths depend on the remote working directory.
+func RootOrChild(p string) bool {
+	return path.IsAbs(p) && path.Dir(path.Clean(p)) == "/"
 }
 
-// Check examines complete statements and nested expansions, including
-// pipelines and substitutions. A parse failure is not a safety guarantee.
+// Check returns one decision for the entire submission, including nested
+// commands. Unknown input and parser errors are not reasons to prompt.
 func Check(s string) (risk Risk) {
-	if len(s) > 64<<10 {
-		return Complex
-	}
-	if strings.TrimSpace(s) == "" {
+	// All supported targets are absolute and all command names include
+	// either 'r' (rm, rmdir) or 'f' (find).
+	if !strings.Contains(s, "/") || !strings.ContainsAny(s, "rf") {
 		return ""
 	}
 	defer func() {
 		if recover() != nil {
-			risk = Complex
+			risk = ""
 		}
 	}()
 	return inspect(strings.ReplaceAll(s, "\r", "\n"), 0)
@@ -94,55 +72,36 @@ func Check(s string) (risk Risk) {
 
 func inspect(s string, depth int) (risk Risk) {
 	if depth > 3 {
-		return Complex
+		return ""
 	}
 	parser := syntax.NewParser(syntax.Variant(syntax.LangBash))
-	err := parser.Stmts(strings.NewReader(s), func(stmt *syntax.Stmt) bool {
+	_ = parser.Stmts(strings.NewReader(s), func(stmt *syntax.Stmt) bool {
 		syntax.Walk(stmt, func(n syntax.Node) bool {
 			if risk != "" {
 				return false
 			}
-			switch v := n.(type) {
-			case *syntax.CallExpr:
+			if v, ok := n.(*syntax.CallExpr); ok {
 				args := make([]string, len(v.Args))
 				for i, w := range v.Args {
 					args[i] = word(w)
 				}
 				risk = call(args, depth)
-			case *syntax.Redirect:
-				switch v.Op {
-				case syntax.RdrOut, syntax.RdrClob, syntax.RdrAll, syntax.DplOut:
-					if v.Word != nil {
-						risk = target(word(v.Word), false)
-					}
-				}
 			}
 			return risk == ""
 		})
 		return risk == ""
 	})
-	if err != nil && risk == "" {
-		for _, marker := range []string{"rm ", "unlink ", "shred ", "-delete", "mkfs", "of=/dev/"} {
-			if strings.Contains(s, marker) {
-				return Complex
-			}
-		}
-	}
 	return risk
 }
 
-// Build a non-executable token. Preserve shell metacharacters only when
-// unquoted. The marker represents an expansion with no known local value.
+// Remove quoting for literal directory names. An expansion has no known
+// local value, so it must not turn a relative operand into an absolute one.
 const expansion = "\x00"
-
-// A quoted glob is literal unless explicitly passed to another shell.
-var quoteGlob = strings.NewReplacer("*", "\x01", "?", "\x02", "[", "\x03")
-var unquoteGlob = strings.NewReplacer("\x01", "*", "\x02", "?", "\x03", "[")
 
 func word(w *syntax.Word) string {
 	var out strings.Builder
-	var join func([]syntax.WordPart, bool)
-	join = func(parts []syntax.WordPart, quoted bool) {
+	var join func([]syntax.WordPart)
+	join = func(parts []syntax.WordPart) {
 		for _, part := range parts {
 			switch p := part.(type) {
 			case *syntax.Lit:
@@ -152,107 +111,142 @@ func word(w *syntax.Word) string {
 						escaped = true
 						continue
 					}
-					if (escaped || quoted) && strings.ContainsRune("*?[", r) {
-						out.WriteString(quoteGlob.Replace(string(r)))
-					} else {
-						out.WriteRune(r)
-					}
+					out.WriteRune(r)
 					escaped = false
 				}
 			case *syntax.SglQuoted:
 				if p.Dollar && strings.Contains(p.Value, "\\") {
 					out.WriteString(expansion)
 				} else {
-					out.WriteString(quoteGlob.Replace(p.Value))
+					out.WriteString(p.Value)
 				}
 			case *syntax.DblQuoted:
-				join(p.Parts, true)
-			case *syntax.ParamExp:
-				if p.Param != nil && p.Param.Value == "HOME" && p.Exp == nil {
-					out.WriteByte('~')
-				} else {
-					out.WriteString(expansion)
-				}
+				join(p.Parts)
 			default:
 				out.WriteString(expansion)
 			}
 		}
 	}
-	join(w.Parts, false)
+	join(w.Parts)
 	return out.String()
 }
 
-func target(arg string, deleting bool) Risk {
-	if arg == "" {
-		return ""
-	}
-	p := path.Clean(arg)
-	if !deleting && (p == "/dev/null" || p == "/dev/stdout" || p == "/dev/stderr") {
-		return ""
-	}
-	if strings.HasPrefix(p, "/dev/") {
-		return Disk
-	}
-	if p == "/" || deleting && path.Dir(p) == "/" {
-		return Root
-	}
-	if deleting && strings.Contains(arg, expansion) {
-		// A variable is not a reason to warn on every file. Only flag an
-		// expansion that could collapse to the root or a root-wide glob.
-		empty := path.Clean(strings.ReplaceAll(arg, expansion, ""))
-		if empty == "/" || path.Dir(empty) == "/" && strings.ContainsAny(empty, "*?[") {
-			return Dynamic
+// A flag such as -f alone permits deleting files, not directories. The
+// terminal cannot stat a remote operand, so consider only directory-capable
+// commands, an explicit trailing slash, and the root itself.
+func removal(cmd string, args []string, roots []string) Risk {
+	dirs, parents, options := cmd == "rmdir", false, true
+	var paths []string
+	for _, arg := range args {
+		if options && strings.HasPrefix(arg, "-") {
+			switch arg {
+			case "--":
+				options = false
+			case "--help", "--version":
+				return ""
+			case "--recursive", "--dir":
+				dirs = true
+			case "--parents":
+				parents = cmd == "rmdir"
+			default:
+				if !strings.HasPrefix(arg, "--") {
+					dirs = dirs || strings.ContainsAny(arg, "rRd")
+					parents = parents || cmd == "rmdir" && strings.Contains(arg, "p")
+				}
+			}
+			continue
 		}
+		paths = append(paths, arg)
 	}
-	if Sensitive(p) && (deleting || path.Dir(p) != "/" || SystemTree(p)) {
-		return Protected
-	}
-	if deleting && (path.Base(p) == "*" || path.Base(p) == ".*" || path.Base(p) == "**") && Sensitive(path.Dir(p)) {
-		return Protected
+	for _, arg := range paths {
+		if arg == "{}" && dirs {
+			for _, root := range roots {
+				if rootTarget(root, parents) {
+					return Root
+				}
+			}
+		}
+		if (dirs || strings.HasSuffix(arg, "/") || path.Clean(arg) == "/") && rootTarget(arg, parents) {
+			return Root
+		}
 	}
 	return ""
 }
 
+func rootTarget(p string, parents bool) bool {
+	return !strings.Contains(p, expansion) && (RootOrChild(p) || parents && path.IsAbs(p))
+}
+
 func findRisk(args []string) Risk {
 	var roots []string
-	inExpr := false
-	for i, v := range args {
-		if !inExpr {
-			switch v {
-			case "-P", "-L", "-H", "--":
-				continue
+	for len(args) > 0 {
+		v := args[0]
+		if v != "-P" && v != "-L" && v != "-H" && v != "--" {
+			if strings.HasPrefix(v, "-") || v == "(" || v == "!" {
+				break
 			}
-			if !strings.HasPrefix(v, "-") && v != "(" && v != "!" {
-				roots = append(roots, v)
-				continue
-			}
-			inExpr = true
+			roots = append(roots, v)
 		}
-		switch v {
-		case "-delete":
-		case "-exec", "-execdir", "-ok", "-okdir":
-			if i+1 >= len(args) {
-				continue
-			}
-			switch path.Base(args[i+1]) {
-			case "rm", "unlink", "shred", "rmdir":
-				for _, dest := range args[i+2:] {
-					if dest == ";" || dest == "+" {
-						break
+		args = args[1:]
+	}
+	// File-only searches and deeper descendants cannot remove a top-level
+	// directory. Do not apply these filters to an explicit -exec operand.
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-name", "-iname":
+			// For a search starting at /work the only possible top-level
+			// match is /work itself. A search from / can match any child.
+			if i+1 < len(args) && !strings.Contains(args[i+1], expansion) {
+				kept := roots[:0]
+				for _, root := range roots {
+					name, pattern := path.Base(root), args[i+1]
+					if args[i] == "-iname" {
+						name, pattern = strings.ToLower(name), strings.ToLower(pattern)
 					}
-					if risk := target(dest, true); risk != "" {
+					match, err := path.Match(pattern, name)
+					if name == "/" || strings.ContainsAny(name, "*?[") || err != nil || match {
+						kept = append(kept, root)
+					}
+				}
+				roots = kept
+			}
+			i++
+		case "-type":
+			if i+1 < len(args) && !strings.Contains(args[i+1], "d") {
+				roots = nil
+			}
+			i++
+		case "-mindepth":
+			if i+1 < len(args) {
+				n, _ := strconv.Atoi(args[i+1])
+				if n > 0 {
+					kept := roots[:0]
+					for _, root := range roots {
+						if n == 1 && path.Clean(root) == "/" {
+							kept = append(kept, root)
+						}
+					}
+					roots = kept
+				}
+			}
+			i++
+		case "-delete":
+			for _, root := range roots {
+				if rootTarget(root, false) {
+					return Root
+				}
+			}
+		case "-exec", "-execdir", "-ok", "-okdir":
+			start := i + 1
+			for i++; i < len(args) && args[i] != ";" && args[i] != "+"; i++ {
+			}
+			if start < i {
+				cmd := path.Base(args[start])
+				if cmd == "rm" || cmd == "rmdir" {
+					if risk := removal(cmd, args[start+1:i], roots); risk != "" {
 						return risk
 					}
 				}
-			default:
-				continue
-			}
-		default:
-			continue
-		}
-		for _, root := range roots {
-			if risk := target(root, true); risk != "" {
-				return risk
 			}
 		}
 	}
@@ -289,49 +283,15 @@ func call(args []string, depth int) Risk {
 					break
 				}
 				if (arg == "--command" || !strings.HasPrefix(arg, "--") && strings.Contains(arg, "c")) && i+1 < len(args) {
-					return inspect(unquoteGlob.Replace(args[i+1]), depth+1)
+					return inspect(args[i+1], depth+1)
 				}
 			}
 		case "eval":
-			return inspect(unquoteGlob.Replace(strings.Join(args, " ")), depth+1)
+			return inspect(strings.Join(args, " "), depth+1)
 		case "find":
 			return findRisk(args)
-		case "rm", "unlink", "rmdir", "shred", "truncate", "mv", "cp", "tee":
-			deleting := cmd != "tee" && cmd != "cp"
-			options := true
-			for i, v := range args {
-				if options && strings.HasPrefix(v, "-") {
-					if v == "--" {
-						options = false
-					}
-					continue
-				}
-				if cmd == "cp" && i != len(args)-1 {
-					continue
-				}
-				if (cmd == "cp" || cmd == "mv") && i == len(args)-1 && (v == "/tmp" || v == "~" || v == "/" || v == "/home" || v == "/root") {
-					continue
-				}
-				if risk := target(v, deleting); risk != "" {
-					return risk
-				}
-			}
-		case "dd":
-			for _, v := range args {
-				if p, ok := strings.CutPrefix(v, "of="); ok {
-					return target(p, false)
-				}
-			}
-		case "wipefs", "blkdiscard", "mkswap", "mkfs":
-			for _, v := range args {
-				if !strings.HasPrefix(v, "-") {
-					return Disk
-				}
-			}
-		default:
-			if strings.HasPrefix(cmd, "mkfs.") && len(args) > 0 {
-				return Disk
-			}
+		case "rm", "rmdir":
+			return removal(cmd, args, nil)
 		}
 		break
 	}

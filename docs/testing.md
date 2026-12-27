@@ -1,8 +1,8 @@
 # HShell 验证记录
 
-## v1.4.1 并发传输与安装
+## v1.4.2 粘贴、删除确认与安装
 
-本版数据见 [v1.4.1 验证结果](validation-1.4.1.md)。[v1.4.0 验证结果](validation-1.4.0.md) 记录了引入 MSI、旧版导入和安全提示时的测试。复现旧版构建或更新行为时请检出对应标签。
+本版数据见 [v1.4.2 验证结果](validation-1.4.2.md)。[v1.4.1 验证结果](validation-1.4.1.md) 记录了并发传输、断线续传和性能测试。[v1.4.0 验证结果](validation-1.4.0.md) 记录了引入 MSI 和旧版导入时的测试。复现旧版构建或更新行为时请检出对应标签。
 
 在 Windows x64 上按 [构建说明](../README.md#开发者构建) 准备工具。在测试账户打开独立的 PowerShell 窗口，以下命令从仓库根目录运行。DPAPI 测试要在同一账户下生成和读取模拟凭据。
 
@@ -32,6 +32,9 @@ go test -mod=readonly -run '^$' -fuzz '^FuzzGuard$' -fuzztime 30s -parallel 3 ./
 
 # 在其他 HShell 程序和测试已退出后单独运行。前者使用隐藏窗口，后者实际等待半小时。
 $env:HSHELL_UI_TEST = '1'
+$guard = '^Test(FileDeletion|DeleteTreeConfirmation|CommandGuardWire|GuardWrappedPrompt|TerminalKeys|PathDraft|PasteGuardWire)$'
+go test -mod=readonly -count=5 -p 1 -shuffle=on -run $guard -v ./native
+go test -mod=readonly -count=1 -v ./internal/guard
 $env:HSHELL_PAYLOAD_DIR = (Resolve-Path 'build\obj\app').Path
 $env:HSHELL_TEST_EXE = Join-Path $env:HSHELL_PAYLOAD_DIR 'HShell.exe'
 $env:HSHELL_CONNECTED_SECONDS = '60'
@@ -47,19 +50,19 @@ Remove-Item Env:HSHELL_REAL_IDLE_TEST, Env:HSHELL_UI_TEST
 **安装测试会实际注册、升级及卸载程序。** 仅在没有现有 HShell 安装、进程和同名快捷方式的测试账户中运行。以下第二个包仅用于模拟未来升级，不能发布。
 
 ```powershell
-.\installer\build.ps1 -Exe .\build\obj\app\HShell.exe -Version '1.4.2' -OutputDirectory .\build\upgrade-qa
+.\installer\build.ps1 -Exe .\build\obj\app\HShell.exe -Version '1.4.3' -OutputDirectory .\build\upgrade-qa
 .\installer\test-msi.ps1 -UpgradePackage .\build\upgrade-qa\HShell-x64.msi
 ```
 
 **服务器端删除测试**在一次性 Linux 测试环境执行 `python3 -I -S tools/testdata/test_delete_tree.py`。它会在临时目录中创建并删除测试文件。仅在独立的纯内存虚拟机中，具备 BusyBox 和挂载权限时，设置 `HSHELL_RAMFS_MOUNTS=1` 增测绑定挂载保护。常规 Go 测试只通过本机模拟的 SSH 服务检查协议，不执行被测的终端命令。
 
-**发布校验**需要维护者用项目密钥签过的本地更新清单。可选的 `HSHELL_RELEASE_JSON` 指向 GitHub API 返回的单条公开 Release JSON。第二组命令仅在 v1.4.1 为最新版本期间运行，会访问 GitHub 和下载 MSI，不启动安装。
+**发布校验**需要维护者用项目密钥签过的本地更新清单。可选的 `HSHELL_RELEASE_JSON` 指向 GitHub API 返回的单条公开 Release JSON。第二组命令仅在 v1.4.2 为最新版本期间运行，会访问 GitHub 和下载 MSI，不启动安装。
 
 ```powershell
 $env:HSHELL_RELEASE_DIR = (Resolve-Path 'build\release').Path
 go test -count=1 -v -run '^TestPublisherArtifacts$' ./internal/update
 Remove-Item Env:HSHELL_RELEASE_DIR
-$env:HSHELL_VERIFY_RELEASE = '1.4.1'
+$env:HSHELL_VERIFY_RELEASE = '1.4.2'
 go test -count=1 -timeout 5m -v -run '^TestPublicRelease$' ./internal/update
 Remove-Item Env:HSHELL_VERIFY_RELEASE
 ```
@@ -175,7 +178,7 @@ go test -v -count=3 -timeout=3m -run '^TestSFTPLargeDirectoryAndFreshNavigation$
 $env:HSHELL_SOAK_SECONDS = '2400'
 go test -v -count=1 -timeout=45m -run '^TestSoak$' ./native
 
-# 当前分支的旧版数据迁移复测见上方 v1.4.1 章节。
+# 当前分支的旧版数据迁移复测见上方 v1.4.2 章节。
 ```
 
 如需 **8 小时或 24 小时** 驻留测试，分别设置 `HSHELL_SOAK_SECONDS` 为 `28800` 或 `86400`，使用上面的 `TestSoak`，将测试超时分别改为 `-timeout=9h` 或 `-timeout=25h`。如要在新旧两版各运行一次，可用 `.\tools\measure.ps1 -SoakSeconds 28800` 或 `86400`，总时长约为两倍加上多终端测量时间。脚本不会注册计划任务，不会启动已安装的 HShell。

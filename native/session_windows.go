@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -141,7 +142,7 @@ func (a *desktop) sendCommand() {
 		return
 	}
 	a.remote.Activity(t.id)
-	if !a.allowCommand(t, cmd, "发送命令", strings.ContainsAny(cmd, "\n\r\x1b")) {
+	if !a.allowCommand(t, cmd, "发送命令") {
 		return
 	}
 	if !t.online() || a.active != t || cmd != a.value("command") {
@@ -161,6 +162,7 @@ func (a *desktop) sendCommand() {
 type sessionTab struct {
 	deleting           bool
 	pending            guard.Pending
+	approvedPaste      [sha256.Size]byte
 	recording          *recording
 	keywords           *keywords
 	colors             colorGrid
@@ -194,6 +196,7 @@ type rate struct{ rx, tx int64 }
 
 func (t *sessionTab) online() bool { return t != nil && t.state == "online" }
 func (t *sessionTab) close() {
+	t.forgetPasteApproval()
 	t.pending.Clear()
 	t.recording.stop()
 	t.clearSelection()
@@ -230,7 +233,7 @@ func newSession(p profiles.Profile, cols, rows, scroll int) *sessionTab {
 			}
 		},
 		DisableMode: func(m ansi.Mode) { delete(t.mouseModes, m) },
-		AltScreen:   func(bool) { t.clearSelection(); t.search.invalidate(); t.pending.Clear() },
+		AltScreen:   func(bool) { t.clearSelection(); t.search.invalidate(); t.pending.Clear(); t.forgetPasteApproval() },
 	})
 	return t
 }

@@ -159,7 +159,7 @@ func (a *desktop) insertCommand(hwnd win.HWND, content string) {
 		return
 	}
 	if strings.IndexFunc(content, unicode.IsControl) >= 0 {
-		a.problem(diag.Input, "命令栏只支持单行内容。多行请在终端内粘贴并确认。")
+		a.problem(diag.Input, "命令栏只支持单行内容。多行请在终端内粘贴。")
 		return
 	}
 	if len(content) > 65536 {

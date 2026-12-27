@@ -39,20 +39,16 @@ func TestDeleteTreeConfirmation(t *testing.T) {
 		t.Fatal("missing destination")
 	}
 	z.snap("delete-tree")
-	z.set("filename", "projects ")
-	z.applyDeleteFile(d)
-	if z.modal != d || d.busy || srv.TreeRequests.Load() != 0 {
-		t.Fatal("wrong name accepted")
+	if z.fieldsHandle("filename") != 0 {
+		t.Fatal("folder deletion must not require typing the name")
 	}
-	z.set("filename", "projects")
-	z.press(win.VK_RETURN, z.fieldsHandle("filename"), 0)
+	z.press(win.VK_RETURN, z.hwnd, 0)
 	if z.modal != d || d.busy || srv.TreeRequests.Load() != 0 {
 		t.Fatal("Enter deleted a folder")
 	}
 	z.dismissOrBack()
 	z.command(cmdDeleteTree)
 	z.render()
-	z.set("filename", "projects")
 	z.files.selected = "report.csv"
 	z.click("confirm-delete", false)
 	if z.modal != nil || srv.TreeRequests.Load() != 0 || !strings.Contains(z.notice, "变化") {
@@ -61,7 +57,6 @@ func TestDeleteTreeConfirmation(t *testing.T) {
 	z.files.selected = "projects"
 	z.command(cmdDeleteTree)
 	z.render()
-	z.set("filename", "projects")
 	z.click("confirm-delete", false)
 	if z.modal != nil || !tab.deleting || z.canRun(cmdDeleteTree) {
 		t.Fatal("duplicate removal not blocked")

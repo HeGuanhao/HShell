@@ -275,18 +275,42 @@ func TestFileDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	z.reloadFiles()
-	z.wait("load sensitive file", func() bool { return !z.files.loading })
+	z.wait("load key file", func() bool { return !z.files.loading })
 	z.click("entry-demo.pem", false)
-	if !z.press(win.VK_DELETE, z.hwnd, 0) || z.modal == nil || z.modal.kind != "delete-file" {
-		t.Fatal("missing confirmation for sensitive target")
+	if !z.press(win.VK_DELETE, z.hwnd, 0) || z.modal != nil || !sess.deleting {
+		t.Fatal("a file extension must not trigger confirmation")
+	}
+	z.wait("key file removed", func() bool { return !sess.deleting && !z.files.loading })
+	if len(z.files.shown) != 2 {
+		t.Fatal("file not removed", z.notice)
+	}
+	if err := z.remote.CreateFile(sess.id, "/", "root-test.key"); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.remote.Mkdir(sess.id, "/", "empty-top"); err != nil {
+		t.Fatal(err)
+	}
+	z.loadFiles("/", "go")
+	z.wait("load root", func() bool { return !z.files.loading && z.files.list.Path == "/" })
+	z.files.selected = "root-test.key"
+	z.command(cmdDeleteFile)
+	if z.modal != nil || !sess.deleting {
+		t.Fatal("a regular file under / must not trigger confirmation")
+	}
+	z.wait("root file removed", func() bool { return !sess.deleting && !z.files.loading })
+	n := len(z.files.shown)
+	z.files.selected = "empty-top"
+	z.command(cmdDeleteFile)
+	if z.modal == nil || z.modal.kind != "delete-file" {
+		t.Fatal("missing confirmation for top-level folder")
 	}
 	z.render()
-	if text := z.value("notices"); !strings.Contains(text, "/home/demo/demo.pem") || !strings.Contains(text, login(sess.p)) {
+	if text := z.value("notices"); !strings.Contains(text, "/empty-top") || !strings.Contains(text, login(sess.p)) {
 		t.Fatal("missing destination", text)
 	}
 	z.press(win.VK_RETURN, z.hwnd, 0)
 	if z.modal == nil || z.modal.busy {
-		t.Fatal("Enter must never confirm file deletion")
+		t.Fatal("Enter must never confirm folder deletion")
 	}
 	z.press(win.VK_ESCAPE, z.hwnd, 0)
 	if z.modal != nil {
@@ -295,12 +319,12 @@ func TestFileDeletion(t *testing.T) {
 	z.command(cmdDeleteFile)
 	z.click("cancel", false)
 	z.click("delete-file", false)
-	z.files.selected = "report.csv"
+	z.files.selected = "home"
 	z.click("confirm-delete", false)
 	if z.modal != nil || !strings.Contains(z.notice, "变化") || sess.deleting {
 		t.Fatal("stale selection must cancel deletion", z.notice)
 	}
-	z.click("entry-demo.pem", false)
+	z.files.selected = "empty-top"
 	z.click("delete-file", false)
 	d := z.modal
 	z.click("confirm-delete", false)
@@ -308,9 +332,9 @@ func TestFileDeletion(t *testing.T) {
 	if z.modal != d || !d.busy {
 		t.Fatal("cannot dismiss a submitted request as cancelled")
 	}
-	z.wait("file removal and refresh", func() bool { return z.modal == nil && !z.files.loading })
-	if len(z.files.shown) != 2 || !sess.online() {
-		t.Fatal("sensitive file deletion", z.notice)
+	z.wait("folder removal and refresh", func() bool { return z.modal == nil && !z.files.loading })
+	if len(z.files.shown) != n-1 || !sess.online() || srv.TreeRequests.Load() != 0 {
+		t.Fatal("top-level empty folder deletion", z.notice)
 	}
 }
 

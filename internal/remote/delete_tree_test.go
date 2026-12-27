@@ -11,7 +11,7 @@ import (
 
 func TestDeleteTreeGuards(t *testing.T) {
 	if !(Entry{Name: "projects", Kind: "dir"}).CanDeleteTree("/") {
-		t.Fatal("custom top-level folders must go through the typed confirmation")
+		t.Fatal("custom top-level folders must be available for confirmation")
 	}
 	for _, target := range []string{"/etc", "/etc/lib", "/home/demo", "/proc/abc", "/run/who", "/sys/a", "/usr/local", "/tmp/.ssh", "/var/lib/mysql", "/home/demo/.config"} {
 		if (Entry{Name: path.Base(target), Kind: "dir"}).CanDeleteTree(path.Dir(target)) {
