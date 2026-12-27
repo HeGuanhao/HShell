@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/HeGuanhao/HShell/internal/remote"
 )
 
@@ -97,7 +98,7 @@ func (a *desktop) applyPermissions(d *popup) {
 		return
 	}
 	if !d.tab.online() || d.tab != a.active || d.dir != a.files.list.Path {
-		a.toast("会话或目录已变化，请重新选择", true)
+		a.problem(diag.Stale, "会话或目录已变化，请重新选择")
 		return
 	}
 	d.busy = true

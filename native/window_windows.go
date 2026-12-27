@@ -6,8 +6,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -16,6 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/HeGuanhao/HShell/internal/brand"
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/HeGuanhao/HShell/internal/profiles"
 	"github.com/HeGuanhao/HShell/internal/remote"
 	"github.com/HeGuanhao/HShell/internal/tray"
@@ -26,7 +25,7 @@ import (
 
 const (
 	appName        = "HShell"
-	version        = "1.3.2"
+	version        = "1.4.0"
 	appClass       = "HShell.Desktop.1"
 	appMutex       = "Local\\HShell.3d9045c6-8ba2-4517-9bf3-098439fa80d3"
 	wmWork         = 0x8000 + 40
@@ -54,6 +53,8 @@ type zone struct {
 	tab                *sessionTab
 }
 type desktop struct {
+	confirmRisk                                   func(title, message string) bool
+	lastCode                                      diag.Code
 	sounds                                        notificationSounds
 	recording                                     *recording
 	views                                         []pane
@@ -139,23 +140,15 @@ func (a *desktop) unregister() {
 func main() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	root, err := os.UserCacheDir()
-	if err == nil {
-		err = runDesktop(filepath.Join(root, appName))
-	}
-	if err != nil {
-		win.MessageBox(0, wide("HShell\n\n"+err.Error()), wide(appName), win.MB_ICONERROR)
+	if err := runDesktop(""); err != nil && !errors.Is(err, errImportCancelled) {
+		win.MessageBox(0, wide(startupProblem(err)), wide(appName), win.MB_ICONERROR)
 	}
 }
 
 func runDesktop(root string) error {
 	lock, err := windows.CreateMutex(nil, false, wide(appMutex))
 	if lock != 0 {
-		defer func() {
-			if lock != 0 {
-				windows.CloseHandle(lock)
-			}
-		}()
+		defer windows.CloseHandle(lock)
 	}
 	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 		for range 40 {
@@ -165,10 +158,18 @@ func runDesktop(root string) error {
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
-		return errors.New("HShell 已在启动或退出，请稍后再试")
+		return diag.New(diag.Instance, "HShell 已在启动或退出，请稍后再试")
 	}
 	if err != nil {
 		return err
+	}
+	// Acquire the same mutex as the pre-MSI releases before reading any old
+	// files. A second launch only restores the first window.
+	if root == "" {
+		root, err = installedData()
+		if err != nil {
+			return err
+		}
 	}
 	a, err := newDesktop(root)
 	if err != nil {
@@ -176,29 +177,20 @@ func runDesktop(root string) error {
 	}
 	a.sounds.player.play = a.playNotification
 	err = a.run(true, true)
-	if p := a.updates.pending; p != nil {
-		defer p.Close()
-		if err != nil || !a.closing {
-			return err
-		}
-		exe, e := os.Executable()
-		if e != nil {
-			return e
-		}
-		if e = p.Install(); e != nil {
-			return e
-		}
-		if a.updates.restart {
-			windows.CloseHandle(lock)
-			lock = 0
-			cmd := exec.Command(exe)
-			if e = cmd.Start(); e != nil {
-				return fmt.Errorf("新版已安装，请重新打开 HShell。%w", e)
-			}
-			cmd.Process.Release()
-		}
+	return a.updates.finishOnExit(a.closing, err)
+}
+
+// "Later" only keeps the download for this session. Closing the application
+// normally must not open a wizard or disconnect another session on its own.
+func (u *updateUI) finishOnExit(closing bool, err error) error {
+	if u.pending == nil {
+		return err
 	}
-	return err
+	defer u.pending.Close()
+	if err != nil || !closing || !u.installNow {
+		return err
+	}
+	return u.pending.Install()
 }
 func newDesktop(root string) (*desktop, error) {
 	book, err := profiles.Load(filepath.Join(root, "connections.json"))
@@ -207,9 +199,12 @@ func newDesktop(root string) (*desktop, error) {
 	}
 	prefs, prefErr := readPrefs(root)
 	a := &desktop{root: root, process: localProcess(), inst: win.GetModuleHandle(nil), book: book, profiles: book.List(), prefs: prefs, savedPrefs: prefs, prefsError: prefErr,
-		updates: updateUI{lookup: update.Latest, download: downloadUpgrade},
+		updates: updateUI{lookup: update.Latest},
 		fields:  map[string]*field{}, work: make(chan func(), 256), done: make(chan struct{})}
+	a.updates.download = a.downloadUpgrade
 	a.remote = remote.New(book, a.dispatchRemote)
+	a.remote.SetIdleTimeout(time.Duration(prefs.IdleMinutes) * time.Minute)
+	a.remote.SetTransferLimit(prefs.TransferLimit)
 	return a, nil
 }
 
@@ -221,7 +216,7 @@ func (a *desktop) run(show, withTray bool) error {
 	a.warn(a.prefsError)
 	hwnd := a.hwnd
 	if withTray {
-		update.Cleanup()
+		update.Cleanup(a.root)
 		t, err := tray.Start(func() { win.PostMessage(hwnd, wmShow, 0, 0) }, func() { win.PostMessage(hwnd, wmHide, 0, 0) }, func() { win.PostMessage(hwnd, win.WM_CLOSE, 0, 0) })
 		if err == nil {
 			a.tray = t
@@ -236,7 +231,7 @@ func (a *desktop) run(show, withTray bool) error {
 	for {
 		ok := a.nextMessage(&msg)
 		if ok < 0 {
-			return errors.New("Windows 消息队列已关闭")
+			return diag.New(diag.Window, "Windows 消息队列已关闭")
 		}
 		if ok == 0 {
 			break
@@ -258,8 +253,8 @@ var waitForMessages = user.NewProc("MsgWaitForMultipleObjectsEx")
 func (a *desktop) nextMessage(m *win.MSG) int32 {
 	const allInput, inputAvailable = 0x04ff, 0x0004
 	for {
-		if a.updates.askRestart {
-			a.offerRestart()
+		if a.updates.askInstall {
+			a.offerInstall()
 		}
 		// Alternate native input/paint with work packets during long streams.
 		if len(a.work) > 0 && m.Message != wmWork && !a.closing {
@@ -314,7 +309,7 @@ func (a *desktop) create() error {
 	if win.RegisterClassEx(&wc) == 0 {
 		code := win.GetLastError()
 		a.icons.close()
-		return fmt.Errorf("无法注册窗口类 (%d)", code)
+		return diag.Errorf(diag.Window, "无法注册窗口类 (%d)", code)
 	}
 	currentDesktop = a
 	a.c.dpi = 96
@@ -330,7 +325,7 @@ func (a *desktop) create() error {
 		code := win.GetLastError()
 		currentDesktop = nil
 		a.unregister()
-		return fmt.Errorf("无法创建窗口 (%d)", code)
+		return diag.Errorf(diag.Window, "无法创建窗口 (%d)", code)
 	}
 	a.hwnd = hwnd
 	event, err := windows.CreateEvent(nil, 0, 0, nil)
@@ -338,7 +333,7 @@ func (a *desktop) create() error {
 		win.DestroyWindow(hwnd)
 		currentDesktop = nil
 		a.unregister()
-		return fmt.Errorf("无法创建窗口通知事件: %w", err)
+		return diag.Errorf(diag.Window, "无法创建窗口通知事件: %w", err)
 	}
 	a.wake = event
 	a.c.dpi = max(96, int(win.GetDpiForWindow(hwnd)))
@@ -440,7 +435,7 @@ func (a *desktop) toast(s string, bad bool) {
 }
 func (a *desktop) warn(err error) {
 	if err != nil {
-		a.toast(err.Error(), true)
+		a.problem(diag.Of(err, diag.Other), err.Error())
 	}
 }
 func (a *desktop) confirm(title, question string) bool {
@@ -486,7 +481,7 @@ func (a *desktop) show() {
 }
 func (a *desktop) hide() {
 	if !a.tray.Available() {
-		a.toast("系统托盘暂不可用，请使用窗口最小化按钮", true)
+		a.problem(diag.Tray, "系统托盘暂不可用，请使用窗口最小化按钮")
 		return
 	}
 	a.visibility(false)
@@ -499,14 +494,14 @@ func (a *desktop) quit() {
 	a.exiting = true
 	defer func() { a.exiting = false }()
 	if d := a.modal; d != nil && d.busy && d.doc != nil {
-		a.toast("正在保存文件，请稍后退出", true)
+		a.problem(diag.Saving, "正在保存文件，请稍后退出")
 		return
 	}
 	if a.unsavedDocument() && !a.confirm("退出 HShell", "当前文件有尚未保存的修改，确定放弃修改并退出吗？") {
 		return
 	}
 	// The update dialog already describes the affected sessions and transfers.
-	if n := a.remote.Count(); n > 0 && !a.updates.restart {
+	if n := a.remote.Count(); n > 0 && !a.updates.installNow {
 		if a.hidden {
 			a.show()
 		}
@@ -769,6 +764,9 @@ func (a *desktop) render() {
 		icon, tint := "CheckCircle2", green
 		if a.badNotice {
 			icon, tint = "TriangleAlert", red
+			if a.modal == nil && a.lastCode != "" {
+				a.area("error-notice", r, "查看错误码与排查方法", a.errorGuide)
+			}
 		}
 		if a.modal == nil && a.notice == a.updates.notification() {
 			icon, tint = "ArrowDownToLine", blue

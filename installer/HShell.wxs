@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <?define Settings = "Software\HeGuanhao\HShell\Installer" ?>
+  <Package Name="HShell" Manufacturer="HeGuanhao" Version="$(var.Version)"
+           ProductCode="$(var.ProductCode)" UpgradeCode="3C606197-F351-456F-9A22-9C6212205591"
+           Language="2052" Codepage="936" Scope="perUser" InstallerVersion="500" Compressed="yes">
+    <SummaryInformation Description="HShell 远程终端" Manufacturer="HeGuanhao" Codepage="936" />
+    <MajorUpgrade Schedule="afterInstallInitialize" MigrateFeatures="no"
+                  DowngradeErrorMessage="HS1011 · 已安装更新的 HShell，无法降级。请使用最新的安装包。" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="HShell.ico" SourceFile="winres\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="HShell.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/HeGuanhao/HShell" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <Property Id="REBOOT" Value="ReallySuppress" />
+    <Launch Condition="Installed OR (VersionNT64 &gt;= 603 AND NOT ALLUSERS)"
+            Message="HS1012 · 请在 Windows 10 / 11 x64 上为当前用户安装 HShell。" />
+
+    <!-- AppSearch reads the previous installation, never the user's SSH data. -->
+    <Property Id="HSOLDDIR">
+      <RegistrySearch Id="PrevPath" Root="HKCU" Key="$(var.Settings)" Name="InstallDir" Type="raw" />
+    </Property>
+    <Property Id="HSOLDDESKTOP">
+      <RegistrySearch Id="PrevDesktop" Root="HKCU" Key="$(var.Settings)" Name="Desktop" Type="raw" />
+    </Property>
+    <Property Id="HSOLDMENU">
+      <RegistrySearch Id="PrevMenu" Root="HKCU" Key="$(var.Settings)" Name="StartMenu" Type="raw" />
+    </Property>
+    <Property Id="HSOLDSTARTUP">
+      <RegistrySearch Id="PrevStartup" Root="HKCU" Key="$(var.Settings)" Name="Startup" Type="raw" />
+    </Property>
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+    <Property Id="HSDESKTOP" Secure="yes" />
+    <Property Id="HSMENU" Secure="yes" />
+    <Property Id="HSSTARTUP" Secure="yes" />
+    <SetProperty Id="INSTALLFOLDER" Value="[HSOLDDIR]" After="AppSearch" Sequence="first"
+                 Condition="HSOLDDIR AND (Installed OR WIX_UPGRADE_DETECTED)" />
+    <SetProperty Id="HSDESKTOP" Value="1" After="AppSearch" Sequence="first"
+                 Condition="NOT HSDESKTOP AND (HSOLDDESKTOP OR (NOT HSOLDDIR AND NOT Installed))" />
+    <SetProperty Id="HSMENU" Value="1" After="AppSearch" Sequence="first" Condition="NOT HSMENU AND HSOLDMENU" />
+    <SetProperty Id="HSSTARTUP" Value="1" After="AppSearch" Sequence="first" Condition="NOT HSSTARTUP AND HSOLDSTARTUP" />
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CheckExecution" Sequence="execute" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="UserPrograms" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="HShell">
+          <!-- data\ belongs to the user. Never include it in an MSI component
+               or use a recursive RemoveFile action on the install directory. -->
+          <Component Id="Application" Guid="195AB74D-B976-421C-BEE0-B6C415A1CF64">
+            <File Id="HShellExe" Source="$(var.Exe)" Name="HShell.exe" />
+            <RegistryValue Root="HKCU" Key="$(var.Settings)" Name="InstallDir" Value="[INSTALLFOLDER]" Type="string" KeyPath="yes" />
+            <RemoveFolder Id="RemoveEmptyApplicationDir" On="uninstall" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="DesktopIcon" Guid="AFE46D52-1789-4528-8709-D94CBE8BB203" Condition="HSDESKTOP = &quot;1&quot;">
+        <Shortcut Id="DesktopLink" Name="HShell" Description="HShell 远程终端" Target="[#HShellExe]" WorkingDirectory="INSTALLFOLDER" Icon="HShell.ico" />
+        <RegistryValue Root="HKCU" Key="$(var.Settings)" Name="Desktop" Type="string" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="MenuIcon" Guid="FBAC2BA5-A0A3-47FA-84DA-D82C96CC88E0" Condition="HSMENU = &quot;1&quot;">
+        <Shortcut Id="MenuLink" Name="HShell" Description="HShell 远程终端" Target="[#HShellExe]" WorkingDirectory="INSTALLFOLDER" Icon="HShell.ico" />
+        <RegistryValue Root="HKCU" Key="$(var.Settings)" Name="StartMenu" Type="string" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <StandardDirectory Id="StartupFolder">
+      <Component Id="StartupIcon" Guid="91A11FB0-9D2F-42C8-A157-F56B401BEF91" Condition="HSSTARTUP = &quot;1&quot;">
+        <Shortcut Id="StartupLink" Name="HShell" Description="HShell 远程终端" Target="[#HShellExe]" WorkingDirectory="INSTALLFOLDER" Icon="HShell.ico" />
+        <RegistryValue Root="HKCU" Key="$(var.Settings)" Name="Startup" Type="string" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Main" Title="HShell" Level="1" AllowAbsent="no">
+      <ComponentRef Id="Application" />
+      <ComponentRef Id="DesktopIcon" />
+      <ComponentRef Id="MenuIcon" />
+      <ComponentRef Id="StartupIcon" />
+    </Feature>
+
+    <Binary Id="SetupActions" SourceFile="$(var.Actions)" />
+    <CustomAction Id="BrowseParent" BinaryRef="SetupActions" DllEntry="BrowseParent" Execute="immediate" Return="check" />
+    <CustomAction Id="CheckSelection" BinaryRef="SetupActions" DllEntry="CheckSelection" Execute="immediate" Return="check" />
+    <CustomAction Id="CheckExecution" BinaryRef="SetupActions" DllEntry="CheckExecution" Execute="immediate" Return="check" />
+    <CustomAction Id="PlanRemoval" BinaryRef="SetupActions" DllEntry="PlanRemoval" Execute="immediate" Return="check" />
+    <Property Id="HSREMOVEACCEPTED" Secure="yes" />
+    <CustomAction Id="LaunchHShell" FileRef="HShellExe" ExeCommand="" Execute="immediate" Return="asyncNoWait" Impersonate="yes" />
+    <InstallExecuteSequence>
+      <Custom Action="CheckExecution" Before="InstallValidate" Condition="NOT UPGRADINGPRODUCTCODE" />
+      <!-- REMOVE is final only after InstallValidate. Never schedule personal
+           data for removal during a major upgrade, repair or rollback. -->
+      <Custom Action="PlanRemoval" After="InstallValidate" Condition="Installed AND REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+    <UIRef Id="HShellUI" />
+  </Package>
+</Wix>

@@ -5,6 +5,14 @@
 node_modules/
 *.syso
 *.exe
+*.msi
+*.wixpdb
+*.wixobj
+*.cab
+*.obj
+*.lib
+*.exp
+*.pdb
 *.test
 *.prof
 *.log

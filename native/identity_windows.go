@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
 )
@@ -127,5 +128,5 @@ func (a *desktop) openTaskManager() {
 			return
 		}
 	}
-	a.toast("无法打开任务管理器，请按 Ctrl+Shift+Esc", true)
+	a.problem(diag.External, "无法打开任务管理器，请按 Ctrl+Shift+Esc")
 }

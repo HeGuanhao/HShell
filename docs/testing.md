@@ -1,5 +1,63 @@
 # HShell 验证记录
 
+## v1.4.0 安装、传输及安全提示
+
+本版环境和数据见 [v1.4.0 验证结果](validation-1.4.0.md)。以下是新版的复测入口。旧章节记录当时的版本，复现旧版构建或更新行为时请检出对应标签。
+
+在 Windows x64 上按 [构建说明](../README.md#开发者构建) 准备工具。在测试账户打开独立的 PowerShell 窗口，以下命令从仓库根目录运行。DPAPI 测试要在同一账户下生成和读取模拟凭据。
+
+```powershell
+$env:HSHELL_SILENT_AUDIO_TEST = '1'
+.\build.ps1 -DesktopTests
+Remove-Item Env:HSHELL_SILENT_AUDIO_TEST
+go mod verify
+go vet -mod=readonly -p 1 ./...
+
+# 需要本地有脚本列出的历史提交。也可以提供离线源码目录。
+.\tools\check-upgrade.ps1
+# .\tools\check-upgrade.ps1 -SourceRoot D:\fixtures
+
+$env:HSHELL_TRANSFER_BENCH = '1'
+go test -mod=readonly -count=3 -run '^TestTransferLatency$' -v ./internal/remote
+Remove-Item Env:HSHELL_TRANSFER_BENCH
+$pattern = '^Test(ReselectUpload|ParallelBatch|InterruptedLarge|ResumeAcross|NetworkLoss|UploadPermission|DownloadResume|CancelActive|CancelQueued|ConcurrentTabs|DeleteTree|IdleRealSession)'
+go test -mod=readonly -p 1 -count=15 -timeout=5m -shuffle=1798332146066707100 -v -run $pattern ./internal/remote
+go test -mod=readonly -run '^$' -fuzz '^FuzzGuard$' -fuzztime 30s -parallel 3 ./internal/guard
+
+# 在其他 HShell 程序和测试已退出后单独运行。前者使用隐藏窗口，后者实际等待半小时。
+$env:HSHELL_UI_TEST = '1'
+$env:HSHELL_PAYLOAD_DIR = (Resolve-Path 'build\obj\app').Path
+$env:HSHELL_TEST_EXE = Join-Path $env:HSHELL_PAYLOAD_DIR 'HShell.exe'
+$env:HSHELL_CONNECTED_SECONDS = '60'
+go test -count=1 -p 1 -timeout 5m -v -run '^(TestWindowsArtwork|TestPackaged|TestPackagedSession)$' ./internal/brand ./native
+Remove-Item Env:HSHELL_TEST_EXE, Env:HSHELL_PAYLOAD_DIR, Env:HSHELL_CONNECTED_SECONDS
+$env:HSHELL_REAL_IDLE_TEST = '1'
+go test -count=1 -timeout 35m -v -run '^TestDefaultIdleWallClock$' ./native
+Remove-Item Env:HSHELL_REAL_IDLE_TEST, Env:HSHELL_UI_TEST
+```
+
+历史源码的离线目录按 `D:\fixtures\1.3.2\internal\profiles` 组织，每个版本单独一份。使用原版序列化代码写入临时数据。v1.0.0 的偏好用当时的明文 JSON 格式。测试不会读取真实的旧版通讯录。
+
+**安装测试会实际注册、升级及卸载程序。** 仅在没有现有 HShell 安装、进程和同名快捷方式的测试账户中运行。以下第二个包仅用于模拟未来升级，不能发布。
+
+```powershell
+.\installer\build.ps1 -Exe .\build\obj\app\HShell.exe -Version '1.4.1' -OutputDirectory .\build\upgrade-qa
+.\installer\test-msi.ps1 -UpgradePackage .\build\upgrade-qa\HShell-x64.msi
+```
+
+**服务器端删除测试**在一次性 Linux 测试环境执行 `python3 -I -S tools/testdata/test_delete_tree.py`。它会在临时目录中创建并删除测试文件。仅在独立的纯内存虚拟机中，具备 BusyBox 和挂载权限时，设置 `HSHELL_RAMFS_MOUNTS=1` 增测绑定挂载保护。常规 Go 测试只通过本机模拟的 SSH 服务检查协议，不执行被测的终端命令。
+
+**发布校验**需要维护者用项目密钥签过的本地更新清单。可选的 `HSHELL_RELEASE_JSON` 指向 GitHub API 返回的单条公开 Release JSON。第二组命令仅在 v1.4.0 为最新版本期间运行，会访问 GitHub 和下载 MSI，不启动安装。
+
+```powershell
+$env:HSHELL_RELEASE_DIR = (Resolve-Path 'build\release').Path
+go test -count=1 -v -run '^TestPublisherArtifacts$' ./internal/update
+Remove-Item Env:HSHELL_RELEASE_DIR
+$env:HSHELL_VERIFY_RELEASE = '1.4.0'
+go test -count=1 -timeout 5m -v -run '^TestPublicRelease$' ./internal/update
+Remove-Item Env:HSHELL_VERIFY_RELEASE
+```
+
 ## Windows 环境
 
 这组测试在 Windows x64 上使用 Go 1.26.8 运行。图形界面测试需要有可用的交互式桌面和 Explorer。测试使用临时配置、随机生成的密钥和密码、绑定至 `127.0.0.1` 的 SSH 服务及内存文件系统。服务只回显测试输入和固定采样内容，不执行本机命令。
@@ -22,7 +80,7 @@ $env:HSHELL_UI_TEST = '1'
 go tool go-winres make --arch amd64 --out native/rsrc
 go test -mod=readonly -p 1 -count=1 -v -run '^TestSound' -bench '^BenchmarkSound' -benchmem ./native
 
-# 可选。在本机音频设备上播放全零采样，并在指定目录导出 7 个可手动试听的 WAV。
+# 可选。在本机音频设备上播放全零采样，并在指定目录导出可手动试听的 WAV。
 $env:HSHELL_SILENT_AUDIO_TEST = '1'
 $env:HSHELL_SOUND_DIR = (New-Item -ItemType Directory -Force build\sound-preview).FullName
 go test -mod=readonly -p 1 -count=1 -v -run '^TestSound(Waves|SilentWinMM)$' ./native
@@ -111,8 +169,7 @@ go test -v -count=3 -timeout=3m -run '^TestSFTPLargeDirectoryAndFreshNavigation$
 $env:HSHELL_SOAK_SECONDS = '2400'
 go test -v -count=1 -timeout=45m -run '^TestSoak$' ./native
 
-# 仅维护者用项目现有密钥构建正式清单后，对旧版更新器逐个做临时安装
-.\tools\check-upgrade.ps1 -ReleaseDirectory build\releases\v1.3.0
+# 当前分支的旧版数据迁移复测见上方 v1.4.0 章节。
 ```
 
 如需 **8 小时或 24 小时** 驻留测试，分别设置 `HSHELL_SOAK_SECONDS` 为 `28800` 或 `86400`，使用上面的 `TestSoak`，将测试超时分别改为 `-timeout=9h` 或 `-timeout=25h`。如要在新旧两版各运行一次，可用 `.\tools\measure.ps1 -SoakSeconds 28800` 或 `86400`，总时长约为两倍加上多终端测量时间。脚本不会注册计划任务，不会启动已安装的 HShell。
@@ -161,7 +218,7 @@ go test -v -count=1 -timeout=45m -run '^TestSoak$' ./native
 - 验证悬停菜单、断开后保留标签、批量重连、逐个询问未保存的密码、原生菜单及弹窗状态。连接页面打开“关于”不会发送网络请求。已连接时下载完成不会自动退出。
 - 每个启动进程只做一次版本探测。验证只读取清单、签名日志防篡改、离线运行、摘要提示、顶部入口、明细翻页、历史日志和点击返回。验证空闲、连接中、收进托盘和其他表单打开时均不自动重启。测试“稍后”保留会话，只有明确选择“现在重启”才发起重启。
 - 托盘测试模拟残留注册、500 次重复任务栏通知、任务栏重建及重复清理。在 Windows 上额外使用隐藏图标验证注册、单击事件与注销。常规桌面测试不会创建真实托盘图标，隐藏图标集成测试可加 `-TrayTests`。
-- 对照同一绘制源码检查 ICO 中 16 组独立图像。设置 `HSHELL_RELEASE_DIR` 后还会检查这些图像是否都已链接至实际 EXE。
+- 对照同一绘制源码检查 ICO 中 16 组独立图像。当前版本设置 `HSHELL_PAYLOAD_DIR` 后还会检查这些图像是否都已链接至实际 EXE。
 - 使用临时 Ed25519 测试密钥验证签名错误、版本降级、包体篡改、内容过大、下载截断、取消、安装前二次修改、并发更新、目录中已有备份和文件被占用。用正在运行的临时测试进程验证原路径替换和旧版备份。测试不会启动合成的更新文件。
 
 ### 资源与消息队列
@@ -245,7 +302,7 @@ go test -count=1 -v -run TestPreview ./native
 打包测试会启动指定的 EXE，使用独立临时目录，并在结束时发送正常的关闭消息。请先退出其他 HShell 实例。空闲测试和连接测试分别运行。连接测试用临时加密凭据加载最近记录，连至独立的本机 SSH 测试服务。它会在采样后重绘工作区，并在收进托盘后检查采样次数和 SSH 输入。
 
 ```powershell
-$env:HSHELL_TEST_EXE = (Resolve-Path 'build/bin/HShell.exe').Path
+$env:HSHELL_TEST_EXE = (Resolve-Path 'build\obj\app\HShell.exe').Path
 $env:HSHELL_IDLE_SECONDS = '140'
 go test -count=1 -timeout 5m -v -run '^TestPackaged$' ./native
 

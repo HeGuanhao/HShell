@@ -8,8 +8,10 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/HeGuanhao/HShell/internal/remote"
 	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
@@ -71,7 +73,7 @@ func (a *desktop) saveDocument(d *popup) {
 		return
 	}
 	if d.tab != a.active || !d.tab.online() || d.dir != a.files.list.Path {
-		a.toast("会话或目录已变化，请另存到本地", true)
+		a.problem(diag.Stale, "会话或目录已变化，请另存到本地")
 		return
 	}
 	if !a.unsavedDocument() {
@@ -83,7 +85,9 @@ func (a *desktop) saveDocument(d *popup) {
 	win.SendMessage(a.fieldsHandle("document"), win.EM_SETREADONLY, 1, 0)
 	a.invalidate()
 	go func() {
+		started := time.Now()
 		err := a.remote.SaveDocument(d.tab.id, d.dir, *d.doc, text)
+		elapsed := time.Since(started)
 		a.post(func() {
 			if a.modal != d {
 				return
@@ -96,6 +100,7 @@ func (a *desktop) saveDocument(d *popup) {
 				return
 			}
 			a.dismiss()
+			a.completedWait(elapsed, err)
 			a.toast("已保存到服务器 · "+d.entry.Name, false)
 			if a.active == d.tab && a.files.list.Path == d.dir {
 				a.reloadFiles()
@@ -186,7 +191,7 @@ func (a *desktop) externalEditor(d *popup, choice string) {
 		}
 		program = pick[0]
 		if !filepath.IsAbs(program) || len(filepath.VolumeName(program)) != 2 || !strings.EqualFold(filepath.Ext(program), ".exe") {
-			a.toast("请选择本机已安装的文本编辑器 EXE", true)
+			a.problem(diag.External, "请选择本机已安装的文本编辑器 EXE")
 			return
 		}
 	default:
@@ -201,7 +206,7 @@ func (a *desktop) externalEditor(d *popup, choice string) {
 	}
 	file := dest[0]
 	if !strings.EqualFold(filepath.Ext(file), ".txt") || !filepath.IsAbs(file) || len(filepath.VolumeName(file)) != 2 {
-		a.toast("请选择本机新建的 .txt 文件", true)
+		a.problem(diag.FilePath, "请选择本机新建的 .txt 文件")
 		return
 	}
 	if err := writeNewCopy(file, []byte(strings.ReplaceAll(d.doc.Text, "\n", "\r\n"))); err != nil {
@@ -222,7 +227,7 @@ func (a *desktop) externalEditor(d *popup, choice string) {
 func writeNewCopy(file string, b []byte) error {
 	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if errors.Is(err, os.ErrExist) {
-		return errors.New("本地文件已存在，请选择新名称")
+		return diag.New(diag.Exists, "本地文件已存在，请选择新名称")
 	}
 	if err != nil {
 		return err
@@ -258,7 +263,7 @@ func (a *desktop) reloadLocalCopy(d *popup) error {
 	}
 	info, err := os.Lstat(d.localCopy)
 	if err != nil || !info.Mode().IsRegular() {
-		return errors.New("本地副本不可用")
+		return diag.New(diag.Document, "本地副本不可用")
 	}
 	f, err := os.Open(d.localCopy)
 	if err != nil {
@@ -270,7 +275,7 @@ func (a *desktop) reloadLocalCopy(d *popup) error {
 		return err
 	}
 	if len(b) > 2*remote.MaxTextSize+3 || !utf8.Valid(b) || strings.IndexByte(string(b), 0) >= 0 {
-		return errors.New("请将本地副本保存为不超过 256 KiB 的 UTF-8 文本")
+		return diag.New(diag.TextEncoding, "请将本地副本保存为不超过 256 KiB 的 UTF-8 文本")
 	}
 	s := strings.TrimPrefix(string(b), "\ufeff")
 	if _, err := d.doc.Encode(s); err != nil {

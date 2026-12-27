@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/HeGuanhao/HShell/internal/profiles"
 )
 
@@ -54,7 +55,7 @@ func (a *desktop) requestTabAction(t *sessionTab, action tabAction) {
 	}
 	if action == reconnectTab {
 		if _, ok := a.savedProfile(t); !ok {
-			a.toast("连接记录已删除，当前会话保持不变", true)
+			a.problem(diag.Missing, "连接记录已删除，当前会话保持不变")
 			return
 		}
 		if t.state == "closed" {
@@ -133,7 +134,7 @@ func (a *desktop) applyTabAction(d *popup) {
 		a.connect(p, "", old)
 	}
 	if skipped > 0 {
-		a.toast(fmt.Sprintf("已跳过 %d 个缺少连接记录的标签", skipped), true)
+		a.problem(diag.Missing, fmt.Sprintf("已跳过 %d 个缺少连接记录的标签", skipped))
 	}
 	a.nextChallenge()
 }

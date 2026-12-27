@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/HeGuanhao/HShell/internal/update"
 	"github.com/lxn/win"
 )
@@ -20,15 +22,15 @@ type upgrade interface {
 }
 
 type updateUI struct {
-	lookup           func(context.Context, string) (*update.Manifest, error)
-	download         func(context.Context, update.Manifest, update.Progress) (upgrade, error)
-	release          *update.Manifest
-	askRestart       bool
-	cancel           context.CancelFunc
-	pending          upgrade
-	checked, restart bool
-	failed           string
-	received, total  int64
+	lookup              func(context.Context, string) (*update.Manifest, error)
+	download            func(context.Context, update.Manifest, update.Progress) (upgrade, error)
+	release             *update.Manifest
+	askInstall          bool
+	cancel              context.CancelFunc
+	pending             upgrade
+	checked, installNow bool
+	failed              string
+	received, total     int64
 }
 
 // The last verified release remains readable throughout a download and until
@@ -115,6 +117,7 @@ func (a *desktop) drawReleaseNotes(r rect) {
 }
 
 func (a *desktop) about() {
+	a.rememberUpdateError(a.updates.failed)
 	a.display(&popup{kind: "about", title: "关于 HShell", icon: "SquareTerminal"}, "terminal")
 }
 func (a *desktop) showingAbout() bool { return a.modal != nil && a.modal.kind == "about" }
@@ -146,6 +149,9 @@ func (a *desktop) checkUpdate() {
 			u.checked = true
 			if err != nil {
 				u.failed = updateMessage(err)
+				if a.showingAbout() {
+					a.rememberUpdateError(u.failed)
+				}
 			} else if newer != nil {
 				u.release = newer
 				if !a.hidden && a.modal == nil && a.notice == "" {
@@ -180,14 +186,14 @@ func (u *updateUI) notification() string {
 func updateMessage(err error) string {
 	for _, reason := range []error{update.ErrDisk, update.ErrIntegrity, update.ErrBusy} {
 		if errors.Is(err, reason) {
-			return reason.Error()
+			return diag.Of(reason, diag.UpdateNetwork).Text(reason.Error())
 		}
 	}
-	return update.ErrNetwork.Error()
+	return diag.UpdateNetwork.Text(update.ErrNetwork.Error())
 }
 
-func downloadUpgrade(ctx context.Context, approved update.Manifest, progress update.Progress) (upgrade, error) {
-	p, err := update.Download(ctx, version, approved, progress)
+func (a *desktop) downloadUpgrade(ctx context.Context, approved update.Manifest, progress update.Progress) (upgrade, error) {
+	p, err := update.Download(ctx, a.root, version, approved, progress)
 	if p == nil {
 		return nil, err
 	}
@@ -209,6 +215,7 @@ func (a *desktop) startDownload(approved *update.Manifest) {
 	a.invalidate()
 	go func() {
 		defer cancel()
+		started := time.Now()
 		p, err := u.download(ctx, *approved, func(n, total int64) {
 			a.post(func() {
 				u.received, u.total = n, total
@@ -217,12 +224,16 @@ func (a *desktop) startDownload(approved *update.Manifest) {
 				}
 			})
 		})
+		elapsed := time.Since(started)
 		// Exactly one owner for the delete-on-close staging handle, even if
 		// shutdown races the queue delivery. The UI never waits for the worker.
 		delivered := make(chan struct{})
 		a.post(func() {
 			close(delivered)
 			a.finishDownload(p, err)
+			if u.pending != nil && u.failed == "" {
+				a.completedWait(elapsed, err)
+			}
 		})
 		select {
 		case <-delivered:
@@ -249,26 +260,27 @@ func (a *desktop) finishDownload(p upgrade, err error) {
 			p.Close()
 		}
 		u.failed = updateMessage(err)
+		a.rememberUpdateError(u.failed)
 		if !a.showingAbout() {
 			a.toast(u.failed, true)
 		}
 	} else {
 		u.pending = p
-		u.askRestart = true
-		a.offerRestart()
+		u.askInstall = true
+		a.offerInstall()
 	}
 	a.refreshVersionLabel()
 	a.invalidate()
 }
 
-// Never restart as a side effect of a successful download. When a window
+// Never install as a side effect of a successful download. When a window
 // is hidden or another dialog is active, offer the choice when it returns.
-func (a *desktop) offerRestart() {
+func (a *desktop) offerInstall() {
 	u := &a.updates
-	if !u.askRestart || u.pending == nil || a.closing || a.exiting || a.hidden || a.nativeLoops.Load() > 0 || (a.modal != nil && !a.showingAbout()) {
+	if !u.askInstall || u.pending == nil || a.closing || a.exiting || a.hidden || a.nativeLoops.Load() > 0 || (a.modal != nil && !a.showingAbout()) {
 		return
 	}
-	u.askRestart = false
+	u.askInstall = false
 	a.down = ""
 	if !a.showingAbout() {
 		a.about()
@@ -276,32 +288,32 @@ func (a *desktop) offerRestart() {
 	a.invalidate()
 }
 
-func (a *desktop) restartImpact() string {
+func (a *desktop) installImpact() string {
 	n, files := a.remote.Count(), a.pendingCount()
 	switch {
 	case n > 0 && files > 0:
 		return fmt.Sprintf("将断开 %d 个 SSH 会话并停止 %d 项传输，请先保存工作。", n, files)
 	case n > 0:
-		return fmt.Sprintf("重启将断开 %d 个 SSH 会话，请先保存工作。", n)
+		return fmt.Sprintf("安装前将断开 %d 个 SSH 会话，请先保存工作。", n)
 	case files > 0:
-		return fmt.Sprintf("重启将中断 %d 项文件传输，请先确认进度。", files)
+		return fmt.Sprintf("安装前将中断 %d 项文件传输，请先确认进度。", files)
 	case len(a.tabs) > 0 || a.value("quick") != "":
-		return "重启会关闭当前标签，未发送的输入不会保留。请先保存工作。"
+		return "安装前会关闭当前标签，未发送的输入不会保留。请先保存工作。"
 	default:
-		return "选择“现在重启”将关闭 HShell，安装更新后重新打开。"
+		return "将关闭 HShell 并打开 Windows 安装向导。"
 	}
 }
 
-// Only the explicit restart button in the verified-update prompt can set
-// restart. Closing the window or pressing Enter/Escape never does so.
-func (a *desktop) restartForUpdate() {
+// Only the explicit install button in the verified-update prompt can set
+// installNow. Closing the window or pressing Enter/Escape never does so.
+func (a *desktop) installUpdate() {
 	if a.updates.pending == nil || !a.showingAbout() || a.exiting || a.closing || a.hidden {
 		return
 	}
-	a.updates.restart = true
+	a.updates.installNow = true
 	a.quit()
 	if !a.closing {
-		a.updates.restart = false
+		a.updates.installNow = false
 	}
 }
 
@@ -316,16 +328,16 @@ func (a *desktop) drawAbout(r rect) {
 	a.drawProcess(rect{x + 325, y, r.w - 48 - 325, 66})
 	box := rect{x, y + 83, r.w - 48, 99}
 	c.box(box, rail, border, 7)
-	title, subtitle, detail := "版本更新", "启动时和手动检查时只获取版本信息与更新说明。", "发现新版后，由你决定是否下载。下载完成后会单独询问是否重启。"
+	title, subtitle, detail := "版本更新", "启动时和手动检查时只获取版本信息与更新说明。", "发现新版后，由你决定是否下载。下载完成后会单独询问是否安装。"
 	icon, tint := "ShieldCheck", blue
 	caption, button, fn := "检查更新", "RefreshCw", a.checkUpdate
 	actionID, later := "check-update", "关闭"
 	switch {
 	case u.pending != nil:
-		title, subtitle, detail = "v"+u.pending.Version()+" 已验证，是否现在重启 HShell？", a.restartImpact(), "选择“稍后”可继续使用，正常退出时安装，不会自动重启。"
+		title, subtitle, detail = "v"+u.pending.Version()+" 安装包已验证，是否立即安装？", a.installImpact(), "选择“稍后”可继续使用，本次退出时将丢弃尚未安装的更新。"
 		icon, tint = "CheckCircle2", green
-		caption, button, fn = "现在重启", "RotateCcw", a.restartForUpdate
-		actionID, later = "restart-update", "稍后"
+		caption, button, fn = "立即安装", "Download", a.installUpdate
+		actionID, later = "install-update", "稍后"
 	case u.cancel != nil:
 		caption, fn = "检查中…", nil
 		title, subtitle, detail = "正在检查新版本…", "正在获取版本和更新说明。", "检查不会下载或安装更新。"
@@ -344,7 +356,7 @@ func (a *desktop) drawAbout(r rect) {
 		}
 	case u.failed != "":
 		icon, tint = "TriangleAlert", red
-		title, subtitle, detail = "检查更新失败", u.failed, "当前程序和已有连接不受影响。"
+		title, subtitle, detail = "更新未完成", u.failed, "可在“帮助 → 错误码查询”查看排查方法。"
 		if u.total > 0 {
 			title = "下载更新失败"
 		}
@@ -353,7 +365,7 @@ func (a *desktop) drawAbout(r rect) {
 		approved := u.release
 		title = fmt.Sprintf("是否下载 HShell v%s 更新？（%.2f MiB）", approved.Version, float64(approved.Size)/(1<<20))
 		subtitle = approved.Summary()
-		detail = "选择“暂不更新”不会下载或安装。下载完成后会单独询问是否重启。"
+		detail = "选择“暂不更新”不会下载或安装。下载完成后会单独询问是否安装。"
 		icon, caption, button = "ArrowDownToLine", "下载更新", "Download"
 		actionID, later = "download-update", "暂不更新"
 		fn = func() { a.startDownload(approved) }

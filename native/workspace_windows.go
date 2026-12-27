@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"golang.org/x/sys/windows"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,7 +12,9 @@ import (
 	"unicode"
 	"unicode/utf16"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/HeGuanhao/HShell/internal/profiles"
+	"golang.org/x/sys/windows"
 )
 
 type favorite struct{ Name, Body string }
@@ -26,9 +27,10 @@ type library struct {
 	Version  int
 	Commands []favorite
 	Spaces   []workspace
+	Paths    []location
 }
 
-// Only explicit favorites and profile IDs are persisted. No terminal text,
+// Only explicit favorites, directory bookmarks and workspaces are persisted. No terminal text,
 // input history, monitoring, authentication responses or draft commands.
 func (a *desktop) libraryPath() string { return filepath.Join(a.root, "workspace.json") }
 func (a *desktop) readLibrary() (library, error) {
@@ -40,8 +42,8 @@ func (a *desktop) readLibrary() (library, error) {
 	if err != nil {
 		return l, err
 	}
-	if legacy || l.Version != 1 || len(l.Commands) > 128 || len(l.Spaces) > 32 {
-		return l, errors.New("工作区格式无效，已保留原文件")
+	if legacy || l.Version != 1 || len(l.Commands) > 128 || len(l.Spaces) > 32 || len(l.Paths) > 256 {
+		return l, diag.New(diag.Workspace, "工作区格式无效，已保留原文件")
 	}
 	return l, nil
 }
@@ -91,7 +93,7 @@ func (a *desktop) editFavorite(c favorite) {
 
 func (a *desktop) useFavorite(c favorite) {
 	if !a.active.online() {
-		a.toast("请先连接终端", true)
+		a.problem(diag.Disconnected, "请先连接终端")
 		return
 	}
 	if strings.Contains(c.Body, "{{input}}") {
@@ -103,20 +105,20 @@ func (a *desktop) useFavorite(c favorite) {
 
 func (a *desktop) fillCommand(t *sessionTab, body, input string) error {
 	if t != a.active || !t.online() {
-		return errors.New("原会话已切换或断开")
+		return diag.New(diag.Disconnected, "原会话已切换或断开")
 	}
 	v := strings.NewReplacer("{{host}}", t.p.Host, "{{user}}", t.p.User, "{{port}}", strconv.Itoa(t.p.Port), "{{dir}}", t.path, "{{input}}", input).Replace(body)
 	if v == "" || strings.IndexFunc(v, unicode.IsControl) >= 0 || len(utf16.Encode([]rune(v))) > 65536 {
-		return errors.New("仅可填入单行命令，请检查参数或命令长度")
+		return diag.New(diag.Input, "仅可填入单行命令，请检查参数或命令长度")
 	}
 	if a.fields["command"] == nil {
-		return errors.New("命令栏尚未就绪")
+		return diag.New(diag.Terminal, "命令栏尚未就绪")
 	}
 	if draft := a.value("command"); draft != "" && draft != v && !a.confirm("替换草稿", "命令栏已有内容，确定替换？") {
 		return nil
 	}
 	if t != a.active || !t.online() {
-		return errors.New("原会话已切换或断开")
+		return diag.New(diag.Disconnected, "原会话已切换或断开")
 	}
 	a.dismiss()
 	a.set("command", v)
@@ -166,7 +168,7 @@ func (a *desktop) captureWorkspace(name string) (workspace, error) {
 	for _, t := range a.tabs {
 		p, ok := a.savedProfile(t)
 		if !ok {
-			return w, errors.New("部分标签已无连接记录，请先关闭这些标签")
+			return w, diag.New(diag.Missing, "部分标签已无连接记录，请先关闭这些标签")
 		}
 		if t == a.active {
 			w.Active = len(w.Profiles)
@@ -174,13 +176,13 @@ func (a *desktop) captureWorkspace(name string) (workspace, error) {
 		w.Profiles = append(w.Profiles, p.ID)
 	}
 	if len(w.Profiles) == 0 || len(w.Profiles) > 100 {
-		return w, errors.New("每个工作区支持 1 至 100 个会话")
+		return w, diag.New(diag.Workspace, "每个工作区支持 1 至 100 个会话")
 	}
 	return w, nil
 }
 func (a *desktop) restoreWorkspace(w workspace) {
 	if len(w.Profiles) == 0 || len(w.Profiles) > 100 {
-		a.toast("工作区记录无效", true)
+		a.problem(diag.Workspace, "工作区记录无效")
 		return
 	}
 	byID := make(map[string]profiles.Profile)
@@ -211,7 +213,7 @@ func (a *desktop) restoreWorkspace(w workspace) {
 		a.setLayout(w.Layout)
 	}
 	if skipped > 0 {
-		a.toast(fmt.Sprintf("已跳过 %d 个找不到连接记录的会话", skipped), true)
+		a.problem(diag.Missing, fmt.Sprintf("已跳过 %d 个找不到连接记录的会话", skipped))
 	}
 	a.nextChallenge()
 }
@@ -223,26 +225,26 @@ func (a *desktop) saveLibraryDialog(d *popup) error {
 	}
 	name := strings.TrimSpace(a.value("name"))
 	if !validLabel(name) {
-		return errors.New("请填写 1 至 60 个字符的名称")
+		return diag.New(diag.Workspace, "请填写 1 至 60 个字符的名称")
 	}
 	if d.kind == "favorite" {
 		body := a.value("filename")
 		if strings.TrimSpace(body) == "" || strings.IndexFunc(body, unicode.IsControl) >= 0 {
-			return errors.New("请填写单行命令，不可含换行或控制字符")
+			return diag.New(diag.Input, "请填写单行命令，不可含换行或控制字符")
 		}
 		idx := -1
 		for i, v := range l.Commands {
 			if v.Name == d.old {
 				idx = i
 			} else if strings.EqualFold(v.Name, name) {
-				return errors.New("命令名称已存在")
+				return diag.New(diag.Workspace, "命令名称已存在")
 			}
 		}
 		if idx >= 0 {
 			l.Commands[idx] = favorite{name, body}
 		} else {
 			if len(l.Commands) >= 128 {
-				return errors.New("最多收藏 128 条命令")
+				return diag.New(diag.Workspace, "最多收藏 128 条命令")
 			}
 			l.Commands = append(l.Commands, favorite{name, body})
 		}
@@ -259,7 +261,7 @@ func (a *desktop) saveLibraryDialog(d *popup) error {
 			l.Spaces[i] = w
 		} else {
 			if len(l.Spaces) >= 32 {
-				return errors.New("最多保存 32 个工作区")
+				return diag.New(diag.Workspace, "最多保存 32 个工作区")
 			}
 			l.Spaces = append(l.Spaces, w)
 		}
@@ -304,7 +306,7 @@ func (a *desktop) exportOpenSSH() {
 		return
 	}
 	if text == "" {
-		a.toast("暂无可导出的连接记录", true)
+		a.problem(diag.Missing, "暂无可导出的连接记录")
 		return
 	}
 	if !a.confirm("导出 OpenSSH", "导出文件包含明文主机地址、用户名、端口和跳板别名，不包含密码、密钥、私钥路径或指纹。请妥善保管。") {

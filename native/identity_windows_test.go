@@ -136,7 +136,7 @@ func TestAboutProcessDetails(t *testing.T) {
 }
 
 func TestReleaseProcessIcons(t *testing.T) {
-	dir := os.Getenv("HSHELL_RELEASE_DIR")
+	dir := os.Getenv("HSHELL_PAYLOAD_DIR")
 	if dir == "" {
 		t.Skip("no release directory")
 	}

@@ -281,6 +281,26 @@ func TestNativeApplicationMenu(t *testing.T) {
 			if v.id == 0 {
 				continue
 			}
+			if options := limitOptions(v.id); len(options) > 0 {
+				child := win.GetSubMenu(sub, int32(j))
+				if child == 0 || win.GetMenuItemCount(child) != int32(len(options)) {
+					t.Fatal("missing choices", v.title)
+				}
+				checked := 0
+				for k, opt := range options {
+					if seen[opt.id] || int(win.GetMenuItemID(child, int32(k))) != opt.id {
+						t.Fatal("option id", opt.title)
+					}
+					if z.checked(opt.id) {
+						checked++
+					}
+					seen[opt.id] = true
+				}
+				if checked != 1 {
+					t.Fatal("invalid menu selection", v.title)
+				}
+				continue
+			}
 			if seen[v.id] || int(win.GetMenuItemID(sub, int32(j))) != v.id {
 				t.Fatal("command id", v.title)
 			}
@@ -331,7 +351,7 @@ type pendingDouble struct{ closed, installed bool }
 
 func (p *pendingDouble) Close()          { p.closed = true }
 func (p *pendingDouble) Install() error  { p.installed = true; return nil }
-func (p *pendingDouble) Version() string { return "1.4.0" }
+func (p *pendingDouble) Version() string { return "1.5.0" }
 
 func TestStartupVersion(t *testing.T) {
 	z := newStudio(t)
@@ -342,7 +362,7 @@ func TestStartupVersion(t *testing.T) {
 	for len(changes) < 10 {
 		changes = append(changes, "新增｜测试日志分页")
 	}
-	sample := &update.Manifest{Version: "1.4.0", Changes: changes, Size: 7696384}
+	sample := &update.Manifest{Version: "1.5.0", Changes: changes, Size: 7696384}
 	z.updates.lookup = func(ctx context.Context, ver string) (*update.Manifest, error) {
 		if ver != version || ctx.Err() != nil {
 			return nil, update.ErrNetwork
@@ -392,7 +412,7 @@ func TestStartupOffline(t *testing.T) {
 	}
 	z.checkAtStartup()
 	z.wait("offline check", func() bool { return z.updates.checked })
-	if z.updates.failed != update.ErrNetwork.Error() || z.modal != nil || z.notice != "" || z.updates.pending != nil || z.updates.release != nil {
+	if z.updates.failed != updateMessage(update.ErrNetwork) || z.modal != nil || z.notice != "" || z.updates.pending != nil || z.updates.release != nil {
 		t.Fatal("offline startup must remain unobtrusive")
 	}
 	z.about()
@@ -402,38 +422,38 @@ func TestStartupOffline(t *testing.T) {
 	}
 }
 
-func TestRestartRequiresConsent(t *testing.T) {
+func TestInstallRequiresConsent(t *testing.T) {
 	z := newStudio(t)
 	p := &pendingDouble{}
 	z.updates.release = &update.Manifest{Version: p.Version(), Changes: []string{"概览｜优化连接体验", "修复｜改进会话恢复", "优化｜改善高分屏显示"}}
 	z.finishDownload(p, nil)
-	if z.closing || z.updates.restart || p.installed || !z.showingAbout() {
-		t.Fatal("an idle client must ask before restarting")
+	if z.closing || z.updates.installNow || p.installed || !z.showingAbout() {
+		t.Fatal("an idle client must ask before installing")
 	}
 	z.render()
 	z.submitDialog(true) // An accidental Enter while typing never consents.
-	if z.updates.restart || z.closing {
-		t.Fatal("Enter triggered restart")
+	if z.updates.installNow || z.closing {
+		t.Fatal("Enter triggered installation")
 	}
 	z.click("about-logo", false)
 	z.click("close-about", false)
-	z.offerRestart()
-	if z.modal != nil || z.updates.restart || z.updates.pending != p {
+	z.offerInstall()
+	if z.modal != nil || z.updates.installNow || z.updates.pending != p {
 		t.Fatal("later did not retain the update quietly")
 	}
 	z.click("about", false)
 	z.render()
 	var approve func()
 	for _, area := range z.areas {
-		if area.id == "restart-update" {
+		if area.id == "install-update" {
 			approve = area.click
 		}
 	}
 	if approve == nil {
-		t.Fatal("no explicit restart button")
+		t.Fatal("no explicit install button")
 	}
 	approve()
-	if !z.closing || !z.updates.restart || p.installed {
+	if !z.closing || !z.updates.installNow || p.installed {
 		t.Fatal("approval must close the client before installation")
 	}
 	var quit win.MSG
@@ -442,7 +462,7 @@ func TestRestartRequiresConsent(t *testing.T) {
 	p.Close()
 	z.updates.pending = nil
 }
-func TestRestartWaitsForVisibleWindow(t *testing.T) {
+func TestInstallWaitsForVisibleWindow(t *testing.T) {
 	z := newStudio(t)
 	z.hidden = true
 	z.settings()
@@ -450,17 +470,17 @@ func TestRestartWaitsForVisibleWindow(t *testing.T) {
 	p := &pendingDouble{}
 	z.updates.release = &update.Manifest{Version: p.Version()}
 	z.finishDownload(p, nil)
-	if z.closing || z.updates.restart || !z.updates.askRestart || z.modal != active {
+	if z.closing || z.updates.installNow || !z.updates.askInstall || z.modal != active {
 		t.Fatal("hidden window or dialog interrupted")
 	}
 	z.hidden = false
-	z.offerRestart()
+	z.offerInstall()
 	if z.modal != active {
 		t.Fatal("overwrote open dialog")
 	}
 	z.dismiss()
-	z.offerRestart()
-	if !z.showingAbout() || z.updates.askRestart || z.closing || z.updates.restart {
+	z.offerInstall()
+	if !z.showingAbout() || z.updates.askInstall || z.closing || z.updates.installNow {
 		t.Fatal("missing prompt on restore")
 	}
 	p.Close()
@@ -489,7 +509,7 @@ func TestManualCheckRequiresDownloadConsent(t *testing.T) {
 		t.Helper()
 		z.wait("metadata only", func() bool { return z.updates.checked })
 		z.render()
-		if !z.showingAbout() || z.updates.availableVersion() != p.Version() || downloads.Load() != 0 || z.updates.pending != nil || z.updates.total != 0 || z.updates.restart || z.closing {
+		if !z.showingAbout() || z.updates.availableVersion() != p.Version() || downloads.Load() != 0 || z.updates.pending != nil || z.updates.total != 0 || z.updates.installNow || z.closing {
 			t.Fatal("checking must not download, install or restart")
 		}
 	}
@@ -520,7 +540,7 @@ func TestManualCheckRequiresDownloadConsent(t *testing.T) {
 	z.snap("full-confirm-update")
 	z.click("download-update", false)
 	z.wait("approved download", func() bool { return z.updates.cancel == nil })
-	if downloads.Load() != 1 || checks.Load() != 3 || z.updates.pending != p || p.installed || z.updates.restart || z.closing {
+	if downloads.Load() != 1 || checks.Load() != 3 || z.updates.pending != p || p.installed || z.updates.installNow || z.closing {
 		t.Fatal("must stage approved release once, then ask separately before restart")
 	}
 	z.click("close-about", false)
@@ -534,7 +554,7 @@ func TestCloseDuringUpdateCheck(t *testing.T) {
 	z.updates.lookup = func(ctx context.Context, current string) (*update.Manifest, error) {
 		select {
 		case <-result:
-			return &update.Manifest{Version: "1.4.0", Size: 1024, Changes: releaseEntries[0].Changes}, nil
+			return &update.Manifest{Version: "1.5.0", Size: 1024, Changes: releaseEntries[0].Changes}, nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -563,7 +583,7 @@ func TestAboutUpdates(t *testing.T) {
 	}
 	z.click("check-update", false)
 	z.wait("reject unsigned update", func() bool { return z.updates.checked })
-	if z.updates.failed != update.ErrIntegrity.Error() {
+	if z.updates.failed != updateMessage(update.ErrIntegrity) {
 		t.Fatal("untrusted diagnostic text")
 	}
 	z.updates.lookup = func(context.Context, string) (*update.Manifest, error) { return nil, nil }
@@ -575,7 +595,7 @@ func TestAboutUpdates(t *testing.T) {
 	z.dismiss()
 	_, s := z.launch()
 	z.about()
-	if !strings.Contains(z.restartImpact(), "1 个 SSH 会话") {
+	if !strings.Contains(z.installImpact(), "1 个 SSH 会话") {
 		t.Fatal("missing SSH impact warning")
 	}
 	p := &pendingDouble{}
@@ -603,12 +623,12 @@ func TestAboutUpdates(t *testing.T) {
 	close(proceed)
 	z.wait("verified package", func() bool { return z.updates.pending != nil })
 	z.render()
-	if downloads.Load() != 1 || !s.online() || z.closing || p.closed || p.installed || z.updates.restart {
+	if downloads.Load() != 1 || !s.online() || z.closing || p.closed || p.installed || z.updates.installNow {
 		t.Fatal("update disturbed a session")
 	}
 	z.snap("full-restart-demo")
 	z.click("close-about", false)
-	if z.modal != nil || z.updates.restart || z.closing || !s.online() {
+	if z.modal != nil || z.updates.installNow || z.closing || !s.online() {
 		t.Fatal("later disconnected the session")
 	}
 	z.about()
@@ -617,4 +637,20 @@ func TestAboutUpdates(t *testing.T) {
 	}
 	p.Close()
 	z.updates.pending = nil
+}
+
+func TestMSIOnlyOnExplicitInstall(t *testing.T) {
+	for _, tc := range []struct{ consent, closing, fail, want bool }{
+		{false, true, false, false}, {true, false, false, false}, {true, true, true, false}, {true, true, false, true},
+	} {
+		p := &pendingDouble{}
+		u := updateUI{pending: p, installNow: tc.consent}
+		var err error
+		if tc.fail {
+			err = update.ErrDisk
+		}
+		if got := u.finishOnExit(tc.closing, err); got != err || p.installed != tc.want || !p.closed {
+			t.Fatalf("unexpected MSI handoff %+v: %+v %v", tc, p, got)
+		}
+	}
 }

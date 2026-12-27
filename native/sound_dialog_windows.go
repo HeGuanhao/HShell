@@ -10,6 +10,7 @@ var soundLabels = [cueCount]struct{ id, title, detail string }{
 	soundRestored: {"restored", "重连成功", "原标签重新连上服务器"},
 	soundCopy:     {"copy", "复制成功", "选区或文本已写入剪贴板"},
 	soundBell:     {"bell", "终端响铃", "当前标签收到 BEL，每 3 秒最多一次"},
+	soundWait:     {"wait", "耗时操作完成", "保存、删除或更新包下载成功，至少 3 秒"},
 }
 
 func soundMenu() group {

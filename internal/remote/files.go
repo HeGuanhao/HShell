@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/pkg/sftp"
 )
 
@@ -55,18 +56,26 @@ func fileOp[T any](m *Manager, id string, op func(context.Context, *sftp.Client)
 }
 
 func runFileOp[T any](s *session, op func(context.Context) (T, error)) (val T, err error) {
+	return runTimedFileOp(s, 18*time.Second, op)
+}
+
+func runTimedFileOp[T any](s *session, limit time.Duration, op func(context.Context) (T, error)) (val T, err error) {
+	if err = s.beginFile(); err != nil {
+		return val, err
+	}
+	defer s.endFile()
 	select {
 	case s.fileSlots <- struct{}{}:
 	default:
-		return val, errors.New("文件通道正忙，请稍后刷新")
+		return val, diag.New(diag.Busy, "文件通道正忙，请稍后刷新")
 	}
-	ctx, cancel := context.WithTimeout(s.ctx, 18*time.Second)
+	ctx, cancel := context.WithTimeout(s.ctx, limit)
 	defer cancel()
 	state := new(requestState)
 	defer func() {
 		<-s.fileSlots
 		if recover() != nil {
-			err = errors.New("SFTP 返回了无法处理的数据")
+			err = diag.New(diag.SFTP, "SFTP 返回了无法处理的数据")
 			if state.sent.Load() {
 				err = ErrOutcomeUnknown
 			}
@@ -82,7 +91,7 @@ func validName(name string) bool {
 
 func checkPath(p string) error {
 	if !path.IsAbs(p) || strings.IndexByte(p, 0) != -1 || !utf8.ValidString(p) {
-		return errors.New("远程路径无效")
+		return diag.New(diag.FilePath, "远程路径无效")
 	}
 	return nil
 }
@@ -124,7 +133,7 @@ func (m *Manager) ListContext(parent context.Context, id, dir string) (Listing, 
 		}
 		full, err := fc.RealPath(dir)
 		if err != nil {
-			return Listing{}, fmt.Errorf("无法定位目录: %w", err)
+			return Listing{}, diag.Errorf(diag.FileIO, "无法定位目录: %w", err)
 		}
 		if err = checkPath(full); err != nil {
 			return Listing{}, err
@@ -139,7 +148,7 @@ func (m *Manager) ListContext(parent context.Context, id, dir string) (Listing, 
 			}
 			names += len(f.Name())
 			if len(out.Entries)+out.Skipped >= 200000 || names > 32<<20 {
-				return errors.New("目录过大，超过 20 万项或文件名总长超过 32 MiB，请进入子目录")
+				return diag.New(diag.Limit, "目录过大，超过 20 万项或文件名总长超过 32 MiB，请进入子目录")
 			}
 			if !validName(f.Name()) {
 				out.Skipped++
@@ -149,7 +158,7 @@ func (m *Manager) ListContext(parent context.Context, id, dir string) (Listing, 
 			return nil
 		})
 		if err != nil {
-			return Listing{}, fmt.Errorf("无法读取目录: %w", err)
+			return Listing{}, diag.Errorf(diag.FileIO, "无法读取目录: %w", err)
 		}
 		return out, request.Err()
 	})
@@ -199,7 +208,7 @@ func (w fileDeleteWriter) Write(p []byte) (int, error) {
 			return w.WriteCloser.Write(p)
 		}
 	}
-	return 0, errors.New("只允许删除单个普通文件")
+	return 0, diag.New(diag.FilePath, "只允许删除单个普通文件")
 }
 
 func (s *session) deleteFile(ctx context.Context, dir string, expected Entry) error {
@@ -224,7 +233,7 @@ func (s *session) deleteFile(ctx context.Context, dir string, expected Entry) er
 
 func (m *Manager) DeleteFile(id, dir string, expected Entry) error {
 	if !expected.RegularFile(dir) {
-		return errors.New("仅可删除当前目录中名称有效的普通文件")
+		return diag.New(diag.FilePath, "仅可删除当前目录中名称有效的普通文件")
 	}
 	s, err := m.ready(id)
 	if err != nil {
@@ -239,10 +248,10 @@ func (m *Manager) DeleteFile(id, dir string, expected Entry) error {
 func available(c *sftp.Client, p string) error {
 	_, err := c.Lstat(p)
 	if err == nil {
-		return errors.New("目标已存在，请先重命名，已保留原文件")
+		return diag.New(diag.Exists, "目标已存在，请先重命名，已保留原文件")
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("不能确认目标是否存在: %w", err)
+		return diag.Errorf(diag.FileIO, "不能确认目标是否存在: %w", err)
 	}
 	return nil
 }
@@ -259,7 +268,7 @@ func (m *Manager) Mkdir(id, dir, name string) error {
 func (m *Manager) Rename(id, dir, from, to string) error {
 	source := Entry{Name: from, Kind: "file"}
 	if !source.SafeTarget(dir) || !(Entry{Name: to, Kind: "file"}).SafeTarget(dir) {
-		return errors.New("文件名或路径无效")
+		return diag.New(diag.FilePath, "文件名或路径无效")
 	}
 	if from == to {
 		return nil

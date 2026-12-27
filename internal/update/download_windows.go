@@ -10,15 +10,17 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
-	"strings"
 	"time"
+
+	"github.com/HeGuanhao/HShell/internal/diag"
 )
 
 var (
-	ErrNetwork = errors.New("无法连接 GitHub，请检查网络后重试")
-	ErrDisk    = errors.New("无法写入程序目录，请将 HShell 放在可写的文件夹")
-	ErrBusy    = errors.New("程序文件正被占用，已保留当前版本")
+	ErrNetwork = diag.New(diag.UpdateNetwork, "无法连接 GitHub，请检查网络后重试")
+	ErrDisk    = diag.New(diag.UpdateDisk, "无法写入本地更新目录，请检查权限和可用空间")
+	ErrBusy    = diag.New(diag.UpdateBusy, "无法打开 Windows 安装程序，请重新下载安装包")
 )
 
 const (
@@ -39,14 +41,10 @@ func Latest(ctx context.Context, current string) (*Manifest, error) {
 
 // Download stages only the signed release explicitly approved in About.
 // It never looks up "latest": a newer publication needs its own consent.
-func Download(ctx context.Context, current string, approved Manifest, progress Progress) (*Pending, error) {
-	target, err := os.Executable()
-	if err != nil {
-		return nil, ErrDisk
-	}
+func Download(ctx context.Context, root, current string, approved Manifest, progress Progress) (*Pending, error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
-	return download(ctx, current, target, approved, releaseKey(), openHTTPS, progress)
+	return download(ctx, current, filepath.Join(root, "updates"), approved, releaseKey(), openHTTPS, progress)
 }
 
 func readSmall(ctx context.Context, openURL opener, url string, n int64) ([]byte, error) {
@@ -89,32 +87,23 @@ func apiAsset(ctx context.Context, openURL opener, release, asset string) (io.Re
 	return nil, ErrNetwork
 }
 
-func openAsset(ctx context.Context, openURL opener, tag, asset string) (io.ReadCloser, error) {
-	loc, api := "latest/download/", "latest"
-	if tag != "" {
-		loc, api = "download/v"+tag+"/", "tags/v"+tag
-	}
-	r, err := openURL(ctx, releaseURL+loc+asset)
+func openAsset(ctx context.Context, openURL opener, tag string) (io.ReadCloser, error) {
+	r, err := openURL(ctx, releaseURL+"download/v"+tag+"/"+Asset)
 	if err == nil || ctx.Err() != nil || errors.Is(err, ErrIntegrity) {
 		return r, err
 	}
-	return apiAsset(ctx, openURL, api, asset)
+	return apiAsset(ctx, openURL, "tags/v"+tag, Asset)
 }
 
 func discover(ctx context.Context, current string, key ed25519.PublicKey, openURL opener) (*Manifest, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	r, err := openAsset(ctx, openURL, "", ManifestFile)
+	b, err := readSmall(ctx, openURL, apiURL+"latest", 256<<10)
 	if err != nil {
 		return nil, err
 	}
-	b, err := io.ReadAll(io.LimitReader(r, maxMetadata+1))
-	r.Close()
-	if err != nil {
-		return nil, err
-	}
-	m, err := parse(b, key)
+	m, err := parseRelease(b, key)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +116,7 @@ func discover(ctx context.Context, current string, key ed25519.PublicKey, openUR
 	return &m, nil
 }
 
-func download(ctx context.Context, current, target string, m Manifest, key ed25519.PublicKey, openURL opener, progress Progress) (*Pending, error) {
+func download(ctx context.Context, current, dir string, m Manifest, key ed25519.PublicKey, openURL opener, progress Progress) (*Pending, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -135,17 +124,10 @@ func download(ctx context.Context, current, target string, m Manifest, key ed255
 	if newer, err := m.newer(current); err != nil || !newer || m.verify(key) != nil {
 		return nil, ErrIntegrity
 	}
-	if !strings.HasSuffix(strings.ToLower(target), ".exe") {
-		return nil, ErrDisk
-	}
-	original, err := hashFile(target)
-	if err != nil {
-		return nil, ErrBusy
-	}
 	if progress != nil {
 		progress(0, m.Size)
 	}
-	f, err := newTemp(target)
+	f, err := newTemp(dir)
 	if err != nil {
 		return nil, ErrDisk
 	}
@@ -155,7 +137,7 @@ func download(ctx context.Context, current, target string, m Manifest, key ed255
 			f.Close()
 		}
 	}()
-	src, err := openAsset(ctx, openURL, m.Version, Asset)
+	src, err := openAsset(ctx, openURL, m.Version)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +149,7 @@ func download(ctx context.Context, current, target string, m Manifest, key ed255
 		return nil, err
 	}
 	keep = true
-	return &Pending{file: f, target: target, original: original, manifest: m, key: key}, nil
+	return &Pending{file: f, manifest: m, key: key}, nil
 }
 
 func stream(ctx context.Context, src io.Reader, dst *os.File, m Manifest, progress Progress) error {
@@ -204,11 +186,11 @@ func stream(ctx context.Context, src io.Reader, dst *os.File, m Manifest, progre
 			return ErrNetwork
 		}
 	}
-	var head [2]byte
+	var head [8]byte
 	if n != m.Size || hex.EncodeToString(h.Sum(nil)) != m.SHA256 {
 		return ErrIntegrity
 	}
-	if _, err := dst.ReadAt(head[:], 0); err != nil || string(head[:]) != "MZ" {
+	if _, err := dst.ReadAt(head[:], 0); err != nil || string(head[:]) != msiHeader {
 		return ErrIntegrity
 	}
 	if dst.Sync() != nil {

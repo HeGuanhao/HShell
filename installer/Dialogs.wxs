@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <Binary Id="HShellMark" SourceFile="winres\icon.ico" />
+    <UI Id="HShellUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Microsoft YaHei UI" Size="9" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Microsoft YaHei UI" Size="10" Bold="yes" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Microsoft YaHei UI" Size="14" Bold="yes" />
+      <TextStyle Id="HSHeading" FaceName="Microsoft YaHei UI" Size="14" Bold="yes" Red="18" Green="53" Blue="110" />
+      <TextStyle Id="HSNote" FaceName="Microsoft YaHei UI" Size="9" Red="69" Green="89" Blue="117" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+
+      <Dialog Id="HSInstall" Width="370" Height="270" Title="安装 HShell">
+        <Control Id="Mark" Type="Icon" X="17" Y="10" Width="36" Height="36" FixedSize="yes" IconSize="48" Text="HShellMark" />
+        <Control Id="Heading" Type="Text" X="61" Y="9" Width="285" Height="20" Text="{\HSHeading}安装 HShell" />
+        <Control Id="Version" Type="Text" X="62" Y="31" Width="290" Height="14" Text="{\HSNote}v[ProductVersion]    ·    Windows x64    ·    仅当前用户" />
+        <Control Id="Top" Type="Line" X="0" Y="53" Width="370" Height="0" />
+        <Control Id="PathLabel" Type="Text" X="19" Y="63" Width="325" Height="15" Text="{\WixUI_Font_Title}安装路径" />
+        <Control Id="Path" Type="PathEdit" Property="INSTALLFOLDER" X="19" Y="81" Width="273" Height="19" DisableCondition="WIX_UPGRADE_DETECTED" />
+        <Control Id="Browse" Type="PushButton" X="297" Y="80" Width="54" Height="21" Text="浏览…" DisableCondition="WIX_UPGRADE_DETECTED">
+          <Publish Event="DoAction" Value="BrowseParent" Order="1" />
+          <Publish Property="INSTALLFOLDER" Value="[HSPicked]" Order="2" Condition="HSPicked AND NOT HSProblem" />
+          <Publish Event="SetTargetPath" Value="INSTALLFOLDER" Order="3" Condition="HSPicked AND NOT HSProblem" />
+          <Publish Event="SpawnDialog" Value="HSNotice" Order="4" Condition="HSProblem" />
+        </Control>
+        <Control Id="FolderHint" Type="Text" X="19" Y="104" Width="332" Height="23" HideCondition="WIX_UPGRADE_DETECTED" Text="{\HSNote}选择父目录后自动补全 HShell，配置保存在其中的 data 文件夹。" />
+        <Control Id="UpgradeHint" Type="Text" X="19" Y="104" Width="332" Height="23" Hidden="yes" ShowCondition="WIX_UPGRADE_DETECTED" Text="{\HSNote}本次升级沿用已安装的位置，保留 data 文件夹中的个人数据。" />
+        <Control Id="Options" Type="Text" X="19" Y="130" Width="325" Height="15" Text="{\WixUI_Font_Title}安装选项" />
+        <Control Id="Desktop" Type="CheckBox" X="20" Y="148" Width="320" Height="16" Property="HSDESKTOP" CheckBoxValue="1" Text="创建桌面快捷方式" />
+        <Control Id="Menu" Type="CheckBox" X="20" Y="169" Width="320" Height="16" Property="HSMENU" CheckBoxValue="1" Text="创建开始菜单快捷方式" />
+        <Control Id="Startup" Type="CheckBox" X="20" Y="190" Width="320" Height="16" Property="HSSTARTUP" CheckBoxValue="1" Text="登录 Windows 时自动启动 HShell" />
+        <Control Id="Note" Type="Text" X="19" Y="214" Width="332" Height="17" Text="{\HSNote}升级保留连接。主动卸载将删除已保存的连接、密码和设置。" />
+        <Control Id="Bottom" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Install" Type="PushButton" X="211" Y="242" Width="72" Height="20" Default="yes" Text="立即安装">
+          <Publish Event="SetTargetPath" Value="INSTALLFOLDER" Order="1" />
+          <Publish Event="DoAction" Value="CheckSelection" Order="2" />
+          <Publish Event="SpawnDialog" Value="HSNotice" Condition="HSProblem" Order="3" />
+          <Publish Event="EndDialog" Value="Return" Condition="NOT HSProblem" Order="4" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="290" Y="242" Width="61" Height="20" Cancel="yes" Text="取消">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="HSNotice" Width="285" Height="108" Title="HShell 安装提示">
+        <Control Id="Message" Type="Text" X="17" Y="15" Width="250" Height="55" NoPrefix="yes" Text="[HSProblem]" />
+        <Control Id="Back" Type="PushButton" X="207" Y="75" Width="60" Height="20" Default="yes" Cancel="yes" Text="返回">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="HSMaintenance" Width="370" Height="189" Title="管理 HShell">
+        <Control Id="Mark" Type="Icon" X="17" Y="13" Width="36" Height="36" FixedSize="yes" IconSize="48" Text="HShellMark" />
+        <Control Id="Heading" Type="Text" X="61" Y="14" Width="295" Height="23" Text="{\HSHeading}卸载 HShell？" />
+        <Control Id="Version" Type="Text" X="62" Y="37" Width="290" Height="15" Text="{\HSNote}已安装 v[ProductVersion]    ·    Windows x64" />
+        <Control Id="Top" Type="Line" X="0" Y="63" Width="370" Height="0" />
+        <Control Id="Note" Type="Text" X="19" Y="75" Width="335" Height="36" Text="将删除程序、快捷方式及以下目录中的连接、密码、设置、工作区、日志和断点。请先备份。旧版原件保留。" />
+        <Control Id="Where" Type="Text" X="19" Y="113" Width="335" Height="32" NoPrefix="yes" Text="{\HSNote}[INSTALLFOLDER]data\" />
+        <Control Id="Bottom" Type="Line" X="0" Y="152" Width="370" Height="0" />
+        <!-- Windows focuses the first tab stop, even when Default is set on another button. -->
+        <Control Id="Cancel" Type="PushButton" X="290" Y="160" Width="61" Height="20" Default="yes" Cancel="yes" Text="取消">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+        <Control Id="Remove" Type="PushButton" X="211" Y="160" Width="72" Height="20" Text="卸载">
+          <Publish Event="DoAction" Value="CheckSelection" Order="1" />
+          <Publish Event="SpawnDialog" Value="HSNotice" Condition="HSProblem" Order="2" />
+          <Publish Property="WixUI_InstallMode" Value="Remove" Condition="NOT HSProblem" Order="3" />
+          <Publish Property="HSREMOVEACCEPTED" Value="1" Condition="NOT HSProblem" Order="4" />
+          <Publish Event="Remove" Value="ALL" Condition="NOT HSProblem" Order="5" />
+          <Publish Event="EndDialog" Value="Return" Condition="NOT HSProblem" Order="6" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="HSComplete" Width="370" Height="182" Title="HShell">
+        <Control Id="Mark" Type="Icon" X="17" Y="14" Width="36" Height="36" FixedSize="yes" IconSize="48" Text="HShellMark" />
+        <Control Id="Success" Type="Text" X="61" Y="18" Width="290" Height="26" HideCondition="REMOVE = &quot;ALL&quot; OR WixUI_InstallMode = &quot;Remove&quot;" Text="{\HSHeading}HShell 安装完成" />
+        <Control Id="Removed" Type="Text" X="61" Y="18" Width="290" Height="26" Hidden="yes" ShowCondition="REMOVE = &quot;ALL&quot; OR WixUI_InstallMode = &quot;Remove&quot;" Text="{\HSHeading}已卸载 HShell" />
+        <Control Id="Line" Type="Line" X="0" Y="61" Width="370" Height="0" />
+        <Control Id="Tip" Type="Text" X="19" Y="75" Width="333" Height="31" HideCondition="REMOVE = &quot;ALL&quot; OR WixUI_InstallMode = &quot;Remove&quot;" Text="现在可以启动 HShell。选择“帮助 → 打开数据目录”可查看你的连接和偏好设置。" />
+        <Control Id="RemovedNote" Type="Text" X="19" Y="75" Width="332" Height="30" Hidden="yes" ShowCondition="REMOVE = &quot;ALL&quot; OR WixUI_InstallMode = &quot;Remove&quot;" Text="已移除 HShell、安装时创建的快捷方式及本次安装管理的个人配置。外部私钥和下载文件不受影响。" />
+        <Control Id="Where" Type="Text" X="19" Y="108" Width="335" Height="32" NoPrefix="yes" Text="{\HSNote}[INSTALLFOLDER]" />
+        <Control Id="Bottom" Type="Line" X="0" Y="146" Width="370" Height="0" />
+        <Control Id="Finish" Type="PushButton" X="290" Y="154" Width="61" Height="20" Default="yes" Cancel="yes" Text="完成">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Launch" Type="PushButton" X="194" Y="154" Width="89" Height="20" Text="启动 HShell" HideCondition="Installed OR REMOVE = &quot;ALL&quot; OR WixUI_InstallMode = &quot;Remove&quot;">
+          <Publish Event="DoAction" Value="LaunchHShell" Condition="NOT Installed AND NOT REMOVE" Order="1" />
+          <Publish Event="EndDialog" Value="Return" Order="2" />
+        </Control>
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="HSInstall" Before="ProgressDlg" Condition="NOT Installed" />
+        <Show Dialog="HSMaintenance" Before="HSInstall" Condition="Installed AND NOT RESUME AND NOT Preselected AND NOT REMOVE" />
+        <Show Dialog="HSComplete" OnExit="success" />
+      </InstallUISequence>
+    </UI>
+    <UIRef Id="WixUI_Common" />
+  </Fragment>
+</Wix>

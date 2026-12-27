@@ -3,7 +3,6 @@ package profiles
 import (
 	"bufio"
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -11,6 +10,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/HeGuanhao/HShell/internal/diag"
 )
 
 const MaxJumpHosts = 4
@@ -19,7 +20,7 @@ func validateRoutes(rows []saved) error {
 	parents := make(map[string]string, len(rows))
 	for _, p := range rows {
 		if _, exists := parents[p.ID]; p.ID == "" || exists {
-			return errors.New("连接标识重复或无效")
+			return diag.New(diag.Profile, "连接标识重复或无效")
 		}
 		parents[p.ID] = p.JumpID
 	}
@@ -27,11 +28,11 @@ func validateRoutes(rows []saved) error {
 		current := id
 		for depth := 0; current != ""; depth++ {
 			if depth > MaxJumpHosts {
-				return fmt.Errorf("跳板链存在循环或超过 %d 跳", MaxJumpHosts)
+				return diag.Errorf(diag.Route, "跳板链存在循环或超过 %d 跳", MaxJumpHosts)
 			}
 			next, ok := parents[current]
 			if !ok {
-				return errors.New("找不到跳板机，请重新选择")
+				return diag.New(diag.Route, "找不到跳板机，请重新选择")
 			}
 			current = next
 		}
@@ -62,7 +63,7 @@ func ParseOpenSSH(r io.Reader, defaultUser string) (ImportPlan, error) {
 		return out, err
 	}
 	if len(data) > 1<<20 || !utf8.Valid(data) {
-		return out, errors.New("请选择不超过 1 MiB 的 UTF-8 OpenSSH 配置")
+		return out, diag.New(diag.OpenSSH, "请选择不超过 1 MiB 的 UTF-8 OpenSSH 配置")
 	}
 	scanner := bufio.NewScanner(strings.NewReader(strings.TrimPrefix(string(data), "\ufeff")))
 	blocks := []sshBlock{{[]string{"*"}, map[string]string{}}}
@@ -80,26 +81,26 @@ func ParseOpenSSH(r io.Reader, defaultUser string) (ImportPlan, error) {
 		switch key {
 		case "host":
 			if len(blocks) >= 2049 {
-				return out, errors.New("单次最多解析 2048 个 Host 块")
+				return out, diag.New(diag.OpenSSH, "单次最多解析 2048 个 Host 块")
 			}
 			names := strings.Fields(value)
 			aliases += len(names)
 			if len(names) == 0 || aliases > 4096 {
-				return out, errors.New("Host 别名为空或超过 4096 项")
+				return out, diag.New(diag.OpenSSH, "Host 别名为空或超过 4096 项")
 			}
 			blocks = append(blocks, sshBlock{names, map[string]string{}})
 			current = &blocks[len(blocks)-1]
 		case "include":
-			return out, errors.New("不自动展开 Include，请仅导入独立的配置片段")
+			return out, diag.New(diag.OpenSSH, "不自动展开 Include，请仅导入独立的配置片段")
 		case "match":
 			current = nil
 			out.Skipped++
 		case "hostname", "port", "user", "proxyjump", "proxycommand":
 			if current == nil || slices.ContainsFunc(current.names, func(v string) bool { return v != "*" && !configToken(v) }) {
-				return out, errors.New("Match 或复杂 Host 模式中包含连接参数，请先拆分为单独的 Host 记录，避免遗漏跳板或连错主机")
+				return out, diag.New(diag.OpenSSH, "Match 或复杂 Host 模式中包含连接参数，请先拆分为单独的 Host 记录，避免遗漏跳板或连错主机")
 			}
 			if value == "" {
-				return out, fmt.Errorf("OpenSSH 参数 %s 的值为空", key)
+				return out, diag.Errorf(diag.OpenSSH, "OpenSSH 参数 %s 的值为空", key)
 			}
 			if current.options[key] == "" {
 				current.options[key] = value
@@ -123,7 +124,7 @@ func ParseOpenSSH(r io.Reader, defaultUser string) (ImportPlan, error) {
 			}
 			seen[lower] = true
 			if len(seen) > 1024 {
-				return out, errors.New("单次最多导入 1024 条连接")
+				return out, diag.New(diag.OpenSSH, "单次最多导入 1024 条连接")
 			}
 			options := map[string]string{}
 			for _, other := range blocks {
@@ -162,13 +163,13 @@ func ParseOpenSSH(r io.Reader, defaultUser string) (ImportPlan, error) {
 		}
 	}
 	if len(out.Profiles) == 0 {
-		return out, errors.New("没有可导入的具体 Host 记录")
+		return out, diag.New(diag.OpenSSH, "没有可导入的具体 Host 记录")
 	}
 	for i, jump := range jumps {
 		if jump != "" {
 			id := ids[jump]
 			if id == "" {
-				return ImportPlan{}, fmt.Errorf("连接 %s 的 ProxyJump 需引用同文件中的单个 Host 别名", out.Profiles[i].Name)
+				return ImportPlan{}, diag.Errorf(diag.Route, "连接 %s 的 ProxyJump 需引用同文件中的单个 Host 别名", out.Profiles[i].Name)
 			}
 			out.Profiles[i].JumpID = id
 		}
@@ -185,7 +186,7 @@ func ParseOpenSSH(r io.Reader, defaultUser string) (ImportPlan, error) {
 
 func (s *Store) Import(plan ImportPlan) error {
 	if len(plan.Profiles) == 0 || len(plan.Profiles) > 1024 {
-		return errors.New("无效的导入数量")
+		return diag.New(diag.OpenSSH, "无效的导入数量")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -199,7 +200,7 @@ func (s *Store) Import(plan ImportPlan) error {
 		}
 		for _, prior := range d.Profiles {
 			if strings.EqualFold(p.Name, prior.Name) && p.Address() == prior.Address() && p.User == prior.User {
-				return fmt.Errorf("连接 %s 已存在，未写入任何记录", p.Name)
+				return diag.Errorf(diag.OpenSSH, "连接 %s 已存在，未写入任何记录", p.Name)
 			}
 		}
 		d.Profiles = append(d.Profiles, saved{Profile: p})
@@ -217,7 +218,7 @@ func ExportOpenSSH(list []Profile) (string, error) {
 	names, used := map[string]string{}, map[string]bool{}
 	for i, p := range list {
 		if !configToken(p.Host) || !configToken(p.User) {
-			return "", errors.New("某个地址或用户名包含 OpenSSH 特殊字符，未导出")
+			return "", diag.New(diag.OpenSSH, "某个地址或用户名包含 OpenSSH 特殊字符，未导出")
 		}
 		name := p.Name
 		if !configToken(name) || strings.ContainsAny(name, ":@") {
@@ -234,7 +235,7 @@ func ExportOpenSSH(list []Profile) (string, error) {
 		if p.JumpID != "" {
 			jump := names[p.JumpID]
 			if jump == "" {
-				return "", errors.New("缺少跳板机记录")
+				return "", diag.New(diag.Route, "缺少跳板机记录")
 			}
 			fmt.Fprintf(&b, "    ProxyJump %s\n", jump)
 		}

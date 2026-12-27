@@ -67,10 +67,16 @@ type limitedWrite struct {
 }
 
 func (h limitedWrite) WriteAt(p []byte, off int64) (int, error) {
+	if at := h.server.DropWriteAt.Load(); at > 0 && off >= at {
+		h.server.Drop()
+		return 0, io.ErrClosedPipe
+	}
 	if cap := h.server.WriteLimit.Load(); cap > 0 && off+int64(len(p)) > cap {
 		return 0, syscall.ENOSPC
 	}
-	return h.WriterAt.WriteAt(p, off)
+	n, err := h.WriterAt.WriteAt(p, off)
+	h.server.FileWriteBytes.Add(int64(n))
+	return n, err
 }
 
 func (f perWriteHandle) Filewrite(r *sftp.Request) (io.WriterAt, error) {

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/HeGuanhao/HShell/internal/remote"
+	"github.com/lxn/win"
 )
 
 func fileSymbol(e remote.Entry) string {
@@ -154,8 +155,8 @@ func (a *desktop) drawTable(r rect) {
 	}
 	body := rect{r.x, r.y + 28, r.w, r.h - 28}
 	if a.active.online() && f.list.Path != "" && !f.loading {
-		a.area("files-blank", body, "", func() { f.selected = ""; a.invalidate() }).menu = func() {
-			f.selected = ""
+		a.area("files-blank", body, "", func() { f.clearPicked(); a.invalidate() }).menu = func() {
+			f.clearPicked()
 			a.invalidate()
 			a.fileMenu(remote.Entry{})
 		}
@@ -183,7 +184,7 @@ func (a *desktop) drawTable(r rect) {
 		y := body.y + (i-f.scroll)*29
 		row := rect{r.x, y, r.w, 29}
 		id := "entry-" + e.Name
-		if f.selected == e.Name {
+		if f.selected == e.Name || f.multi[i] {
 			c.fill(row, 0xe0eeff)
 		} else if a.hot == id {
 			c.fill(row, 0xf3f8ff)
@@ -211,28 +212,70 @@ func (a *desktop) drawTable(r rect) {
 			c.text(rect{x + 10, y, w - 12, 28}, s, 12, style, label, left)
 			x += w
 		}
-		z := a.area(id, row.cut(body), e.Name+" · "+kind+" · "+e.Mode+" · "+e.Owner, func() { f.selected = e.Name; a.invalidate() })
+		tip := e.Name + " · " + kind + " · " + e.Mode + " · " + e.Owner
+		if e.Kind == "file" {
+			tip += " · Ctrl 或 Shift 多选下载"
+		}
+		current := func() bool { return !f.loading && !f.filtering && i < len(f.shown) && f.list.Entries[f.shown[i]] == e }
+		z := a.area(id, row.cut(body), tip, func() {
+			if current() {
+				a.selectFileRow(i, keyDown(win.VK_CONTROL), keyDown(win.VK_SHIFT))
+			}
+		})
 		z.twice = func() {
-			if !f.loading {
+			if current() && !keyDown(win.VK_CONTROL) && !keyDown(win.VK_SHIFT) {
+				a.selectFileRow(i, false, false)
 				a.openFile(e)
 			}
 		}
 		z.menu = func() {
-			f.selected = e.Name
-			a.invalidate()
-			if !f.loading {
+			if current() {
+				if !f.multi[i] {
+					a.selectFileRow(i, false, false)
+				}
 				a.fileMenu(e)
 			}
 		}
 	}
 	a.scrollMark(body, len(f.shown), count, f.scroll)
 }
+func transferEstimate(j remote.Transfer) string {
+	if j.State != "running" || j.Step != "" || j.BytesPerSecond <= 0 || j.Total <= j.Completed {
+		return ""
+	}
+	s := (j.Total-j.Completed-1)/j.BytesPerSecond + 1
+	var eta string
+	switch {
+	case s < 60:
+		eta = fmt.Sprintf("%d 秒", s)
+	case s < 3600:
+		eta = fmt.Sprintf("%d 分 %02d 秒", s/60, s%60)
+	case s < 86400:
+		eta = fmt.Sprintf("%d 小时 %02d 分", s/3600, s%3600/60)
+	default:
+		eta = fmt.Sprintf("%d 天", s/86400)
+	}
+	return pretty(j.BytesPerSecond) + "/s · 约剩 " + eta
+}
 func (a *desktop) drawTransfers(r rect) {
 	f, c := &a.files, &a.c
 	a.loc.transfers = r
 	level := c.clip(r)
 	defer c.restore(level)
-	c.text(rect{r.x + 15, r.y, r.w - 180, 35}, "传输任务与可恢复的断点", 12, normal, label, left)
+	running, queued := 0, 0
+	for _, j := range a.transfers {
+		switch j.State {
+		case "running":
+			running++
+		case "queued":
+			queued++
+		}
+	}
+	title := "传输任务与可恢复的断点"
+	if running+queued > 0 {
+		title = fmt.Sprintf("传输中 %d　排队 %d　并发上限 %d", running, queued, a.prefs.TransferLimit)
+	}
+	c.text(rect{r.x + 15, r.y, r.w - 180, 35}, title, 12, normal, label, left)
 	a.link("clear-jobs", rect{r.right() - 131, r.y + 2, 127, 29}, "清除已结束", "Brush", label, func() {
 		out := a.transfers[:0]
 		for _, j := range a.transfers {
@@ -312,8 +355,14 @@ func (a *desktop) drawTransfers(r rect) {
 			status = j.Step
 		}
 		c.fill(rect{bar.x, bar.y, done, bar.h}, color)
-		c.text(rect{bar.right() + 24, y, r.right() - bar.right() - 123, 52}, status, 12, normal, color, left)
 		tip := status
+		box := rect{bar.right() + 18, y, r.right() - bar.right() - 116, 52}
+		if estimate := transferEstimate(j.Transfer); estimate != "" {
+			tip += " · " + estimate
+			box.y, box.h = y+3, 23
+			c.text(rect{box.x, y + 26, box.w, 21}, estimate, 11, normal, label, left)
+		}
+		c.text(box, status, 12, normal, color, left)
 		if j.Message != "" && tip != j.Message {
 			tip += " · " + j.Message
 		}

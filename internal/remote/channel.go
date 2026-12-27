@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
@@ -29,8 +30,8 @@ func (f *fileChannel) Close() error {
 	return f.Client.Close()
 }
 
-var ErrOutcomeUnknown = errors.New("服务器未确认操作结果，请刷新核对，勿重复提交")
-var ErrFileTimeout = errors.New("SFTP 请求超时，请稍后刷新")
+var ErrOutcomeUnknown = diag.New(diag.UnknownResult, "服务器未确认操作结果，请刷新核对，勿重复提交")
+var ErrFileTimeout = diag.New(diag.FileTimeout, "SFTP 请求超时，请稍后刷新")
 
 type requestState struct{ sent atomic.Bool }
 type requestKey struct{}
@@ -74,7 +75,7 @@ func (s *session) openFiles(ctx context.Context, deleteOnly bool) (*fileChannel,
 	select {
 	case s.streamSlots <- struct{}{}:
 	default:
-		return nil, errors.New("SFTP 通道繁忙，请稍后重试")
+		return nil, diag.New(diag.Busy, "SFTP 通道繁忙，请稍后重试")
 	}
 	app, bridge := net.Pipe()
 	stop := context.AfterFunc(ctx, func() { _ = app.Close() })
@@ -87,14 +88,14 @@ func (s *session) openFiles(ctx context.Context, deleteOnly bool) (*fileChannel,
 	if deleteOnly {
 		w = fileDeleteWriter{w}
 	}
-	client, err := sftp.NewClientPipe(stream, w, sftp.MaxConcurrentRequestsPerFile(8), sftp.UseConcurrentWrites(true))
+	client, err := sftp.NewClientPipe(stream, w, sftp.MaxConcurrentRequestsPerFile(transferWindow/(32<<10)), sftp.UseConcurrentWrites(true))
 	if err != nil {
 		stop()
 		app.Close()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("无法打开 SFTP 通道，请确认服务器已开启 SFTP: %w", err)
+		return nil, diag.Errorf(diag.SFTP, "无法打开 SFTP 通道，请确认服务器已开启 SFTP: %w", err)
 	}
 	return &fileChannel{client, stop}, nil
 }
@@ -170,7 +171,7 @@ func operationError(ctx context.Context, state *requestState, err error) error {
 		return ErrFileTimeout
 	}
 	if ctx.Err() != nil {
-		return fmt.Errorf("文件操作已取消: %w", ctx.Err())
+		return diag.Errorf(diag.FileIO, "文件操作已取消: %w", ctx.Err())
 	}
 	return err
 }

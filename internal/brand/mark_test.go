@@ -16,7 +16,7 @@ func TestWindowsArtwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	var exe []byte
-	if dir := os.Getenv("HSHELL_RELEASE_DIR"); dir != "" {
+	if dir := os.Getenv("HSHELL_PAYLOAD_DIR"); dir != "" {
 		if exe, err = os.ReadFile(dir + "/HShell.exe"); err != nil {
 			t.Fatal(err)
 		}

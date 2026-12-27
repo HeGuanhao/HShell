@@ -66,11 +66,11 @@ func TestFileMenuAndOrdering(t *testing.T) {
 	}
 	z.click("entry-readme.txt", false)
 	for _, m := range items {
-		if strings.HasPrefix(m.title, "删除") {
+		if strings.HasPrefix(m.title, "永久删除") {
 			m.do()
 		}
 	}
-	if z.modal != nil {
+	if z.modal != nil || tab.deleting {
 		t.Fatal("stale menu applied to another file")
 	}
 	z.files.list.Entries = []remote.Entry{

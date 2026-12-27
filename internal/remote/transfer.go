@@ -9,22 +9,26 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/HeGuanhao/HShell/internal/diag"
 )
 
 type Transfer struct {
-	source    Entry
-	owner     transferOwner
-	Persisted bool   `json:"persisted,omitempty"`
-	Step      string `json:"step,omitempty"`
-	ID        string `json:"id"`
-	Direction string `json:"direction"`
-	Name      string `json:"name"`
-	Remote    string `json:"remote"`
-	Local     string `json:"local"`
-	Total     int64  `json:"total"`
-	Completed int64  `json:"completed"`
-	State     string `json:"state"`
-	Message   string `json:"message"`
+	BytesPerSecond int64     `json:"-"`
+	Code           diag.Code `json:"code,omitempty"`
+	source         Entry
+	owner          transferOwner
+	Persisted      bool   `json:"persisted,omitempty"`
+	Step           string `json:"step,omitempty"`
+	ID             string `json:"id"`
+	Direction      string `json:"direction"`
+	Name           string `json:"name"`
+	Remote         string `json:"remote"`
+	Local          string `json:"local"`
+	Total          int64  `json:"total"`
+	Completed      int64  `json:"completed"`
+	State          string `json:"state"`
+	Message        string `json:"message"`
 }
 
 // The path lock covers transfers and mutations across tabs for one login.
@@ -39,12 +43,14 @@ func (j *job) overlaps(paths []string) bool {
 
 type job struct {
 	Transfer
-	s       *session
-	ctx     context.Context
-	last    time.Time
-	cancel  context.CancelCauseFunc
-	record  *checkpoint
-	discard bool
+	sampleTime   time.Time
+	sampleOffset int64
+	s            *session
+	ctx          context.Context
+	last         time.Time
+	cancel       context.CancelCauseFunc
+	record       *checkpoint
+	discard      bool
 }
 
 func (m *Manager) Upload(id, dir, local string) error {
@@ -53,24 +59,69 @@ func (m *Manager) Upload(id, dir, local string) error {
 	}
 	name := filepath.Base(local)
 	if !validName(name) || !filepath.IsAbs(local) {
-		return errors.New("请选择有效的本地文件")
+		return diag.New(diag.FilePath, "请选择有效的本地文件")
 	}
 	return m.enqueue(id, Transfer{Direction: "upload", Name: name, Remote: path.Join(dir, name), Local: local})
 }
 
+// PendingUploads looks up an entire picker/drop batch with one disk scan.
+// Recover filters by saved profile, address, username and actual host key.
+// The result is only an offer. Resume rereads the authenticated record and
+// verifies the source and both prefixes before writing any more bytes.
+func (m *Manager) PendingUploads(id, dir string, files []string) (map[string]Transfer, error) {
+	if err := checkPath(dir); err != nil {
+		return nil, err
+	}
+	if len(files) > MaxFileBatch {
+		return nil, diag.Errorf(diag.Limit, "请分批上传，每批最多 %d 个文件", MaxFileBatch)
+	}
+	tasks, err := m.Recover(id)
+	if err != nil {
+		return nil, err
+	}
+	matches := make(map[string]Transfer)
+	targets := make(map[string]bool)
+	for _, local := range files {
+		name := filepath.Base(local)
+		if !filepath.IsAbs(local) || !validName(name) {
+			return nil, diag.New(diag.FilePath, "请选择有效的本地文件")
+		}
+		target := path.Join(dir, name)
+		if targets[target] {
+			return nil, diag.New(diag.Busy, "同一批次中有多个文件指向同一上传目标")
+		}
+		targets[target] = true
+		for _, task := range tasks {
+			if task.Direction != "upload" || task.Remote != target {
+				continue
+			}
+			if !task.CanResume() || task.Local != filepath.Clean(local) || matches[local].ID != "" {
+				return nil, diag.New(diag.Checkpoint, "目标路径已有其他未完成的上传，请先在传输列表核对或清理断点")
+			}
+			matches[local] = task
+		}
+	}
+	return matches, nil
+}
+
 func (m *Manager) Download(id, remote, local string) error {
 	if checkPath(remote) != nil || !validName(path.Base(remote)) || !filepath.IsAbs(local) {
-		return errors.New("请选择有效的下载路径")
+		return diag.New(diag.FilePath, "请选择有效的下载路径")
 	}
 	return m.enqueue(id, Transfer{Direction: "download", Name: path.Base(remote), Remote: remote, Local: local})
 }
 
-const maxTransferQueue = 96
+const (
+	MaxFileBatch             = 256
+	maxTransferQueue         = 384
+	DefaultParallelTransfers = 4
+	MaxParallelTransfers     = 6
+)
 
 var (
 	errPause       = errors.New("已暂停")
 	errCancel      = errors.New("已取消")
-	errOnlyCleanup = errors.New("已取消的任务只能清理临时文件")
+	errOnlyCleanup = diag.New(diag.Checkpoint, "已取消的任务只能清理临时文件")
 )
 
 type transferPool struct {
@@ -79,6 +130,7 @@ type transferPool struct {
 	order   []*session
 	waiting map[*session][]*job
 	workers int
+	limit   int
 	changes map[*session][]string
 }
 
@@ -88,14 +140,14 @@ func (m *Manager) enqueue(id string, t Transfer) error {
 }
 func (m *Manager) Resume(id string, t Transfer) error {
 	if !t.CanResume() {
-		return errors.New("任务无法继续")
+		return diag.New(diag.Transfer, "任务无法继续")
 	}
 	return m.submit(id, t, false)
 }
 
 func (m *Manager) Discard(id string, t Transfer) error {
 	if (!t.CanResume() && t.State != "cleanup") || !t.Persisted {
-		return errors.New("没有可清理的断点")
+		return diag.New(diag.Checkpoint, "没有可清理的断点")
 	}
 	return m.submit(id, t, true)
 }
@@ -115,10 +167,11 @@ func (m *Manager) submit(id string, t Transfer, discard bool) error {
 		return err
 	}
 	if t.State != "" && t.owner != s.identity() {
-		return errors.New("请先连接原来的主机和用户，核对主机指纹")
+		return diag.New(diag.Owner, "请先连接原来的主机和用户，核对主机指纹")
 	}
 	t.owner = s.identity()
-	t.State, t.Message, t.Step = "queued", "", ""
+	t.State, t.Message, t.Step, t.Code = "queued", "", "", ""
+	t.BytesPerSecond = 0
 	if !t.Persisted {
 		t.Completed = 0
 	}
@@ -127,7 +180,12 @@ func (m *Manager) submit(id string, t Transfer, discard bool) error {
 	}
 	ctx, cancel := context.WithCancelCause(s.ctx)
 	j := &job{Transfer: t, s: s, ctx: ctx, cancel: cancel, discard: discard}
+	if err = s.beginFile(); err != nil {
+		cancel(err)
+		return err
+	}
 	if err = m.reserveJob(j); err != nil {
+		s.endFile()
 		cancel(err)
 		return err
 	}
@@ -139,12 +197,29 @@ func (m *Manager) submit(id string, t Transfer, discard bool) error {
 		q.order = append(q.order, s)
 	}
 	q.waiting[s] = append(q.waiting[s], j)
-	if q.workers < cap(m.slots) {
+	m.startWorkersLocked()
+	q.mu.Unlock()
+	return nil
+}
+
+// Shrinking the pool never cancels an active file. Surplus workers retire
+// after their current job. Raising the limit starts waiting jobs immediately.
+func (m *Manager) SetTransferLimit(n int) {
+	if n < 1 || n > MaxParallelTransfers {
+		return
+	}
+	q := &m.queue
+	q.mu.Lock()
+	q.limit = n
+	m.startWorkersLocked()
+	q.mu.Unlock()
+}
+func (m *Manager) startWorkersLocked() {
+	q := &m.queue
+	for len(q.order) > 0 && q.workers < min(q.limit, len(q.all)) {
 		q.workers++
 		go m.worker()
 	}
-	q.mu.Unlock()
-	return nil
 }
 
 func (m *Manager) reserveJob(j *job) error {
@@ -161,14 +236,14 @@ func (m *Manager) reserveJob(j *job) error {
 		q.waiting = make(map[*session][]*job)
 	}
 	if len(q.all) >= maxTransferQueue {
-		return errors.New("全局传输队列已满，请稍后再试")
+		return diag.New(diag.Limit, "全局传输队列已满，请稍后再试")
 	}
 	if q.all[j.ID] != nil {
-		return errors.New("该任务已在队列中")
+		return diag.New(diag.Busy, "该任务已在队列中")
 	}
 	for other, paths := range q.changes {
 		if j.owner.sameLogin(other.identity()) && j.overlaps(paths) {
-			return errors.New("该路径正在修改，请刷新目录后重试")
+			return diag.New(diag.Busy, "该路径正在修改，请刷新目录后重试")
 		}
 	}
 	inTab := 0
@@ -178,23 +253,23 @@ func (m *Manager) reserveJob(j *job) error {
 		}
 		if j.Direction != "upload" && other.Direction != "upload" && sameLocal(j.Local, other.Local) ||
 			j.Direction == "upload" && other.Direction == "upload" && j.owner.sameLogin(other.owner) && j.Remote == other.Remote {
-			return errors.New("同一目标已有传输任务")
+			return diag.New(diag.Busy, "同一目标已有传输任务")
 		}
 	}
-	if inTab >= 64 {
-		return errors.New("当前标签的传输队列已满，请稍后再试")
+	if inTab >= MaxFileBatch {
+		return diag.New(diag.Limit, "当前标签的传输队列已满，请稍后再试")
 	}
 	q.all[j.ID] = j
 	m.wg.Add(1)
 	return nil
 }
 
-// At most three workers, retired as soon as the queue drains. Rotate whole
+// Workers retire as soon as the queue drains. Rotate whole
 // sessions, not jobs, so a large selection cannot starve later tabs.
 func (q *transferPool) take() *job {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if len(q.order) == 0 {
+	if len(q.order) == 0 || q.limit > 0 && q.workers > q.limit {
 		q.workers--
 		return nil
 	}
@@ -213,13 +288,38 @@ func (q *transferPool) take() *job {
 }
 
 func (m *Manager) worker() {
+	var link transferLink
+	defer link.close()
 	for {
 		j := m.queue.take()
 		if j == nil {
 			return
 		}
-		j.execute()
+		if link.s != j.s || j.discard {
+			link.close()
+		}
+		j.execute(&link)
 	}
+}
+
+// A worker may carry a healthy subsystem directly to its next job on the
+// same SSH session. It is never shared with another worker, retained while
+// idle, or reused across cancellation, failure or a reconnect.
+type transferLink struct {
+	s    *session
+	ctx  context.Context
+	stop context.CancelFunc
+	fc   *fileChannel
+}
+
+func (l *transferLink) close() {
+	if l.stop != nil {
+		l.stop()
+	}
+	if l.fc != nil {
+		_ = l.fc.Close()
+	}
+	*l = transferLink{}
 }
 
 func (m *Manager) Cancel(id, jobID string) { m.interrupt(id, jobID, errCancel) }
@@ -255,11 +355,15 @@ func (m *Manager) interrupt(id, jobID string, cause error) {
 	}
 }
 
-func (j *job) execute() {
+func (j *job) execute(link *transferLink) {
 	var err error
+	var grace func() bool
 	defer func() {
 		if recover() != nil {
-			err = errors.New("传输中断，请核对文件后重试")
+			err = diag.New(diag.Transfer, "传输中断，请核对文件后重试")
+		}
+		if grace == nil || !grace() || err != nil || j.ctx.Err() != nil {
+			link.close()
 		}
 		j.finish(err)
 	}()
@@ -289,16 +393,19 @@ func (j *job) execute() {
 		j.s.send("transfer", j.Transfer)
 		// Allow CLOSE to reach the server between blocks. Interrupt stalled
 		// I/O after a bounded grace period, without closing the shell.
-		wire, stop := context.WithCancel(j.s.ctx)
-		defer stop()
-		grace := context.AfterFunc(j.ctx, func() { time.AfterFunc(300*time.Millisecond, stop) })
-		defer grace()
-		fc, e := j.s.openFiles(wire, false)
-		if e != nil {
-			err = e
-			return
+		if link.s == nil {
+			link.s = j.s
+			link.ctx, link.stop = context.WithCancel(j.s.ctx)
 		}
-		defer fc.Close()
+		stop := link.stop
+		grace = context.AfterFunc(j.ctx, func() { time.AfterFunc(300*time.Millisecond, stop) })
+		if link.fc == nil {
+			link.fc, err = j.s.openFiles(link.ctx, false)
+			if err != nil {
+				return
+			}
+		}
+		fc := link.fc
 		if j.Direction == "archive" {
 			err = j.archive(fc.Client)
 		} else {
@@ -311,29 +418,32 @@ func (j *job) finish(err error) {
 	s := j.s
 	m := s.owner
 	defer m.wg.Done()
+	defer s.endFile()
 	defer j.cancel(nil)
 	cause := context.Cause(j.ctx)
 	j.Step = ""
+	j.BytesPerSecond = 0
+	j.Code = ""
 	switch {
 	case j.discard && err == nil:
 		j.State, j.Message = "cancelled", "断点已清理"
 	case err == nil:
 		j.State, j.Completed = "done", j.Total
 	case errors.Is(err, ErrOutcomeUnknown):
-		j.State, j.Message = "unknown", friendly(err)
+		j.State, j.Message, j.Code = "unknown", friendly(err), diag.UnknownResult
 	case j.discard || errors.Is(err, errOnlyCleanup):
-		j.State, j.Message = "cleanup", "清理失败，请重试 · "+friendly(err)
+		j.State, j.Message, j.Code = "cleanup", "清理失败，请重试 · "+friendly(err), diag.Of(err, diag.Checkpoint)
 	case errors.Is(cause, errCancel):
 		j.State, j.Message = "cancelled", "已取消"
 		if e := j.cleanup(); e != nil {
-			j.State, j.Message = "cleanup", "清理未完成，请重试 · "+friendly(e)
+			j.State, j.Message, j.Code = "cleanup", "清理未完成，请重试 · "+friendly(e), diag.Of(e, diag.Checkpoint)
 		}
 	case errors.Is(cause, errPause) || (cause != nil && j.Persisted):
 		j.State, j.Message = "paused", "已暂停，可在原主机继续"
 	case cause != nil:
 		j.State, j.Message = "cancelled", "会话已断开"
 	default:
-		j.State, j.Message = "failed", friendly(err)
+		j.State, j.Message, j.Code = "failed", friendly(err), diag.Of(err, diag.Transfer)
 	}
 	m.queue.mu.Lock()
 	delete(m.queue.all, j.ID)
@@ -343,12 +453,22 @@ func (j *job) finish(err error) {
 
 func (j *job) progress(n int) {
 	j.Completed += int64(n)
-	if time.Since(j.last) >= 150*time.Millisecond {
+	now := time.Now()
+	if elapsed := now.Sub(j.sampleTime); !j.sampleTime.IsZero() && elapsed >= 300*time.Millisecond {
+		rate := int64(float64(j.Completed-j.sampleOffset) / elapsed.Seconds())
+		if j.BytesPerSecond > 0 {
+			rate = (j.BytesPerSecond*2 + rate) / 3
+		}
+		j.BytesPerSecond = rate
+		j.sampleTime, j.sampleOffset = now, j.Completed
+	}
+	if now.Sub(j.last) >= 150*time.Millisecond {
 		j.s.send("transfer", j.Transfer)
-		j.last = time.Now()
+		j.last = now
 	}
 }
 func (j *job) step(step string) {
 	j.Step = step
+	j.BytesPerSecond = 0
 	j.s.send("transfer", j.Transfer)
 }

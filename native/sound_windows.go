@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/lxn/win"
 )
 
@@ -18,6 +19,7 @@ const (
 	soundRestored
 	soundCopy
 	soundBell
+	soundWait
 	cueCount
 )
 
@@ -27,13 +29,14 @@ func (s soundCue) priority() int {
 		return 3
 	case soundDone:
 		return 2
-	case soundOnline, soundRestored:
+	case soundOnline, soundRestored, soundWait:
 		return 1
 	}
 	return 0
 }
 
 type soundPrefs struct {
+	Wait                                              bool
 	Muted                                             bool
 	Volume, MinSeconds                                int
 	Done, Problem, Lost, Online, Restored, Copy, Bell bool
@@ -43,7 +46,7 @@ var soundVolumes = []int{10, 20, 35, 50, 70, 85, 100}
 var soundThresholds = []int{0, 3, 10, 30, 60, 300}
 
 func defaultSounds() soundPrefs {
-	return soundPrefs{Volume: 35, Done: true, Problem: true, Lost: true}
+	return soundPrefs{Volume: 35, Done: true, Problem: true, Lost: true, Wait: true}
 }
 
 func (p *soundPrefs) normalize() {
@@ -71,6 +74,8 @@ func (p *soundPrefs) flag(c soundCue) *bool {
 		return &p.Copy
 	case soundBell:
 		return &p.Bell
+	case soundWait:
+		return &p.Wait
 	}
 	return nil
 }
@@ -85,7 +90,7 @@ func (a *desktop) playNotification(r soundRequest) {
 	if !playWave(r.wave()) && r.preview {
 		a.post(func() {
 			if a.modal != nil && a.modal.kind == "sounds" {
-				a.toast("无法播放试听音，请检查 Windows 音频设备", true)
+				a.problem(diag.Sound, "无法播放试听音，请检查 Windows 音频设备")
 			}
 		})
 	}
@@ -116,7 +121,7 @@ func (s *notificationSounds) throttled(c soundCue, now time.Time) bool {
 		gap = 3 * time.Second
 	case soundCopy:
 		gap = 250 * time.Millisecond
-	case soundLost, soundOnline, soundRestored:
+	case soundLost, soundOnline, soundRestored, soundWait:
 		gap = 2 * time.Second
 	}
 	if now.Sub(s.last[c]) < gap {
@@ -144,6 +149,14 @@ func (a *desktop) toggleMute() {
 	p := a.prefs.Sound
 	p.Muted = !p.Muted
 	a.applySounds(p)
+}
+
+// Only signal completed, user-initiated operations with a known outcome.
+// Remote terminal output and background refreshes never trigger this cue.
+func (a *desktop) completedWait(elapsed time.Duration, err error) {
+	if err == nil && elapsed >= 3*time.Second {
+		a.notify(soundWait)
+	}
 }
 
 const batchQuiet = 350 * time.Millisecond

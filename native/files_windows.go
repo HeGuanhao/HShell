@@ -13,6 +13,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
+	"github.com/HeGuanhao/HShell/internal/guard"
 	"github.com/HeGuanhao/HShell/internal/remote"
 	"github.com/lxn/win"
 )
@@ -33,6 +35,12 @@ func (a *desktop) pendingCount() int {
 	return n
 }
 func (a *desktop) transfer(session string, next remote.Transfer) {
+	if next.State == "failed" || next.State == "unknown" || next.State == "cleanup" {
+		if next.Code == "" {
+			next.Code = diag.Transfer
+		}
+		next.Message = next.Code.Text(next.Message)
+	}
 	idx := slices.IndexFunc(a.transfers, func(j task) bool { return j.ID == next.ID })
 	if idx >= 0 {
 		if !a.transfers[idx].busy() && next.State != "queued" {
@@ -74,7 +82,8 @@ func (a *desktop) transfer(session string, next remote.Transfer) {
 		}
 		a.toast(title+next.Name, false)
 	case "failed", "unknown", "cleanup":
-		a.toast(next.Name+" · "+next.Message, true)
+		a.lastCode = next.Code
+		a.toast(next.Message+" · "+next.Name, true)
 	}
 	a.schedule()
 }
@@ -90,7 +99,7 @@ func (a *desktop) restoreTransfers(t *sessionTab) {
 				return
 			}
 			if err != nil {
-				a.toast("读取传输断点失败 · "+err.Error(), true)
+				a.problem(diag.Checkpoint, "读取传输断点失败 · "+err.Error())
 			}
 			added := 0
 			for _, next := range tasks {
@@ -119,7 +128,7 @@ func (a *desktop) retryTransfer(j task, discard bool) {
 		}
 	}
 	if target == "" {
-		a.toast("请先重新连接原主机，主机指纹和登录用户必须一致", true)
+		a.problem(diag.Owner, "请先重新连接原主机，主机指纹和登录用户必须一致")
 		return
 	}
 	if discard && !a.confirm("取消传输并清理", "清理「"+j.Name+"」的临时文件和断点？已提交的目标文件不会被删除。") {
@@ -144,6 +153,8 @@ type fileView struct {
 	list                                           remote.Listing
 	shown                                          []int
 	selected                                       string
+	multi                                          map[int]bool
+	anchor, cursor                                 int // one-based visible rows, zero means no anchor
 	sort                                           int
 	desc                                           bool
 	back, next                                     []string
@@ -174,6 +185,7 @@ func (a *desktop) loadFiles(dir, mode string) {
 	// the same tab is re-opened or several directory jumps happen in quick succession.
 	id := rand.Text()
 	f.cancelWork()
+	f.resetGroup()
 	ctx, stop := context.WithCancel(context.Background())
 	f.cancelLoad = stop
 	f.request = id
@@ -193,7 +205,7 @@ func (a *desktop) loadFiles(dir, mode string) {
 			old := f.list.Path
 			if err != nil {
 				if old == "" {
-					f.error = err.Error()
+					f.error = a.errorText(diag.Of(err, diag.SFTP), err.Error())
 				} else {
 					if f.shown == nil {
 						a.filterFiles()
@@ -222,12 +234,13 @@ func (a *desktop) loadFiles(dir, mode string) {
 						f.next = nil
 					}
 				}
-				f.selected = ""
+				f.clearPicked()
 				f.scroll = 0
 				f.treeScroll = 0
 				a.set("filter", "")
 			}
 			t.path = l.Path
+			t.visited(l.Path)
 			f.list = l
 			f.shown = nil
 			f.cacheBranch(tree)
@@ -246,7 +259,7 @@ func (a *desktop) loadFiles(dir, mode string) {
 				f.scroll = offset
 			}
 			if l.Skipped > 0 {
-				a.toast(fmt.Sprintf("%d 个文件名无法以 UTF-8 显示，已跳过", l.Skipped), true)
+				a.problem(diag.FilePath, fmt.Sprintf("%d 个文件名无法以 UTF-8 显示，已跳过", l.Skipped))
 			}
 			if f.dirty {
 				win.SetTimer(a.hwnd, reloadTimer, 150, 0)
@@ -350,6 +363,7 @@ func (a *desktop) expand(p string) {
 func (a *desktop) filterFiles() { a.filterDirectory(false) }
 func (a *desktop) filterDirectory(debounce bool) {
 	f := &a.files
+	f.resetGroup()
 	if f.cancelFilter != nil {
 		f.cancelFilter()
 		f.cancelFilter = nil
@@ -489,7 +503,7 @@ func (a *desktop) sortFiles(column int, desc bool) {
 
 func (a *desktop) currentFile() (remote.Entry, bool) {
 	f := &a.files
-	if f.filtering {
+	if f.filtering || len(f.multi) > 0 {
 		return remote.Entry{}, false
 	}
 	if f.selected != "" {
@@ -528,18 +542,98 @@ func (a *desktop) upload(files []string) {
 	if len(files) == 0 {
 		return
 	}
-	if len(files) > 64 {
-		a.toast("请分批上传，每批最多 64 个文件", true)
+	if len(files) > remote.MaxFileBatch {
+		a.problem(diag.Limit, fmt.Sprintf("请分批上传，每批最多 %d 个文件", remote.MaxFileBatch))
 		return
 	}
+	a.planUploads(t, dir, files, a.confirm)
+}
+
+func uploadQuestion(files []string, matches map[string]remote.Transfer) string {
+	var message strings.Builder
+	fmt.Fprintf(&message, "本次选择的 %d 个文件中，有 %d 个上传任务可以继续。\n", len(files), len(matches))
+	shown := 0
+	for _, name := range files {
+		job, ok := matches[name]
+		if !ok {
+			continue
+		}
+		if shown == 4 {
+			message.WriteString("\n…")
+			break
+		}
+		progress := "待校验"
+		if job.Total > 0 {
+			progress = fmt.Sprintf("已确认 %.1f%%", 100*float64(job.Completed)/float64(job.Total))
+		}
+		fmt.Fprintf(&message, "\n%s  ·  %s", job.Remote, progress)
+		shown++
+	}
+	message.WriteString("\n\n将先核对本地源文件和服务器临时文件。校验不通过会停止，已提交的文件不会被覆盖。")
+	if len(files) > len(matches) {
+		message.WriteString("\n其余文件会按正常方式上传。")
+	}
+	message.WriteString("\n\n确定继续吗？选“否”会取消本次选择并保留原断点。")
+	return message.String()
+}
+
+func (a *desktop) planUploads(t *sessionTab, dir string, files []string, ask func(string, string) bool) {
+	files = slices.Clone(files)
 	go func() {
-		for _, p := range files {
-			if e := a.remote.Upload(t.id, dir, p); e != nil {
-				a.post(func() { a.warn(e) })
+		matches, err := a.remote.PendingUploads(t.id, dir, files)
+		if err != nil {
+			a.post(func() { a.warn(err) })
+			return
+		}
+		if len(matches) == 0 {
+			a.submitUploads(t.id, dir, files, matches)
+			return
+		}
+		a.post(func() {
+			current := func() bool {
+				return !a.closing && a.active == t && t.online() && a.modal == nil && a.files.list.Path == dir && !a.files.loading
+			}
+			if !current() {
+				a.problem(diag.Stale, "会话或目录已变化，请在传输列表中继续")
 				return
 			}
-		}
+			if !ask("发现上传断点", uploadQuestion(files, matches)) {
+				return
+			}
+			if !current() {
+				a.problem(diag.Stale, "会话或目录已变化，未提交传输")
+				return
+			}
+			go a.submitUploads(t.id, dir, files, matches)
+		})
 	}()
+}
+func (a *desktop) submitUploads(id, dir string, files []string, matches map[string]remote.Transfer) {
+	a.submitBatch(len(files), func(i int) error {
+		p := files[i]
+		if previous, ok := matches[p]; ok {
+			return a.remote.Resume(id, previous)
+		}
+		return a.remote.Upload(id, dir, p)
+	})
+}
+
+func (a *desktop) submitBatch(count int, submit func(int) error) {
+	var first error
+	failed := 0
+	for i := range count {
+		if err := submit(i); err != nil {
+			failed++
+			if first == nil {
+				first = err
+			}
+		}
+	}
+	if first != nil {
+		a.post(func() {
+			a.problem(diag.Of(first, diag.Transfer), fmt.Sprintf("已提交 %d 个文件，%d 个未加入队列。%s", count-failed, failed, first))
+		})
+	}
 }
 func suggestedName(p string) string {
 	s := strings.Map(func(r rune) rune {
@@ -580,39 +674,77 @@ func (a *desktop) selectedTarget() (remote.Entry, bool) {
 }
 
 func (a *desktop) requestDeleteFile() {
-	e, ok := a.selectedTarget()
-	if !ok || a.modal != nil {
-		return
-	}
-	title := "删除远程文件"
-	if e.Kind == "dir" {
-		title = "删除远程空文件夹"
-	}
-	a.display(&popup{kind: "delete-file", title: title, icon: "Trash2", tab: a.active, dir: a.files.list.Path, entry: e}, "terminal")
+	a.deleteSelection(false)
 }
 
+func (a *desktop) requestDeleteTree() {
+	a.deleteSelection(true)
+}
+
+func (a *desktop) deleteSelection(tree bool) {
+	e, ok := a.selectedTarget()
+	if !ok || a.modal != nil || a.active.deleting || tree && !e.CanDeleteTree(a.files.list.Path) {
+		return
+	}
+	d := &popup{kind: "delete-file", treeDelete: tree, title: "删除远程文件", icon: "Trash2", tab: a.active, dir: a.files.list.Path, entry: e}
+	if !guard.Sensitive(path.Join(d.dir, e.Name)) {
+		a.submitDelete(d)
+		return
+	}
+	focus := "terminal"
+	if tree {
+		d.title, focus = "永久删除敏感目录", "filename"
+	} else if e.Kind == "dir" {
+		d.title = "删除远程空文件夹"
+	}
+	a.display(d, focus)
+}
 func (a *desktop) applyDeleteFile(d *popup) {
-	if a.modal != d || d.kind != "delete-file" || d.busy {
+	if a.modal != d || d.kind != "delete-file" || d.busy || d.tab.deleting {
 		return
 	}
 	e, ok := a.selectedTarget()
 	if !ok || a.active != d.tab || a.files.list.Path != d.dir || e != d.entry {
 		a.dismiss()
-		a.toast("会话、目录或文件已变化，请重新选择", true)
+		a.problem(diag.Stale, "会话、目录或文件已变化，请重新选择")
 		return
 	}
+	if d.treeDelete && (!e.CanDeleteTree(d.dir) || a.value("filename") != e.Name) {
+		return
+	}
+	a.submitDelete(d)
+}
+
+// Only the named folder operation can remove children. The Delete key
+// never escalates to recursion, even when the directory isn't empty.
+func (a *desktop) submitDelete(d *popup) {
+	d.tab.deleting = true
 	d.busy = true
+	a.files.clearPicked()
+	if d.treeDelete {
+		if a.modal == d {
+			a.dismiss()
+		}
+		a.toast("正在服务器上核对并删除目录 · "+d.entry.Name, false)
+	}
 	a.invalidate()
 	go func() {
 		var err error
+		started := time.Now()
 		title := "已删除远程文件 · "
-		if d.entry.Kind == "dir" {
+		if d.treeDelete {
+			title = "已删除整个远程目录 · "
+			err = a.remote.DeleteTree(d.tab.id, d.dir, d.entry)
+		} else if d.entry.Kind == "dir" {
 			title = "已删除空文件夹 · "
 			err = a.remote.DeleteEmptyDir(d.tab.id, d.dir, d.entry)
 		} else {
 			err = a.remote.DeleteFile(d.tab.id, d.dir, d.entry)
 		}
+		elapsed := time.Since(started)
 		a.post(func() {
+			a.completedWait(elapsed, err)
+			d.tab.deleting = false
 			if a.modal == d {
 				a.dismiss()
 			}
@@ -622,7 +754,9 @@ func (a *desktop) applyDeleteFile(d *popup) {
 				a.toast(title+d.entry.Name, false)
 			}
 			if d.tab == a.active && a.files.list.Path == d.dir {
-				a.files.selected = ""
+				if a.files.selected == d.entry.Name {
+					a.files.selected = ""
+				}
 				a.reloadFiles()
 			}
 		})
@@ -675,6 +809,9 @@ func (a *desktop) drawFiles(r rect) {
 	}
 	if t.online() {
 		q := rect{r.right() - 214, y + 4, 169, 24}
+		if room := q.x - r.x - 224; room >= 118 && len(f.multi) > 1 {
+			c.text(rect{r.x + 213, y, room, 31}, fmt.Sprintf("已选 %d 个文件 · Enter 下载 · Esc 取消", len(f.multi)), 12, normal, blue, left)
+		}
 		c.box(q, white, border, 5)
 		c.symbol(rect{q.x + 7, q.y + 5, 14, 14}, "Search", dim)
 		a.field("filter", rect{q.x + 27, q.y + 3, q.w - 34, 18}, "", "筛选当前目录", textColor, white, normal, 12, false)
@@ -735,6 +872,8 @@ func (a *desktop) drawFiles(r rect) {
 		var fn func()
 		if usable && i == 0 {
 			fn = func() { a.upload(nil) }
+		} else if usable && len(f.multi) > 1 {
+			fn = a.downloadGroup
 		} else if usable && has && selected.Kind != "dir" && selected.Kind != "special" {
 			fn = func() { a.download(selected) }
 		}
@@ -751,10 +890,10 @@ func (a *desktop) drawFiles(r rect) {
 	}
 	fieldTool("mkdir", "FolderPlus", "新建文件夹", usable, func() { a.fileName("") })
 	var remove func()
-	if _, ok := a.selectedTarget(); ok {
+	if _, ok := a.selectedTarget(); ok && !t.deleting {
 		remove = a.requestDeleteFile
 	}
-	a.tool("delete-file", rect{x, y + 6, 27, 27}, "Trash2", "删除所选文件或空文件夹 · Del", red, remove)
+	a.tool("delete-file", rect{x, y + 6, 27, 27}, "Trash2", "永久删除所选文件或空目录 · Del · 普通路径直接执行", red, remove)
 	x += 29
 	eye := "EyeOff"
 	if a.prefs.ShowHidden {

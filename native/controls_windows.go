@@ -2,12 +2,15 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 	"unicode/utf16"
 	"unsafe"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
+	"github.com/HeGuanhao/HShell/internal/remote"
 	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
 )
@@ -56,7 +59,7 @@ func (a *desktop) field(key string, r rect, initial, placeholder string, fg, bg 
 		if key == "mode" {
 			limit = 3
 		}
-		if key == "query" || key == "filter" {
+		if key == "query" || key == "filter" || (key == "lookup" && a.modal != nil && a.modal.kind == "errors") {
 			limit = 128
 		}
 		if key == "port" {
@@ -201,6 +204,10 @@ func (a *desktop) changed(hwnd win.HWND) {
 		}
 	}
 	switch key {
+	case "filename":
+		if d := a.modal; d != nil && d.treeDelete {
+			a.invalidate()
+		}
 	case "mode":
 		if d := a.modal; d != nil && d.kind == "permissions" && !d.busy {
 			if mode, ok := parsePermissions(a.value("mode")); ok {
@@ -313,7 +320,7 @@ type clipboard interface {
 type systemClipboard struct{}
 
 var clip clipboard = systemClipboard{}
-var errClipboard = errors.New("剪贴板正忙，请重试")
+var errClipboard = diag.New(diag.Clipboard, "剪贴板正忙，请重试")
 
 func openClipboard(hwnd win.HWND) bool {
 	// Clipboard managers can open the clipboard briefly while processing a
@@ -339,7 +346,7 @@ func (systemClipboard) put(hwnd win.HWND, s string) error {
 	}
 	h := win.GlobalAlloc(0x42, uintptr(len(b))*2)
 	if h == 0 {
-		return errors.New("剪贴板内存不足")
+		return diag.New(diag.Clipboard, "剪贴板内存不足")
 	}
 	transferred := false
 	defer func() {
@@ -374,7 +381,7 @@ func (systemClipboard) get(hwnd win.HWND) (string, error) {
 	}
 	length, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GlobalSize").Call(uintptr(h))
 	if length > 4<<20 {
-		return "", errors.New("内容过大，请使用文件上传")
+		return "", diag.New(diag.Clipboard, "内容过大，请使用文件上传")
 	}
 	p := win.GlobalLock(h)
 	if p == nil {
@@ -412,7 +419,7 @@ func (a *desktop) chooseFiles(title, suggest string, save, multi bool) []string 
 		if win.GetSaveFileName(&of) {
 			dest := readWide(b)
 			if _, err := os.Lstat(dest); err == nil {
-				a.toast("所选文件已存在，请使用新文件名", true)
+				a.problem(diag.Exists, "所选文件已存在，请使用新文件名")
 			} else if !errors.Is(err, os.ErrNotExist) {
 				a.warn(err)
 			} else {
@@ -459,8 +466,8 @@ func (a *desktop) drop(h win.HDROP) {
 		return
 	}
 	n := win.DragQueryFile(h, 0xffffffff, nil, 0)
-	if n > 64 {
-		a.toast("请分批上传，每批最多 64 个文件", true)
+	if n > remote.MaxFileBatch {
+		a.problem(diag.Limit, fmt.Sprintf("请分批上传，每批最多 %d 个文件", remote.MaxFileBatch))
 		return
 	}
 	paths := make([]string, 0, n)

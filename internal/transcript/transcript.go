@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/HeGuanhao/HShell/internal/profiles"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -43,11 +44,11 @@ func readPage(root string, i int) (page, error) {
 		return p, err
 	}
 	if !st.Mode().IsRegular() || st.Size() > 128<<10 {
-		return page{}, errors.New("终端日志块异常")
+		return page{}, diag.New(diag.Transcript, "终端日志块异常")
 	}
 	legacy, err := profiles.ReadConfig(file, &p)
 	if err != nil || legacy || p.Seq <= 0 || p.Seq%pages != int64(i) || len(p.Data) > pageBytes {
-		return page{}, errors.New("终端日志无效或无法由当前 Windows 账户解密")
+		return page{}, diag.New(diag.Transcript, "终端日志无效或无法由当前 Windows 账户解密")
 	}
 	return p, nil
 }
@@ -191,7 +192,7 @@ func (w *writer) parser() *ansi.Parser {
 func Run(root string, input <-chan []byte) (err error) {
 	defer func() {
 		if recover() != nil {
-			err = errors.New("终端日志解析失败，已停止记录")
+			err = diag.New(diag.Transcript, "终端日志解析失败，已停止记录")
 		}
 	}()
 	w := &writer{root: root}

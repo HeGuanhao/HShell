@@ -6,14 +6,13 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/pkg/sftp"
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
@@ -50,7 +49,7 @@ func (d Document) Format() string {
 func decodeDocument(e Entry, b []byte, codec string) (Document, error) {
 	d := Document{Entry: e, digest: sha256.Sum256(b)}
 	if codec != "" && codec != "UTF-8" && codec != "GB18030" && codec != "HEX" {
-		return Document{}, errors.New("不支持的文本编码")
+		return Document{}, diag.New(diag.TextEncoding, "不支持的文本编码")
 	}
 	truncated := int64(len(b)) < e.Size
 	binaryView := func() Document {
@@ -107,7 +106,7 @@ func decodeDocument(e Entry, b []byte, codec string) (Document, error) {
 		}
 	}
 	if !ok && codec != "" {
-		return Document{}, errors.New("内容与所选编码不符，请换一种打开方式")
+		return Document{}, diag.New(diag.TextEncoding, "内容与所选编码不符，请换一种打开方式")
 	}
 	if !ok || strings.IndexFunc(d.Text, func(r rune) bool { return r < 32 && r != '\n' && r != '\r' && r != '\t' }) >= 0 {
 		return binaryView(), nil
@@ -126,11 +125,11 @@ func decodeDocument(e Entry, b []byte, codec string) (Document, error) {
 // Text uses LF in memory. Only the Windows multiline edit control needs CRLF.
 func (d Document) Encode(text string) ([]byte, error) {
 	if d.ReadOnly != "" || !utf8.ValidString(text) || strings.IndexByte(text, 0) >= 0 {
-		return nil, errors.New("无法保存只读或无效文本")
+		return nil, diag.New(diag.Document, "无法保存只读或无效文本")
 	}
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	if strings.ContainsRune(text, '\r') {
-		return nil, errors.New("发现异常换行，未保存")
+		return nil, diag.New(diag.TextEncoding, "发现异常换行，未保存")
 	}
 	if d.CRLF {
 		text = strings.ReplaceAll(text, "\n", "\r\n")
@@ -141,7 +140,7 @@ func (d Document) Encode(text string) ([]byte, error) {
 		var err error
 		b, err = simplifiedchinese.GB18030.NewEncoder().Bytes([]byte(text))
 		if err != nil {
-			return nil, errors.New("文本无法转为 GB18030，未保存")
+			return nil, diag.New(diag.TextEncoding, "文本无法转为 GB18030，未保存")
 		}
 	case "UTF-8":
 		if d.BOM {
@@ -149,10 +148,10 @@ func (d Document) Encode(text string) ([]byte, error) {
 		}
 		b = []byte(text)
 	default:
-		return nil, errors.New("无法保存二进制预览")
+		return nil, diag.New(diag.Document, "无法保存二进制预览")
 	}
 	if len(b) > MaxTextSize {
-		return nil, errors.New("内容超过 256 KiB，请另存到本地")
+		return nil, diag.New(diag.Document, "内容超过 256 KiB，请另存到本地")
 	}
 	return b, nil
 }
@@ -168,7 +167,7 @@ func readPrefix(ctx context.Context, c *sftp.Client, p string, n, expectedSize i
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || n < 0 || n > MaxTextSize || info.Size() < n || info.Size() != expectedSize {
-		return nil, errors.New("文件类型或大小已变化")
+		return nil, diag.New(diag.Stale, "文件类型或大小已变化")
 	}
 	b := make([]byte, int(n))
 	_, err = io.ReadFull(f, b)
@@ -178,7 +177,7 @@ func readPrefix(ctx context.Context, c *sftp.Client, p string, n, expectedSize i
 	if n == expectedSize {
 		after, err := f.Stat()
 		if err != nil || after.Size() != expectedSize || !after.ModTime().Equal(info.ModTime()) {
-			return nil, errors.New("远程文件在读取时已变化，请刷新后再试")
+			return nil, diag.New(diag.Stale, "远程文件在读取时已变化，请刷新后再试")
 		}
 	}
 	return b, ctx.Err()
@@ -186,7 +185,7 @@ func readPrefix(ctx context.Context, c *sftp.Client, p string, n, expectedSize i
 
 func (m *Manager) ReadDocument(id, dir string, e Entry, codec string) (Document, error) {
 	if !e.RegularFile(dir) || e.Size < 0 {
-		return Document{}, errors.New("只能预览普通文件")
+		return Document{}, diag.New(diag.Document, "只能预览普通文件")
 	}
 	return fileOp(m, id, func(ctx context.Context, c *sftp.Client) (Document, error) {
 		if _, err := verifyEntry(ctx, c, dir, e); err != nil {
@@ -208,7 +207,7 @@ func (m *Manager) ReadDocument(id, dir string, e Entry, codec string) (Document,
 
 func (m *Manager) SaveDocument(id, dir string, d Document, text string) error {
 	if !d.Entry.RegularFile(dir) || d.Entry.Size < 0 || d.Entry.Size > MaxTextSize {
-		return errors.New("不支持保存此文件")
+		return diag.New(diag.Document, "不支持保存此文件")
 	}
 	data, err := d.Encode(text)
 	if err != nil {
@@ -216,19 +215,19 @@ func (m *Manager) SaveDocument(id, dir string, d Document, text string) error {
 	}
 	return m.change(id, dir, d.Entry, func(ctx context.Context, c *sftp.Client, target string) error {
 		if _, ok := c.HasExtension("posix-rename@openssh.com"); !ok {
-			return errors.New("服务器不支持原子替换，原文件已保留，请另存到本地")
+			return diag.New(diag.Document, "服务器不支持原子替换，原文件已保留，请另存到本地")
 		}
 		orig, err := verifyEntry(ctx, c, dir, d.Entry)
 		if err != nil {
 			return err
 		}
 		if orig.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
-			return errors.New("带特殊权限的文件仅支持预览")
+			return diag.New(diag.Permissions, "带特殊权限的文件仅支持预览")
 		}
 		tmp := path.Join(dir, ".hshell-edit-"+rand.Text()+".part")
 		f, err := c.OpenFileMode(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
-			return fmt.Errorf("无法在此目录创建临时文件: %w", err)
+			return diag.Errorf(diag.Permissions, "无法在此目录创建临时文件: %w", err)
 		}
 		committed := false
 		defer func() {
@@ -241,7 +240,7 @@ func (m *Manager) SaveDocument(id, dir string, d Document, text string) error {
 		if err = f.Chmod(0600); err == nil {
 			private, statErr := f.Stat()
 			if statErr != nil || !private.Mode().IsRegular() || private.Mode().Perm() != 0600 {
-				err = errors.New("无法保证临时文件权限，原文件已保留")
+				err = diag.New(diag.Permissions, "无法保证临时文件权限，原文件已保留")
 			}
 		}
 		if err == nil {
@@ -265,16 +264,16 @@ func (m *Manager) SaveDocument(id, dir string, d Document, text string) error {
 		}
 		temp, err := c.Lstat(tmp)
 		if err != nil || !temp.Mode().IsRegular() || temp.Size() != int64(len(data)) {
-			return errors.New("临时文件写入不完整，原文件已保留")
+			return diag.New(diag.Checksum, "临时文件写入不完整，原文件已保留")
 		}
 		written, readErr := readPrefix(ctx, c, tmp, int64(len(data)), int64(len(data)))
 		if readErr != nil || !bytes.Equal(written, data) {
-			return errors.New("临时文件回读校验失败，原文件已保留")
+			return diag.New(diag.Checksum, "临时文件回读校验失败，原文件已保留")
 		}
 		if fileEntry(temp).Owner != d.Entry.Owner {
 			stat, ok := orig.Sys().(*sftp.FileStat)
 			if !ok || c.Chown(tmp, int(stat.UID), int(stat.GID)) != nil {
-				return errors.New("无法保留原属主，请另存到本地")
+				return diag.New(diag.Permissions, "无法保留原属主，请另存到本地")
 			}
 		}
 		if err = c.Chmod(tmp, orig.Mode().Perm()); err != nil {
@@ -282,7 +281,7 @@ func (m *Manager) SaveDocument(id, dir string, d Document, text string) error {
 		}
 		temp, err = c.Lstat(tmp)
 		if err != nil || !temp.Mode().IsRegular() || temp.Mode().Perm() != orig.Mode().Perm() || fileEntry(temp).Owner != d.Entry.Owner {
-			return errors.New("无法保留文件权限或属主，请另存到本地")
+			return diag.New(diag.Permissions, "无法保留文件权限或属主，请另存到本地")
 		}
 		if _, err = verifyEntry(ctx, c, dir, d.Entry); err != nil {
 			return err
@@ -292,13 +291,13 @@ func (m *Manager) SaveDocument(id, dir string, d Document, text string) error {
 			return err
 		}
 		if sha256.Sum256(current) != d.digest {
-			return errors.New("远程内容已被修改，未覆盖，请将当前编辑另存到本地")
+			return diag.New(diag.Stale, "远程内容已被修改，未覆盖，请将当前编辑另存到本地")
 		}
 		if err = ctx.Err(); err != nil {
 			return err
 		}
 		if err = c.PosixRename(tmp, target); err != nil {
-			return fmt.Errorf("服务器未确认替换，请刷新后核对: %w", err)
+			return diag.Errorf(diag.UnknownResult, "服务器未确认替换，请刷新后核对: %w", err)
 		}
 		committed = true
 		return nil

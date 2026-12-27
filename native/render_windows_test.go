@@ -74,9 +74,17 @@ func TestPreview(t *testing.T) {
 	z.snap("full-workspace")
 	z.click("entry-report.csv", false)
 	z.snap("full-file-toolbar")
-	z.click("delete-file", false)
-	z.snap("full-file-delete")
-	z.click("cancel", false)
+	for i, e := range z.files.list.Entries {
+		if e.Name == "report.csv" {
+			z.files.list.Entries[i].Name = "example.pem"
+			z.files.selected = "example.pem"
+			z.click("delete-file", false)
+			z.snap("full-file-delete")
+			z.click("cancel", false)
+			z.files.list.Entries[i] = e
+			break
+		}
+	}
 	z.files.selected = ""
 	z.showActions(sess)
 	item := z.tabMenu.items[1]

@@ -5,24 +5,32 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
-	"time"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
 
 	"golang.org/x/sys/windows"
 )
 
-// Staging is exclusive and delete-pending even if the app crashes or the
-// user exits during a network request. A ready update only holds a file
-// handle, not an in-memory copy of the executable.
-func newTemp(target string) (*os.File, error) {
-	name := target + "." + rand.Text() + ".tmp"
+// An MSI is a compound document. Never pass a signed raw PE to msiexec.
+const msiHeader = "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+// Stage exclusively with delete-on-close under the installation's data\updates.
+// The client never replaces any files managed by Windows Installer.
+func newTemp(dir string) (*os.File, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	name := filepath.Join(dir, "hshell-"+rand.Text()+".msi")
 	path, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		return nil, err
 	}
-	h, err := windows.CreateFile(path, windows.GENERIC_READ|windows.GENERIC_WRITE|windows.DELETE, 0, nil, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	h, err := windows.CreateFile(path, windows.GENERIC_READ|windows.GENERIC_WRITE|windows.DELETE,
+		0, nil, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -44,8 +52,6 @@ func deleteOnClose(f *os.File, enable bool) error {
 }
 
 type Pending struct {
-	original string
-	target   string
 	file     *os.File
 	manifest Manifest
 	key      ed25519.PublicKey
@@ -59,148 +65,146 @@ func (p *Pending) Close() {
 	}
 }
 
-const (
-	prevSuffix    = ".hshell.previous"
-	receiptSuffix = ".hshell.receipt"
-)
-
-type receipt struct {
-	Previous string
-	Current  Manifest
+func matches(file *os.File, m Manifest) bool {
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() != m.Size {
+		return false
+	}
+	var header [8]byte
+	if _, err := file.ReadAt(header[:], 0); err != nil || string(header[:]) != msiHeader {
+		return false
+	}
+	hash, n, err := Digest(io.NewSectionReader(file, 0, m.Size))
+	return err == nil && n == m.Size && hash == m.SHA256
 }
 
-func hashFile(file string) (string, error) {
-	info, err := os.Lstat(file)
+// After closing the staging handle, re-open read-only, deny both writes and
+// renames and verify the actual bytes again. The installer inherits this lock.
+func pin(name string) (*os.File, error) {
+	path, err := windows.UTF16PtrFromString(name)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if !info.Mode().IsRegular() {
-		return "", ErrDisk
-	}
-	f, err := os.Open(file)
+	h, err := windows.CreateFile(path, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer f.Close()
-	hash, _, err := Digest(f)
-	return hash, err
+	return os.NewFile(uintptr(h), name), nil
 }
 
-func move(from, to string) error {
-	a, err := windows.UTF16PtrFromString(from)
+func startInstaller(file *os.File) error {
+	dir, err := windows.GetSystemDirectory()
 	if err != nil {
 		return err
 	}
-	b, err := windows.UTF16PtrFromString(to)
-	if err != nil {
+	handle := windows.Handle(file.Fd())
+	if err := windows.SetHandleInformation(handle, windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT); err != nil {
 		return err
 	}
-	// No REPLACE_EXISTING: never overwrite a competing or unrelated file.
-	return windows.MoveFileEx(a, b, windows.MOVEFILE_WRITE_THROUGH)
+	defer windows.SetHandleInformation(handle, windows.HANDLE_FLAG_INHERIT, 0)
+	// Always use the OS copy. Neither the command nor its switches are supplied
+	// by release metadata. The normal interactive wizard allows cancellation.
+	cmd := exec.Command(filepath.Join(dir, "msiexec.exe"), "/i", file.Name(), "/norestart")
+	cmd.Dir = dir
+	cmd.SysProcAttr = &syscall.SysProcAttr{AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(handle)}}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
 }
 
-// Install consumes a signed download during a normal shutdown, while the
-// single-instance mutex is still held. No helper interpreter or configurable
-// target path is exposed by the executable.
-func (p *Pending) Install() error {
+func (p *Pending) Install() error { return p.handoff(startInstaller) }
+
+func (p *Pending) handoff(start func(*os.File) error) error {
 	if p == nil || p.file == nil {
 		return ErrIntegrity
 	}
 	defer p.Close()
-	if p.manifest.verify(p.key) != nil {
+	if p.manifest.verify(p.key) != nil || !matches(p.file, p.manifest) {
 		return ErrIntegrity
 	}
-	if _, err := p.file.Seek(0, io.SeekStart); err != nil {
-		return ErrDisk
-	}
-	hash, n, err := Digest(p.file)
-	if err != nil || hash != p.manifest.SHA256 || n != p.manifest.Size {
-		return ErrIntegrity
-	}
-	old, err := hashFile(p.target)
-	if err != nil || old != p.original {
-		return ErrBusy
-	}
-	prev, record := p.target+prevSuffix, p.target+receiptSuffix
-	if _, err = os.Lstat(prev); !errors.Is(err, os.ErrNotExist) {
-		return ErrBusy
-	}
-	metadata, err := os.OpenFile(record, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return ErrBusy
-	}
-	ok := false
-	defer func() {
-		if !ok {
-			os.Remove(record)
-		}
-	}()
-	if err = json.NewEncoder(metadata).Encode(receipt{Previous: old, Current: p.manifest}); err == nil {
-		err = metadata.Sync()
-	}
-	if e := metadata.Close(); err != nil || e != nil {
-		return ErrDisk
-	}
-	stage := p.file.Name()
-	if err = deleteOnClose(p.file, false); err != nil {
+	name := p.file.Name()
+	if err := deleteOnClose(p.file, false); err != nil {
 		return ErrDisk
 	}
 	p.Close()
-	defer os.Remove(stage)
-	if err = move(p.target, prev); err != nil {
+	locked, err := pin(name)
+	if err != nil {
 		return ErrBusy
 	}
-	if err = move(stage, p.target); err != nil {
-		if move(prev, p.target) != nil {
-			ok = true
-			return fmt.Errorf("无法恢复程序，请将 %s 改回原文件名", prev)
-		}
+	if !matches(locked, p.manifest) {
+		locked.Close()
+		return ErrIntegrity
+	}
+	record := name + ".json"
+	out, err := os.OpenFile(record, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		locked.Close()
+		os.Remove(name)
+		return ErrDisk
+	}
+	err = json.NewEncoder(out).Encode(p.manifest)
+	closeErr := out.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = start(locked)
+	}
+	locked.Close()
+	if err != nil {
+		os.Remove(name)
+		os.Remove(record)
 		return ErrBusy
 	}
-	ok = true
 	return nil
 }
 
-// Cleanup runs only after the new UI has started. It never traverses other
-// directories or trusts paths from a downloaded file. Both the running
-// release and the single named backup must match the local receipt.
-func Cleanup() {
-	target, err := os.Executable()
+func Cleanup(root string) {
+	cleanup(filepath.Join(root, "updates"), releaseKey())
+}
+
+// Nothing outside the private staging directory is enumerated. Only delete
+// a package that still matches its signed receipt. A busy file waits for a
+// later launch, including when the wizard has just launched the application.
+func cleanup(dir string, key ed25519.PublicKey) {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
-	if _, e := os.Lstat(target + receiptSuffix); e != nil {
-		return
-	}
-	go cleanup(target, releaseKey())
-}
-
-func cleanup(target string, key ed25519.PublicKey) {
-	prev, record := target+prevSuffix, target+receiptSuffix
-	if i, err := os.Lstat(record); err != nil || !i.Mode().IsRegular() || i.Size() > maxMetadata {
-		return
-	}
-	b, err := os.ReadFile(record)
-	var meta receipt
-	if err != nil || json.Unmarshal(b, &meta) != nil || meta.Current.verify(key) != nil {
-		return
-	}
-	if hash, err := hashFile(target); err != nil || hash != meta.Current.SHA256 {
-		return
-	}
-	if hash, err := hashFile(prev); err != nil {
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.Type().IsRegular() || !strings.HasPrefix(name, "hshell-") || !strings.HasSuffix(name, ".msi.json") {
+			continue
+		}
+		record := filepath.Join(dir, name)
+		f, err := os.Open(record)
+		if err != nil {
+			continue
+		}
+		b, err := io.ReadAll(io.LimitReader(f, maxMetadata+1))
+		f.Close()
+		if err != nil {
+			continue
+		}
+		m, err := parse(b, key)
+		if err != nil {
+			continue
+		}
+		path := strings.TrimSuffix(record, ".json")
+		file, err := pin(path)
 		if errors.Is(err, os.ErrNotExist) {
 			os.Remove(record)
+			continue
 		}
-		return
-	} else if hash != meta.Previous {
-		return
-	}
-	for range 8 {
-		if err := os.Remove(prev); err == nil || errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			continue
+		}
+		ok := matches(file, m)
+		file.Close()
+		if ok && os.Remove(path) == nil {
 			os.Remove(record)
-			return
 		}
-		time.Sleep(350 * time.Millisecond)
 	}
 }

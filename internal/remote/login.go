@@ -4,13 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"fmt"
 	"net"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/HeGuanhao/HShell/internal/profiles"
 	"golang.org/x/crypto/ssh"
 )
@@ -58,10 +58,10 @@ func (s *session) ask(root net.Conn, p profiles.Profile, info, prompt string) (s
 	case <-s.ctx.Done():
 		return "", context.Cause(s.ctx)
 	case <-timer.C:
-		return "", errors.New("等待交互式认证超时")
+		return "", diag.New(diag.Challenge, "等待交互式认证超时")
 	case a := <-reply:
 		if !a.ok {
-			return "", errors.New("用户取消认证")
+			return "", diag.New(diag.Challenge, "用户取消认证")
 		}
 		return a.value, nil
 	}
@@ -75,7 +75,7 @@ func (m *Manager) Respond(id, token, value string, accept bool) error {
 	s.questionMu.Lock()
 	defer s.questionMu.Unlock()
 	if s.reply == nil || s.token != token || s.ctx.Err() != nil {
-		return errors.New("认证请求已失效")
+		return diag.New(diag.Challenge, "认证请求已失效")
 	}
 	s.reply <- answer{value, accept}
 	s.reply = nil
@@ -91,11 +91,11 @@ func (s *session) route(secret string) ([]loginStep, error) {
 	steps := []loginStep{{s.profile, secret}}
 	for ref := s.profile.JumpID; ref != ""; {
 		if len(steps) > profiles.MaxJumpHosts || slices.ContainsFunc(steps, func(h loginStep) bool { return h.p.ID == ref }) {
-			return nil, errors.New("跳板链过长或有循环")
+			return nil, diag.New(diag.Route, "跳板链过长或有循环")
 		}
 		p, pass, err := s.owner.book.ResolveHop(ref)
 		if err != nil {
-			return nil, fmt.Errorf("无法读取跳板连接: %w", err)
+			return nil, diag.Errorf(diag.Route, "无法读取跳板连接: %w", err)
 		}
 		steps = append(steps, loginStep{p, pass})
 		ref = p.JumpID
@@ -138,13 +138,13 @@ func (s *session) login(root net.Conn, conn net.Conn, hop loginStep) (*ssh.Clien
 		methods = append(methods, method)
 	case "interactive":
 	default:
-		return nil, errors.New("未知的 SSH 认证方式")
+		return nil, diag.New(diag.Auth, "未知的 SSH 认证方式")
 	}
 	rounds := 0
 	methods = append(methods, ssh.KeyboardInteractive(func(_ string, instruction string, prompts []string, echo []bool) ([]string, error) {
 		rounds++
 		if len(prompts) > 8 || len(prompts) != len(echo) || rounds > 8 {
-			return nil, errors.New("交互式认证请求过多或格式无效")
+			return nil, diag.New(diag.Challenge, "交互式认证请求过多或格式无效")
 		}
 		out := make([]string, len(prompts))
 		for i, prompt := range prompts {
@@ -163,7 +163,7 @@ func (s *session) login(root net.Conn, conn net.Conn, hop loginStep) (*ssh.Clien
 		fp := ssh.FingerprintSHA256(k)
 		if pinned != "" {
 			if pinned != fp {
-				return errors.New("当前会话的服务器密钥已改变，必须重新连接")
+				return diag.New(diag.Fingerprint, "当前会话的服务器密钥已改变，必须重新连接")
 			}
 			return nil
 		}
@@ -213,13 +213,13 @@ func (s *session) establish(secret string) (net.Conn, func(), error) {
 			}
 			conn, err = client.Dial("tcp", step.p.Address())
 			if err != nil {
-				return nil, nil, fmt.Errorf("跳板机无法连接 %s: %w", step.p.Address(), err)
+				return nil, nil, diag.Errorf(diag.Jump, "跳板机无法连接 %s: %w", step.p.Address(), err)
 			}
 		}
 		client, err = s.login(root, conn, step)
 		if err != nil {
 			if i < len(steps)-1 {
-				return nil, nil, fmt.Errorf("跳板机 %s 认证失败: %w", step.p.Address(), err)
+				return nil, nil, diag.Errorf(diag.Jump, "跳板机 %s 认证失败: %w", step.p.Address(), err)
 			}
 			return nil, nil, err
 		}

@@ -52,10 +52,30 @@ func checkPackage(t *testing.T, duration time.Duration) {
 		t.Fatal("a full HShell.exe path is required")
 	}
 	temp := t.TempDir()
+	// Execute a byte-for-byte copy in a fresh installation, with a separate
+	// working directory and LocalAppData. Never touch an existing address book.
+	install := filepath.Join(temp, "中文 Programs", "HShell")
+	if err := os.MkdirAll(install, 0700); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe = filepath.Join(install, "HShell.exe")
+	if err = os.WriteFile(exe, payload, 0700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(temp, "HShell")
+	var original map[string]string
 	var server *testssh.Server
 	var profile profiles.Profile
 	if duration > 0 {
 		server, profile = seedConnection(t, temp)
+		original = dataFiles(t, legacy)
+		if _, err := prepareData(install, legacy, acceptImport); err != nil {
+			t.Fatal(err)
+		}
 	}
 	cmd := exec.Command(exe)
 	cmd.Dir = temp
@@ -184,10 +204,18 @@ func checkPackage(t *testing.T, duration time.Duration) {
 	case <-time.After(6 * time.Second):
 		t.Fatal("exit stalled")
 	}
-	path := filepath.Join(temp, "HShell", "connections.json")
+	if b, err := os.ReadFile(filepath.Join(install, "data", dataMarker)); err != nil || string(b) != markerContents {
+		t.Fatal("data was not initialized beside the installed executable", err)
+	}
+	path := filepath.Join(install, "data", "connections.json")
 	if server != nil {
 		verifySavedProfile(t, path, profile)
+		if after := dataFiles(t, legacy); len(after) != len(original) || after["connections.json"] != original["connections.json"] {
+			t.Fatal("changed legacy backup")
+		}
 	} else if _, e := os.Stat(path); !os.IsNotExist(e) {
 		t.Fatalf("unexpected data on idle launch: %v", e)
+	} else if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatal("created a legacy data folder")
 	}
 }

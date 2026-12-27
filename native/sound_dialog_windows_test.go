@@ -45,7 +45,7 @@ func TestSoundMenu(t *testing.T) {
 	for c := soundDone; c < cueCount; c++ {
 		id := cmdSoundBase + int(c)
 		prev := z.checked(id)
-		if prev != (c == soundDone || c == soundLost || c == soundProblem) {
+		if prev != (c == soundDone || c == soundLost || c == soundProblem || c == soundWait) {
 			t.Fatal("default sound", c)
 		}
 		win.SendMessage(z.hwnd, win.WM_COMMAND, uintptr(id), 0)
@@ -137,6 +137,24 @@ func TestSoundMenu(t *testing.T) {
 	}
 }
 
+func TestSoundWait(t *testing.T) {
+	z := newStudio(t)
+	expect := z.captureSounds()
+	z.completedWait(3*time.Second-time.Nanosecond, nil)
+	z.completedWait(time.Minute, os.ErrPermission)
+	expect()
+	z.completedWait(3*time.Second, nil)
+	z.completedWait(time.Minute, nil)
+	expect(soundWait)
+	z.command(cmdSoundBase + int(soundWait))
+	z.sounds.last[soundWait] = time.Time{}
+	z.completedWait(time.Minute, nil)
+	expect()
+	z.command(cmdMute)
+	z.command(cmdSoundBase + int(soundWait))
+	z.completedWait(time.Minute, nil)
+	expect()
+}
 func TestSoundPreviewAndDPI(t *testing.T) {
 	z := newStudio(t)
 	if os.Getenv("HSHELL_SNAPSHOT_DIR") != "" {

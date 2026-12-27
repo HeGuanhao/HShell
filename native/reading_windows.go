@@ -2,12 +2,12 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"strings"
 	"time"
 	"unicode"
 
 	"charm.land/cvt"
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/HeGuanhao/HShell/internal/transcript"
 	uv "github.com/charmbracelet/ultraviolet"
 )
@@ -55,7 +55,7 @@ func (a *desktop) toggleRecording() {
 				t.recording = nil
 			}
 			if err != nil {
-				a.toast("日志写入失败，已停止记录 · "+err.Error(), true)
+				a.problem(diag.Transcript, "日志写入失败，已停止记录 · "+err.Error())
 			}
 			a.invalidate()
 		})
@@ -68,7 +68,7 @@ func (a *desktop) appendOutput(t *sessionTab, b []byte) {
 		case r.chunks <- bytes.Clone(b):
 		default:
 			r.stop()
-			a.toast("日志写入跟不上终端输出，已停止记录。终端会话继续运行。", true)
+			a.problem(diag.Transcript, "日志写入跟不上终端输出，已停止记录。终端会话继续运行。")
 		}
 	}
 }
@@ -85,7 +85,7 @@ func (a *desktop) finishRecording() {
 
 func (a *desktop) readLog() {
 	if a.recording != nil {
-		a.toast("请先停止日志记录，等待写入完成", true)
+		a.problem(diag.Transcript, "请先停止日志记录，等待写入完成")
 		return
 	}
 	a.display(&popup{kind: "log", title: "最近的终端日志 · 仅本机可读", icon: "FileText", busy: true}, "terminal")
@@ -127,7 +127,7 @@ func (t *sessionTab) setKeywords(raw string) error {
 			continue
 		}
 		if len([]rune(v)) > 64 || len(terms) >= 8 || strings.IndexFunc(v, unicode.IsControl) >= 0 {
-			return errors.New("最多 8 个关键字，每个不超过 64 个字符")
+			return diag.New(diag.Input, "最多 8 个关键字，每个不超过 64 个字符")
 		}
 		var pattern terminalSearch
 		pattern.set(v, false)

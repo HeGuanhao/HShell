@@ -3,12 +3,12 @@ package remote
 import (
 	"bytes"
 	"context"
-	"errors"
-	"fmt"
 	"io"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/HeGuanhao/HShell/internal/diag"
 )
 
 // No user-supplied values enter this command. One SSH exec channel per
@@ -169,7 +169,7 @@ func parseSample(out string, now time.Time, prev *rawSample) (Stats, *rawSample,
 	st.Swap = mem["SwapTotal"]
 	st.SwapFree = mem["SwapFree"]
 	if raw.total <= 0 || st.Memory <= 0 {
-		return st, nil, errors.New("服务器未返回有效的 Linux 系统数据")
+		return st, nil, diag.New(diag.Monitor, "服务器未返回有效的 Linux 系统数据")
 	}
 	if prev != nil {
 		if ticks := raw.total - prev.total; ticks > 0 && raw.idle >= prev.idle {
@@ -189,7 +189,7 @@ func (m *Manager) Sample(id string) (Stats, error) {
 		return Stats{}, err
 	}
 	if !s.monitoring.CompareAndSwap(false, true) {
-		return Stats{}, errors.New("正在采样，请稍后重试")
+		return Stats{}, diag.New(diag.Monitor, "正在采样，请稍后重试")
 	}
 	type result struct {
 		stats Stats
@@ -202,7 +202,7 @@ func (m *Manager) Sample(id string) (Stats, error) {
 		var r result
 		defer func() {
 			if recover() != nil {
-				r = result{err: errors.New("无法解析系统数据")}
+				r = result{err: diag.New(diag.Monitor, "无法解析系统数据")}
 			}
 			s.monitoring.Store(false)
 			ch <- r
@@ -210,7 +210,7 @@ func (m *Manager) Sample(id string) (Stats, error) {
 		start := time.Now()
 		shell, err := s.client.NewSession()
 		if err != nil {
-			r = result{err: fmt.Errorf("监控通道不可用: %w", err)}
+			r = result{err: diag.Errorf(diag.Monitor, "监控通道不可用: %w", err)}
 			return
 		}
 		latency := time.Since(start).Milliseconds()
@@ -220,7 +220,7 @@ func (m *Manager) Sample(id string) (Stats, error) {
 		var out limitedOutput
 		shell.Stdout = &out
 		if err = shell.Run(probe); err != nil {
-			r = result{err: errors.New("监控需要 Linux /proc 和 SSH 命令权限")}
+			r = result{err: diag.New(diag.Monitor, "监控需要 Linux /proc 和 SSH 命令权限")}
 			return
 		}
 		st, raw, err := parseSample(out.String(), time.Now(), s.previous)
@@ -232,7 +232,7 @@ func (m *Manager) Sample(id string) (Stats, error) {
 	}()
 	select {
 	case <-ctx.Done():
-		return Stats{}, errors.New("监控采样超时或连接已断开")
+		return Stats{}, diag.New(diag.Monitor, "监控采样超时或连接已断开")
 	case r := <-ch:
 		return r.stats, r.err
 	}

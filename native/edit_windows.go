@@ -6,6 +6,7 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
 )
@@ -158,11 +159,11 @@ func (a *desktop) insertCommand(hwnd win.HWND, content string) {
 		return
 	}
 	if strings.IndexFunc(content, unicode.IsControl) >= 0 {
-		a.toast("命令栏只支持单行内容。多行请在终端内粘贴并确认。", true)
+		a.problem(diag.Input, "命令栏只支持单行内容。多行请在终端内粘贴并确认。")
 		return
 	}
 	if len(content) > 65536 {
-		a.toast("命令过长，请使用文件上传", true)
+		a.problem(diag.Input, "命令过长，请使用文件上传")
 		return
 	}
 	sendWide.Call(uintptr(hwnd), win.EM_REPLACESEL, 1, uintptr(unsafe.Pointer(wide(content))))

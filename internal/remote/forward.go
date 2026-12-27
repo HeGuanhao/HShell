@@ -2,7 +2,6 @@ package remote
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net"
 	"slices"
@@ -11,6 +10,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/HeGuanhao/HShell/internal/diag"
 )
 
 type Forward struct{ Local, Target string }
@@ -35,13 +36,13 @@ func (m *Manager) ForwardLocal(id string, local int, host string, port int) (For
 	if local < 0 || local > 65535 || port <= 0 || port > 65535 || host == "" || len(host) > 255 ||
 		strings.ContainsAny(host, "/@[]\\") || strings.IndexFunc(host, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 ||
 		strings.Contains(host, ":") && net.ParseIP(host) == nil {
-		return Forward{}, errors.New("请填写有效目标地址和端口，IPv6 地址不加方括号")
+		return Forward{}, diag.New(diag.Forward, "请填写有效目标地址和端口，IPv6 地址不加方括号")
 	}
 	f := &s.forward
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.listeners) >= 8 {
-		return Forward{}, errors.New("每个会话最多可同时转发 8 个端口")
+		return Forward{}, diag.New(diag.Forward, "每个会话最多可同时转发 8 个端口")
 	}
 	if s.ctx.Err() != nil {
 		return Forward{}, errClosed

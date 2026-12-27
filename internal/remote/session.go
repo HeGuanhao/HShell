@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/HeGuanhao/HShell/internal/profiles"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -22,10 +23,11 @@ import (
 )
 
 type Event struct {
-	ID         string `json:"id"`
-	Kind       string `json:"kind"`
-	Data       any    `json:"data"`
-	Unexpected bool   `json:"unexpected,omitempty"`
+	Code       diag.Code `json:"code,omitempty"`
+	ID         string    `json:"id"`
+	Kind       string    `json:"kind"`
+	Data       any       `json:"data"`
+	Unexpected bool      `json:"unexpected,omitempty"`
 }
 
 type HostCheck struct {
@@ -36,21 +38,23 @@ type HostCheck struct {
 }
 
 type Manager struct {
-	mu         sync.RWMutex
-	sessions   map[string]*session
-	closing    bool
-	wg         sync.WaitGroup
-	book       *profiles.Store
-	emit       func(Event)
-	slots      chan struct{}
-	handshakes chan struct{}
-	queue      transferPool
-	records    sync.Mutex
-	creating   map[string]bool     // filenames reserved before the first atomic save
-	recovered  map[string]Transfer // protected by records; always revalidate on resume
+	idleTimeout time.Duration
+	mu          sync.RWMutex
+	sessions    map[string]*session
+	closing     bool
+	wg          sync.WaitGroup
+	book        *profiles.Store
+	emit        func(Event)
+	slots       chan struct{}
+	handshakes  chan struct{}
+	queue       transferPool
+	records     sync.Mutex
+	creating    map[string]bool     // filenames reserved before the first atomic save
+	recovered   map[string]Transfer // protected by records; always revalidate on resume
 }
 
 type session struct {
+	idle        idleClock
 	id          string
 	profile     profiles.Profile
 	fingerprint string
@@ -79,13 +83,13 @@ type session struct {
 }
 
 var (
-	errClosed = errors.New("会话已断开")
+	errClosed = diag.New(diag.Disconnected, "会话已断开")
 	errStop   = errors.New("已手动断开")
-	errSecret = errors.New("需要私钥口令，请输入后重试")
+	errSecret = diag.New(diag.Secret, "需要私钥口令，请输入后重试")
 )
 
 func New(book *profiles.Store, emit func(Event)) *Manager {
-	return &Manager{book: book, emit: emit, sessions: make(map[string]*session), slots: make(chan struct{}, 3), handshakes: make(chan struct{}, 5)}
+	return &Manager{book: book, emit: emit, sessions: make(map[string]*session), slots: make(chan struct{}, MaxParallelTransfers), queue: transferPool{limit: DefaultParallelTransfers}, handshakes: make(chan struct{}, 5)}
 }
 
 func (m *Manager) Open(id, profileID, secret string, cols, rows int) error {
@@ -99,7 +103,7 @@ func (m *Manager) Open(id, profileID, secret string, cols, rows int) error {
 		return errClosed
 	}
 	if _, exists := m.sessions[id]; id == "" || len(id) > 128 || exists {
-		return errors.New("会话标识无效或已使用")
+		return diag.New(diag.SSH, "会话标识无效或已使用")
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	s := &session{id: id, profile: p, owner: m, ctx: ctx, cancel: cancel, answer: make(chan bool, 1),
@@ -140,7 +144,7 @@ func (m *Manager) Stop(id string) {
 // A network write can fail before shell.Wait observes the same disconnect.
 func (m *Manager) AbortInput(id string) {
 	if s := m.get(id); s != nil {
-		s.cancel(errors.New("SSH 输入已中断，请重新连接"))
+		s.cancel(diag.New(diag.Terminal, "SSH 输入已中断，请重新连接"))
 	}
 }
 
@@ -171,9 +175,10 @@ func (s *session) run(secret string, cols, rows int) {
 	defer s.owner.wg.Done()
 	defer func() {
 		if recover() != nil {
-			err = errors.New("此会话发生内部错误，请重新连接")
+			err = diag.New(diag.SSH, "此会话发生内部错误，请重新连接")
 		}
 		wasOnline := s.active.Swap(false)
+		s.setIdle(0)
 		if cause := context.Cause(s.ctx); cause != nil {
 			err = cause
 		}
@@ -187,7 +192,7 @@ func (s *session) run(secret string, cols, rows int) {
 			return
 		}
 		if errors.Is(err, errSecret) {
-			s.send("passphrase", err.Error())
+			s.owner.emit(Event{ID: s.id, Kind: "passphrase", Data: err.Error(), Code: diag.Secret})
 			return
 		}
 		if err == nil {
@@ -195,48 +200,59 @@ func (s *session) run(secret string, cols, rows int) {
 		} else {
 			var exit *ssh.ExitError
 			// Distinguish transport loss from user disconnect and shell exit.
-			lost := wasOnline && !errors.Is(err, errStop) && !errors.As(err, &exit)
-			s.owner.emit(Event{ID: s.id, Kind: "closed", Data: friendly(err), Unexpected: lost})
+			code, message := connectionProblem(err)
+			lost := wasOnline && code != diag.Idle && !errors.Is(err, errStop) && !errors.As(err, &exit)
+			s.owner.emit(Event{ID: s.id, Kind: "closed", Data: message, Code: code, Unexpected: lost})
 		}
 	}()
 	err = s.connect(secret, cols, rows)
 }
 
 func friendly(err error) string {
+	_, text := connectionProblem(err)
+	return text
+}
+
+func connectionProblem(err error) (diag.Code, string) {
 	msg := err.Error()
+	code := diag.Of(err, diag.SSH)
 	var missing *ssh.ExitMissingError
 	var exit *ssh.ExitError
 	switch {
-	case errors.As(err, &missing), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), strings.Contains(msg, "connection reset by peer"), strings.Contains(msg, "forcibly closed"):
-		return "SSH 连接意外中断，请检查网络后重新连接"
+	case errors.Is(err, errStop):
+		return "", msg
 	case errors.As(err, &exit):
-		return fmt.Sprintf("远程会话已结束，退出码 %d", exit.ExitStatus())
+		return "", fmt.Sprintf("远程会话已结束，退出码 %d", exit.ExitStatus())
+	case code == diag.Jump, code == diag.Fingerprint, code == diag.Challenge:
+		// Preserve the specific action and the host being verified.
+	case errors.As(err, &missing), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), code == diag.Disconnected, strings.Contains(msg, "connection reset by peer"), strings.Contains(msg, "forcibly closed"):
+		return diag.Disconnected, "SSH 连接意外中断，请检查网络后重新连接"
 	case strings.Contains(msg, "unable to authenticate"):
-		return "登录失败，请检查用户名、密码或私钥"
-	case strings.Contains(msg, "connection refused"), strings.Contains(msg, "actively refused"):
-		return "服务器拒绝连接，请检查 SSH 服务和端口"
-	case strings.Contains(msg, "i/o timeout"):
-		return "连接超时，请检查网络、服务器地址和端口"
-	case strings.Contains(msg, "no such host"), strings.Contains(msg, "No such host is known"):
-		return "无法解析该主机名，请检查地址或 DNS"
+		return diag.Auth, "登录失败，请检查用户名、密码或私钥"
+	case code == diag.Refused, strings.Contains(msg, "connection refused"), strings.Contains(msg, "actively refused"):
+		return diag.Refused, "服务器拒绝连接，请检查 SSH 服务和端口"
+	case code == diag.Timeout, strings.Contains(msg, "i/o timeout"):
+		return diag.Timeout, "连接超时，请检查网络、服务器地址和端口"
+	case code == diag.DNS, strings.Contains(msg, "no such host"), strings.Contains(msg, "No such host is known"):
+		return diag.DNS, "无法解析该主机名，请检查地址或 DNS"
 	case strings.Contains(msg, "no common algorithm"):
-		return "服务器和客户端没有共同支持的 SSH 算法，请检查服务端配置"
+		return diag.Algorithm, "服务器和客户端没有共同支持的 SSH 算法，请检查服务端配置"
 	}
 	if len(msg) > 1024 {
-		return msg[:1024] + "…"
+		msg = strings.ToValidUTF8(msg[:1024], "") + "…"
 	}
-	return msg
+	return code, msg
 }
 
 func privateKey(p profiles.Profile, secret string) ([]ssh.AuthMethod, error) {
 	f, err := os.Open(p.KeyPath)
 	if err != nil {
-		return nil, fmt.Errorf("无法读取私钥: %w", err)
+		return nil, diag.Errorf(diag.Key, "无法读取私钥: %w", err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
-		return nil, errors.New("私钥文件无效或超过 1 MiB")
+		return nil, diag.New(diag.Key, "私钥文件无效或超过 1 MiB")
 	}
 	key, err := io.ReadAll(io.LimitReader(f, 1<<20))
 	if err != nil {
@@ -252,7 +268,7 @@ func privateKey(p profiles.Profile, secret string) ([]ssh.AuthMethod, error) {
 		signer, err = ssh.ParsePrivateKeyWithPassphrase(key, []byte(secret))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("私钥格式或口令有误: %w", err)
+		return nil, diag.Errorf(diag.Key, "私钥格式或口令有误: %w", err)
 	}
 	return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil
 }
@@ -275,10 +291,10 @@ func (s *session) checkHost(conn net.Conn, p profiles.Profile, key ssh.PublicKey
 	case <-s.ctx.Done():
 		return context.Cause(s.ctx)
 	case <-time.After(2 * time.Minute):
-		return errors.New("等待确认主机指纹超时")
+		return diag.New(diag.Fingerprint, "等待确认主机指纹超时")
 	case accepted := <-s.answer:
 		if !accepted {
-			return errors.New("未信任主机指纹，已中止连接")
+			return diag.New(diag.Fingerprint, "未信任主机指纹，已中止连接")
 		}
 		if err := s.owner.book.Trust(addr, old, fp); err != nil {
 			return err
@@ -290,7 +306,7 @@ func (s *session) checkHost(conn net.Conn, p profiles.Profile, key ssh.PublicKey
 func (m *Manager) Answer(id string, accept bool) error {
 	s := m.get(id)
 	if s == nil || !s.pending.CompareAndSwap(true, false) {
-		return errors.New("指纹确认已失效")
+		return diag.New(diag.Fingerprint, "指纹确认已失效")
 	}
 	s.answer <- accept
 	return nil
@@ -313,7 +329,7 @@ func (s *session) connect(secret string, cols, rows int) error {
 	defer closeRoute()
 	shell, err := s.client.NewSession()
 	if err != nil {
-		return fmt.Errorf("无法建立 SSH 通道: %w", err)
+		return diag.Errorf(diag.Shell, "无法建立 SSH 通道: %w", err)
 	}
 	s.shell = shell
 	s.stdin, err = shell.StdinPipe()
@@ -334,17 +350,20 @@ func (s *session) connect(secret string, cols, rows int) error {
 	}
 	if err = shell.RequestPty("xterm-256color", dimension(rows, 1000), dimension(cols, 2000),
 		ssh.TerminalModes{ssh.ECHO: 1, ssh.TTY_OP_ISPEED: 38400, ssh.TTY_OP_OSPEED: 38400}); err != nil {
-		return fmt.Errorf("服务器无法分配伪终端: %w", err)
+		return diag.Errorf(diag.Shell, "服务器无法分配伪终端: %w", err)
 	}
 	if err = shell.Shell(); err != nil {
-		return fmt.Errorf("无法启动远程 Shell: %w", err)
+		return diag.Errorf(diag.Shell, "无法启动远程 Shell: %w", err)
 	}
 	if err = conn.SetDeadline(time.Time{}); err != nil {
 		return err
 	}
 	release()
 	s.owner.book.RecordUse(p, func(e error) { s.send("warning", "无法更新最近连接时间: "+e.Error()) })
+	s.owner.mu.RLock()
 	s.active.Store(true)
+	s.setIdle(s.owner.idleTimeout)
+	s.owner.mu.RUnlock()
 	s.send("ready", p.Address())
 	go s.keepAlive()
 	go s.pump()
@@ -366,11 +385,11 @@ func (s *session) keepAlive() {
 		case <-s.ctx.Done():
 			return
 		case <-tick.C:
-			timer := time.AfterFunc(12*time.Second, func() { s.cancel(errors.New("服务器长时间未响应，请重新连接")) })
+			timer := time.AfterFunc(12*time.Second, func() { s.cancel(diag.New(diag.Timeout, "服务器长时间未响应，请重新连接")) })
 			_, _, err := s.client.SendRequest("keepalive@openssh.com", true, nil)
 			timer.Stop()
 			if err != nil {
-				s.cancel(errors.New("SSH 连接已断开，请重新连接"))
+				s.cancel(diag.New(diag.Disconnected, "SSH 连接已断开，请重新连接"))
 				return
 			}
 		}
@@ -403,7 +422,7 @@ func (s *session) pump() {
 	defer close(s.drained)
 	defer func() {
 		if recover() != nil {
-			s.cancel(errors.New("终端输出中断，请重新连接"))
+			s.cancel(diag.New(diag.Terminal, "终端输出中断，请重新连接"))
 		}
 	}()
 	timer := time.NewTimer(time.Hour)
@@ -468,7 +487,7 @@ func (m *Manager) Input(id, data string) error {
 		return err
 	}
 	if len(data) > 256*1024 {
-		return errors.New("单次输入过大，请分段粘贴")
+		return diag.New(diag.Terminal, "单次输入过大，请分段粘贴")
 	}
 	if s.profile.Encoding == "gb18030" {
 		data, err = simplifiedchinese.GB18030.NewEncoder().String(data)
@@ -489,7 +508,7 @@ func (m *Manager) Binary(id string, data []byte) error {
 		return err
 	}
 	if len(data) > 4096 {
-		return errors.New("终端控制序列过长")
+		return diag.New(diag.Terminal, "终端控制序列过长")
 	}
 	s.inputMu.Lock()
 	defer s.inputMu.Unlock()

@@ -1,9 +1,10 @@
 package main
 
 import (
-	"errors"
 	"strconv"
 	"strings"
+
+	"github.com/HeGuanhao/HShell/internal/diag"
 )
 
 func (a *desktop) forwardMenu() {
@@ -34,12 +35,12 @@ func (a *desktop) forwardMenu() {
 
 func (a *desktop) addForward(t *sessionTab) error {
 	if a.active != t || !t.online() {
-		return errors.New("当前连接已失效")
+		return diag.New(diag.Disconnected, "当前连接已失效")
 	}
 	local, e1 := strconv.Atoi(strings.TrimSpace(a.value("name")))
 	port, e2 := strconv.Atoi(strings.TrimSpace(a.value("port")))
 	if e1 != nil || e2 != nil {
-		return errors.New("请填写数字端口")
+		return diag.New(diag.Port, "请填写数字端口")
 	}
 	rule, err := a.remote.ForwardLocal(t.id, local, a.value("host"), port)
 	if err != nil {

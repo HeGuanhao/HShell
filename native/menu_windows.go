@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"unsafe"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -80,6 +81,12 @@ const (
 	cmdColorKeywords
 	cmdSounds
 	cmdMute
+	cmdDataDirectory
+	cmdErrorGuide
+	cmdIdle
+	cmdParallel
+	cmdDeleteTree
+	cmdDirectories
 )
 
 const cmdSoundBase = 2600
@@ -103,7 +110,7 @@ type group struct {
 
 var groups = []group{
 	{"连接(&C)", []entry{{cmdNew, "新建连接…\tCtrl+Shift+N"}, {cmdManager, "连接管理…\tCtrl+Shift+O"}, {cmdEdit, "编辑当前连接…"}, {}, {cmdSettings, "偏好设置…"}, {}, {cmdHide, "收进系统托盘"}, {cmdQuit, "退出 HShell\tAlt+F4"}}},
-	{"会话(&S)", []entry{{cmdClone, "在新标签打开相同连接"}, {cmdDisconnect, "断开连接"}, {cmdReconnect, "重连"}, {cmdReconnectAll, "重连所有…"}, {}, {cmdNext, "下一个标签\tCtrl+Tab"}, {cmdPrevious, "上一个标签\tCtrl+Shift+Tab"}, {cmdCloseTab, "关闭当前标签\tCtrl+Shift+W"}}},
+	{"会话(&S)", []entry{{cmdClone, "在新标签打开相同连接"}, {cmdDisconnect, "断开连接"}, {cmdReconnect, "重连"}, {cmdReconnectAll, "重连所有…"}, {cmdIdle, "空闲断开"}, {}, {cmdNext, "下一个标签\tCtrl+Tab"}, {cmdPrevious, "上一个标签\tCtrl+Shift+Tab"}, {cmdCloseTab, "关闭当前标签\tCtrl+Shift+W"}}},
 	{"编辑(&E)", []entry{{cmdCopy, "复制选区\tCtrl+Shift+C"}, {cmdPasteSelected, "粘贴选区\t右键"}, {cmdSelectionToCommand, "将选区放入命令栏"}, {cmdPaste, "粘贴剪贴板\tCtrl+V"}, {cmdSelectScreen, "选择当前屏幕"}, {cmdCopyOnSelect, "拖选即复制"}, {}, {cmdFind, "查找终端内容…\tCtrl+Shift+F"}, {cmdFocus, "聚焦命令栏\tCtrl+Shift+L"}, {cmdClear, "清除滚动历史"}}},
 	{"视图(&V)", []entry{{cmdSidebar, "监控侧栏"}, {cmdFiles, "文件面板"}, {cmdNumbers, "显示行号"}, {cmdBottom, "回到最新输出"}, {}, {cmdOnePane, "单窗口"}, {cmdTwoPane, "左右分屏"}, {cmdFourPane, "四分屏"}, {}, {cmdZoomIn, "放大终端字号\tCtrl++"}, {cmdZoomOut, "缩小终端字号\tCtrl+-"}, {cmdZoomReset, "还原终端字号\tCtrl+0"}}},
 	{"外观(&A)", []entry{
@@ -112,9 +119,9 @@ var groups = []group{
 	}},
 	{"文件(&F)", []entry{
 		{cmdPreviewFile, "预览文件\tF3"}, {cmdEditFile, "编辑文件…\tF4"}, {cmdFileProperties, "属性…"}, {},
-		{cmdUpload, "上传文件…"}, {cmdDownload, "下载所选文件…"}, {cmdArchive, "打包传输为 ZIP…"}, {cmdTransfers, "传输队列"}, {},
-		{cmdNewFile, "新建文件…"}, {cmdMakeDir, "新建文件夹…"}, {cmdRenameFile, "重命名…\tF2"}, {cmdFileMode, "文件权限…"}, {cmdDeleteFile, "删除文件或空文件夹…\tDel"}, {},
-		{cmdRefresh, "刷新远程目录\tF5"}, {cmdCopyPath, "复制当前目录路径"}, {cmdFileSort, "排序方式…"}, {cmdTree, "目录树"}, {cmdHidden, "显示隐藏文件"},
+		{cmdUpload, "上传文件…"}, {cmdDownload, "下载所选文件…"}, {cmdArchive, "打包传输为 ZIP…"}, {cmdTransfers, "传输队列"}, {cmdParallel, "并发传输数"}, {},
+		{cmdNewFile, "新建文件…"}, {cmdMakeDir, "新建文件夹…"}, {cmdRenameFile, "重命名…\tF2"}, {cmdFileMode, "文件权限…"}, {cmdDeleteFile, "永久删除文件或空目录\tDel"}, {}, {cmdDeleteTree, "在服务器上永久删除整个目录（含内容）"}, {},
+		{cmdRefresh, "刷新远程目录\tF5"}, {cmdDirectories, "常用目录与最近浏览…"}, {cmdCopyPath, "复制当前目录路径"}, {cmdFileSort, "排序方式…"}, {cmdTree, "目录树"}, {cmdHidden, "显示隐藏文件"},
 	}},
 	{"工具(&T)", []entry{
 		{cmdFavorites, "快捷命令与模板…\tCtrl+Shift+K"}, {cmdWorkspaces, "工作区…"}, {},
@@ -122,7 +129,7 @@ var groups = []group{
 		{cmdForward, "本地端口转发…"}, {}, {cmdKeywords, "关键字高亮…"}, {cmdRecording, "记录当前终端输出"}, {cmdReadLog, "查看最近日志…"},
 	}},
 	soundMenu(),
-	{"帮助(&H)", []entry{{cmdShortcuts, "快捷操作"}, {cmdNotices, "第三方许可"}, {cmdTaskManager, "打开任务管理器\tCtrl+Shift+Esc"}, {}, {cmdReleaseNotes, "版本日志…"}, {cmdUpdate, "检查更新…"}, {cmdAbout, "关于 HShell"}}},
+	{"帮助(&H)", []entry{{cmdShortcuts, "快捷操作"}, {cmdErrorGuide, "错误码查询…"}, {cmdNotices, "第三方许可"}, {cmdDataDirectory, "打开数据目录"}, {cmdTaskManager, "打开任务管理器\tCtrl+Shift+Esc"}, {}, {cmdReleaseNotes, "版本日志…"}, {cmdUpdate, "检查更新…"}, {cmdAbout, "关于 HShell"}}},
 }
 var appendItem = user.NewProc("AppendMenuW")
 var checkItem = user.NewProc("CheckMenuItem")
@@ -153,6 +160,12 @@ func (a *desktop) installMenu() {
 			return
 		}
 		for _, item := range g.items {
+			if options := limitOptions(item.id); len(options) > 0 {
+				if !a.appendLimits(sub, item, options) {
+					return
+				}
+				continue
+			}
 			flags := uintptr(0)
 			if item.id == 0 {
 				flags = menuSeparator
@@ -248,14 +261,17 @@ func (a *desktop) canRun(id int) bool {
 	case cmdFileProperties, cmdRenameFile:
 		_, ok := a.currentFile()
 		return path && ok && !a.files.tasks && !a.prefs.Folded
-	case cmdUpload, cmdMakeDir, cmdNewFile, cmdFileSort, cmdCopyPath:
+	case cmdUpload, cmdMakeDir, cmdNewFile, cmdFileSort, cmdCopyPath, cmdDirectories:
 		return path
+	case cmdDeleteTree:
+		e, ok := a.selectedTarget()
+		return ok && !t.deleting && e.CanDeleteTree(a.files.list.Path)
 	case cmdDeleteFile, cmdFileMode, cmdArchive:
 		_, ok := a.selectedTarget()
-		return ok
+		return ok && (id != cmdDeleteFile || !t.deleting)
 	case cmdDownload:
 		e, ok := a.currentFile()
-		return path && ok && e.Kind != "dir" && e.Kind != "special"
+		return path && (len(a.files.multi) > 1 || ok && e.Kind != "dir" && e.Kind != "special")
 	case cmdRefresh:
 		return t.online() && !a.files.loading
 	case cmdHide:
@@ -265,6 +281,12 @@ func (a *desktop) canRun(id int) bool {
 }
 
 func (a *desktop) checked(id int) bool {
+	if n := parallelValue(id); n > 0 {
+		return a.prefs.TransferLimit == n
+	}
+	if n, ok := a.limitValue(id); ok {
+		return n == a.prefs.IdleMinutes
+	}
 	if c := menuCue(id); c != noSound {
 		return *a.prefs.Sound.flag(c)
 	}
@@ -308,7 +330,11 @@ func (a *desktop) refreshMenu(sub win.HMENU, index int) {
 		return
 	}
 	a.mouseLeave()
-	for _, item := range groups[index].items {
+	for pos, item := range groups[index].items {
+		if options := limitOptions(item.id); len(options) > 0 {
+			a.refreshLimits(win.GetSubMenu(sub, int32(pos)), options)
+			continue
+		}
 		if item.id == 0 {
 			continue
 		}
@@ -356,6 +382,17 @@ func (a *desktop) command(id int) {
 		return
 	}
 	a.dismissTabMenu()
+	if n := parallelValue(id); n > 0 {
+		a.prefs.TransferLimit = n
+		a.remote.SetTransferLimit(n)
+		a.prefsChanged()
+		a.toast("并发传输已设为 "+strconv.Itoa(n)+" 个文件，正在传输的任务会继续", false)
+		return
+	}
+	if n, ok := a.limitValue(id); ok {
+		a.applyIdle(n)
+		return
+	}
 	if c := menuCue(id); c != noSound {
 		p := a.prefs.Sound
 		flag := p.flag(c)
@@ -471,7 +508,9 @@ func (a *desktop) command(id int) {
 	case cmdUpload:
 		a.upload(nil)
 	case cmdDownload:
-		if e, ok := a.currentFile(); ok {
+		if len(a.files.multi) > 1 {
+			a.downloadGroup()
+		} else if e, ok := a.currentFile(); ok {
 			a.download(e)
 		}
 	case cmdFileSort:
@@ -495,6 +534,10 @@ func (a *desktop) command(id int) {
 		}
 	case cmdDeleteFile:
 		a.requestDeleteFile()
+	case cmdDeleteTree:
+		a.requestDeleteTree()
+	case cmdDirectories:
+		a.directoryMenu()
 	case cmdMakeDir:
 		a.fileName("")
 	case cmdRefresh:
@@ -520,6 +563,10 @@ func (a *desktop) command(id int) {
 		a.display(&popup{kind: "notices", title: "第三方许可", icon: "FileText"}, "notices")
 	case cmdReleaseNotes:
 		a.releaseHistory()
+	case cmdErrorGuide:
+		a.errorGuide()
+	case cmdDataDirectory:
+		a.openDataDirectory()
 	case cmdTaskManager:
 		a.openTaskManager()
 	case cmdAbout:

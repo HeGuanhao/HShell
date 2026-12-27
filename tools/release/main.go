@@ -26,14 +26,15 @@ func main() {
 
 func run() error {
 	initKey := flag.Bool("init", false, "create an encrypted release key once and print only its public half")
-	dir := flag.String("dir", "build/bin", "folder containing HShell.exe")
-	ver := flag.String("version", "", "release version, such as 1.1.0")
+	dir := flag.String("dir", "build/release", "directory containing the MSI")
+	ver := flag.String("version", "", "release version, such as 1.4.0")
 	flag.Parse()
 	base, err := os.UserCacheDir()
 	if err != nil {
 		return err
 	}
-	keyPath := filepath.Join(base, "HShell-Publisher", "release-key.dpapi")
+	// MSI and the previous raw-EXE protocol never share signing keys.
+	keyPath := filepath.Join(base, "HShell-Publisher", "msi-release-key.dpapi")
 	var seed []byte
 	if *initKey {
 		if _, err = os.Lstat(keyPath); errors.Is(err, os.ErrNotExist) {
@@ -87,6 +88,13 @@ func run() error {
 		return err
 	}
 	if err = os.WriteFile(filepath.Join(*dir, update.ManifestFile), append(data, '\n'), 0644); err != nil {
+		return err
+	}
+	comment, err := m.ReleaseMarker()
+	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(filepath.Join(*dir, "msi-marker.txt"), []byte(comment+"\n"), 0644); err != nil {
 		return err
 	}
 	return os.WriteFile(filepath.Join(*dir, "SHA256SUMS.txt"), []byte(hash+"  "+update.Asset+"\n"), 0644)

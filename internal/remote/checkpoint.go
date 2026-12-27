@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -12,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/HeGuanhao/HShell/internal/profiles"
 )
 
@@ -83,7 +83,7 @@ func (c *checkpoint) task() Transfer {
 
 func (m *Manager) readRecord(id string) (*checkpoint, error) {
 	if !validJobID(id) {
-		return nil, errors.New("无效的断点编号")
+		return nil, diag.New(diag.Checkpoint, "无效的断点编号")
 	}
 	var c checkpoint
 	file := m.recordPath(id)
@@ -92,11 +92,11 @@ func (m *Manager) readRecord(id string) (*checkpoint, error) {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() || info.Size() > 128<<10 {
-		return nil, errors.New("断点文件无效")
+		return nil, diag.New(diag.Checkpoint, "断点文件无效")
 	}
 	legacy, err := profiles.ReadConfig(file, &c)
 	if err != nil || legacy || !c.valid(id) {
-		return nil, errors.New("断点数据无效或无法解密，已保留文件")
+		return nil, diag.New(diag.Checkpoint, "断点数据无效或无法解密，已保留文件")
 	}
 	return &c, nil
 }
@@ -110,7 +110,7 @@ func (s *session) loadCheckpoint(t Transfer) (*checkpoint, error) {
 		return nil, err
 	}
 	if c.Owner != s.identity() || c.Local != t.Local || c.Remote != t.Remote || c.Direction != t.Direction {
-		return nil, errors.New("主机身份或文件路径变化，已阻止恢复")
+		return nil, diag.New(diag.Owner, "主机身份或文件路径变化，已阻止恢复")
 	}
 	return c, nil
 }
@@ -175,7 +175,7 @@ const maxCheckpoints = 256
 
 // reserveRecord counts a new record once, even in the gap between the
 // atomic rename and releasing the reservation. Each job owns a different
-// file, so DPAPI and disk flushes need not serialize all three workers.
+// file, so DPAPI and disk flushes need not serialize the workers.
 func (m *Manager) reserveRecord(name string) error {
 	m.records.Lock()
 	defer m.records.Unlock()
@@ -186,20 +186,20 @@ func (m *Manager) reserveRecord(name string) error {
 	used := len(m.creating)
 	for _, e := range entries {
 		if strings.EqualFold(e.Name(), name) {
-			return errors.New("断点编号已存在，原记录未修改")
+			return diag.New(diag.Checkpoint, "断点编号已存在，原记录未修改")
 		}
 		if !m.creating[e.Name()] && strings.HasSuffix(e.Name(), ".json") {
 			used++
 		}
 	}
 	if used >= maxCheckpoints {
-		return errors.New("未完成传输已达上限，请清理旧断点")
+		return diag.New(diag.Limit, "未完成传输已达上限，请清理旧断点")
 	}
 	if m.creating == nil {
 		m.creating = make(map[string]bool)
 	}
 	if m.creating[name] {
-		return errors.New("断点正在创建")
+		return diag.New(diag.Busy, "断点正在创建")
 	}
 	m.creating[name] = true
 	return nil
@@ -208,7 +208,7 @@ func (m *Manager) reserveRecord(name string) error {
 func (j *job) saveRecord() error {
 	c := j.record
 	if c == nil || !c.valid(j.ID) {
-		return errors.New("断点记录无效")
+		return diag.New(diag.Checkpoint, "断点记录无效")
 	}
 	m := j.s.owner
 	file := m.recordPath(c.ID)
@@ -227,7 +227,7 @@ func (j *job) saveRecord() error {
 		m.records.Unlock()
 	}()
 	if err := profiles.WriteConfig(file, c); err != nil {
-		return fmt.Errorf("加密保存断点失败: %w", err)
+		return diag.Errorf(diag.Checkpoint, "加密保存断点失败: %w", err)
 	}
 	j.Persisted = true
 	return nil
@@ -254,12 +254,12 @@ func (j *job) cleanup() error {
 	c := j.record
 	if c == nil {
 		if j.Persisted {
-			return errors.New("无法确认断点所有权")
+			return diag.New(diag.Owner, "无法确认断点所有权")
 		}
 		return nil
 	}
 	if c.Owner != j.s.identity() || !c.valid(j.ID) {
-		return errors.New("断点与当前连接不匹配")
+		return diag.New(diag.Owner, "断点与当前连接不匹配")
 	}
 	// Persist the user's cancellation intent before remote I/O. A failed
 	// cleanup must not turn into a resumed upload after the next restart.
@@ -274,7 +274,7 @@ func (j *job) cleanup() error {
 		st, err := os.Lstat(tmp)
 		if err == nil {
 			if !st.Mode().IsRegular() {
-				return errors.New("临时文件类型发生变化")
+				return diag.New(diag.Checksum, "临时文件类型发生变化")
 			}
 			err = os.Remove(tmp)
 		}
@@ -295,7 +295,7 @@ func (j *job) cleanup() error {
 		st, err := fc.Lstat(tmp)
 		if err == nil {
 			if !st.Mode().IsRegular() {
-				return errors.New("临时文件类型发生变化")
+				return diag.New(diag.Checksum, "临时文件类型发生变化")
 			}
 			err = fc.Remove(tmp)
 		}

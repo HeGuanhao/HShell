@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"compress/flate"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/pkg/sftp"
 )
 
@@ -19,7 +19,7 @@ import (
 // remote scratch archive or uncompressed local mirror is needed.
 func (m *Manager) Archive(id, dir string, e Entry, local string) error {
 	if !e.SafeTarget(dir) || !filepath.IsAbs(local) {
-		return errors.New("请选择普通文件或文件夹，以及本地 ZIP 路径")
+		return diag.New(diag.FilePath, "请选择普通文件或文件夹，以及本地 ZIP 路径")
 	}
 	return m.enqueue(id, Transfer{Direction: "archive", Name: e.Name + ".zip", Remote: path.Join(dir, e.Name), Local: local, source: e})
 }
@@ -88,11 +88,11 @@ func (z *zipTransfer) add(remote, rel string, depth int) error {
 	z.count++
 	z.pathBytes += len(rel)
 	if depth > 48 || z.count > 10000 || z.pathBytes > 4<<20 || len(rel) > 4096 {
-		return errors.New("文件夹过大或层级过深，请分批打包")
+		return diag.New(diag.Archive, "文件夹过大或层级过深，请分批打包")
 	}
 	key := strings.ToLower(rel)
 	if !archiveNameOK(path.Base(rel)) || z.seen[key] {
-		return errors.New("有文件名无法在 Windows 中安全解压，或名称仅大小写不同")
+		return diag.New(diag.Archive, "有文件名无法在 Windows 中安全解压，或名称仅大小写不同")
 	}
 	z.seen[key] = true
 	info, err := z.client.Lstat(remote)
@@ -104,7 +104,7 @@ func (z *zipTransfer) add(remote, rel string, depth int) error {
 		return nil
 	}
 	if err = verifyCanonicalPath(ctx, z.client, remote); err != nil {
-		return errors.New("打包路径已变化，已停止")
+		return diag.New(diag.Stale, "打包路径已变化，已停止")
 	}
 	header, err := zip.FileInfoHeader(info)
 	if err != nil {
@@ -122,7 +122,7 @@ func (z *zipTransfer) add(remote, rel string, depth int) error {
 		}
 		for _, child := range children {
 			if !validName(child.Name()) {
-				return errors.New("无效的远程文件名")
+				return diag.New(diag.FilePath, "无效的远程文件名")
 			}
 			if !child.IsDir() && !child.Mode().IsRegular() {
 				z.skipped++
@@ -141,7 +141,7 @@ func (z *zipTransfer) add(remote, rel string, depth int) error {
 	defer f.Close()
 	actual, err := f.Stat()
 	if err != nil || !actual.Mode().IsRegular() || actual.Size() < 0 || actual.Size() != info.Size() {
-		return errors.New("打包时源文件已改变")
+		return diag.New(diag.Stale, "打包时源文件已改变")
 	}
 	header.Method = zip.Deflate
 	w, err := z.zw.CreateHeader(header)
@@ -154,11 +154,11 @@ func (z *zipTransfer) add(remote, rel string, depth int) error {
 		return err
 	}
 	if n != actual.Size() {
-		return errors.New("打包时文件读取不完整")
+		return diag.New(diag.Archive, "打包时文件读取不完整")
 	}
 	after, err := f.Stat()
 	if err != nil || after.Size() != actual.Size() || !after.ModTime().Equal(actual.ModTime()) {
-		return errors.New("打包时文件已变化，请重试")
+		return diag.New(diag.Stale, "打包时文件已变化，请重试")
 	}
 	return ctx.Err()
 }

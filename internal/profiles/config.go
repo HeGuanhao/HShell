@@ -2,12 +2,13 @@ package profiles
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/HeGuanhao/HShell/internal/diag"
 )
 
 // Only the format version and an opaque user-bound Windows DPAPI blob are
@@ -36,7 +37,7 @@ func ReadConfig(file string, dst any) (legacy bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	bad := fmt.Errorf("配置格式无效，已保留原文件 %s", file)
+	bad := diag.Errorf(diag.Format, "配置格式无效，已保留原文件 %s", file)
 	var env envelope
 	if len(b) > maxConfig || json.Unmarshal(b, &env) != nil {
 		return false, bad
@@ -47,7 +48,7 @@ func ReadConfig(file string, dst any) (legacy bool, err error) {
 		}
 		plain, e := unprotect(env.Protected)
 		if e != nil {
-			return false, fmt.Errorf("无法用当前 Windows 账户解密配置，已保留原文件 %s", file)
+			return false, diag.Errorf(diag.Decrypt, "无法用当前 Windows 账户解密配置，已保留原文件 %s", file)
 		}
 		defer clear(plain)
 		data, ok := bytes.CutPrefix(plain, prefix(file))
@@ -74,20 +75,22 @@ func WriteConfig(file string, data any) error {
 	defer clear(plain)
 	blob, err := protect(plain)
 	if err != nil {
-		return fmt.Errorf("Windows 无法加密配置: %w", err)
+		return diag.Errorf(diag.Protect, "Windows 无法加密配置: %w", err)
 	}
 	b, err := json.Marshal(envelope{Version: 2, Protected: blob})
 	if err != nil {
 		return err
 	}
 	if len(b) > maxConfig {
-		return errors.New("配置大小超过 32 MiB")
+		return diag.New(diag.ConfigLimit, "配置大小超过 32 MiB")
 	}
 	dir := filepath.Dir(file)
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".hshell-config-*")
+	// The uninstaller only recognizes this exact private name pattern if
+	// an interruption leaves a staged encrypted envelope on disk.
+	f, err := os.OpenFile(filepath.Join(dir, ".hshell-"+rand.Text()+".tmp"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}

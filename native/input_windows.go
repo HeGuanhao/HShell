@@ -41,6 +41,14 @@ func (a *desktop) cycleTab(back bool) {
 	}
 }
 func (a *desktop) focusCycle(key string, back bool) {
+	if a.modal != nil && a.modal.kind == "errors" {
+		if key == "lookup" {
+			a.focus("notices")
+		} else {
+			a.focus("lookup")
+		}
+		return
+	}
 	list := []string{"quick", "query", "command", "filter", "path", "lookup", "name", "host", "port", "user", "key", "secret", "group", "dir", "filename"}
 	idx := slices.Index(list, key)
 	for range len(list) {
@@ -75,6 +83,9 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 	}
 	ctrl, shift, alt := m&cvt.ModCtrl != 0, m&cvt.ModShift != 0, m&cvt.ModAlt != 0
 	name := a.fieldKey(hwnd)
+	if t := a.active; t.online() && a.remote != nil && (a.modal == nil || a.modal.kind == "document") {
+		a.remote.Activity(t.id)
+	}
 	if alt && !ctrl && (k == win.VK_F4 || strings.ContainsRune("CSEVAFTNH", rune(k))) {
 		return false
 	}
@@ -229,6 +240,11 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 	if a.fileFocus && t.online() {
 		entry, ok := a.currentFile()
 		switch k {
+		case 'A':
+			if !ctrl || shift || alt {
+				return false
+			}
+			a.selectAllFiles()
 		case win.VK_F5:
 			a.reloadFiles()
 		case win.VK_DELETE:
@@ -255,12 +271,31 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 				a.fileName(entry.Name)
 			}
 		case win.VK_RETURN:
+			if len(a.files.multi) > 1 {
+				if !ctrl && !shift && !alt {
+					a.downloadGroup()
+				}
+				return true
+			}
+			if ctrl && !shift && !alt {
+				if ok && entry.SafeTarget(a.files.list.Path) {
+					a.insertPath(path.Join(a.files.list.Path, entry.Name))
+				} else if !ok {
+					a.insertPath(a.files.list.Path)
+				}
+				return true
+			}
 			if ok {
 				a.openFile(entry)
 			}
 		case win.VK_BACK:
 			a.fileUp()
 		case win.VK_ESCAPE:
+			if len(a.files.multi) > 1 {
+				a.files.clearPicked()
+				a.invalidate()
+				return true
+			}
 			a.fileFocus = false
 		case win.VK_UP, win.VK_DOWN:
 			f := &a.files
@@ -268,13 +303,16 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 				return true
 			}
 			idx := slices.IndexFunc(f.shown, func(i int) bool { return f.list.Entries[i].Name == f.selected })
+			if f.cursor > 0 {
+				idx = f.cursor - 1
+			}
 			if k == win.VK_DOWN {
 				idx++
 			} else {
 				idx--
 			}
 			idx = clamp(idx, 0, len(f.shown)-1)
-			f.selected = f.list.Entries[f.shown[idx]].Name
+			a.selectFileRow(idx, ctrl && shift, shift)
 			rows := max(1, (a.loc.table.h-28)/29)
 			f.scroll = clamp(f.scroll, idx-rows+1, idx)
 			a.invalidate()
@@ -345,6 +383,19 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 		code = rune(k - 'A' + 'a')
 	}
 	if code != 0 {
+		if !t.term.IsAltScreen() {
+			switch {
+			case k == win.VK_RETURN || ctrl && (k == 'J' || k == 'M'):
+				if !a.allowCommand(t, "", "发送回车", false) {
+					return true
+				}
+				t.pending.Clear()
+			case k == win.VK_BACK && !ctrl && !alt:
+				t.pending.Backspace()
+			case ctrl && (k == 'C' || k == 'U') || k == win.VK_UP || k == win.VK_DOWN:
+				t.pending.Clear()
+			}
+		}
 		t.clearSelection()
 		t.term.SetScrollOffset(0)
 		t.term.SendKey(cvt.KeyPressEvent{Code: code, Mod: m})
@@ -367,6 +418,13 @@ func (a *desktop) character(u uint16) {
 	}
 	a.surrogate = 0
 	t := a.active
+	a.remote.Activity(t.id)
+	if !t.term.IsAltScreen() {
+		if (r == '\r' || r == '\n') && !a.allowCommand(t, "", "发送回车", false) {
+			return
+		}
+		t.pending.Add(string(r))
+	}
 	t.clearSelection()
 	t.term.SetScrollOffset(0)
 	t.term.SendText(string(r))
@@ -381,6 +439,9 @@ func (a *desktop) pointer(msg uint32, x, y int) {
 	z := a.hit(x, y)
 	t := a.active
 	inTerminal := !onMenu && a.modal == nil && t != nil && t.term != nil && a.loc.term.in(x, y) && y < a.loc.term.bottom()-44
+	if t.online() && msg != win.WM_MOUSEMOVE && (inTerminal || a.loc.table.in(x, y)) {
+		a.remote.Activity(t.id)
+	}
 	id := ""
 	if z != nil {
 		id = z.id
@@ -504,8 +565,8 @@ func (a *desktop) pointer(msg uint32, x, y int) {
 	a.down = id
 	if a.modal == nil {
 		a.fileFocus = a.loc.table.in(x, y) || a.loc.tree.in(x, y)
-		if a.loc.tree.in(x, y) && a.files.selected != "" {
-			a.files.selected = ""
+		if a.loc.tree.in(x, y) && (a.files.selected != "" || len(a.files.multi) > 1) {
+			a.files.clearPicked()
 			a.invalidate()
 		}
 	}
@@ -603,6 +664,7 @@ func (a *desktop) wheel(x, y, delta int) {
 				btn = cvt.MouseWheelDown
 			}
 			pt := a.hitCell(x, y)
+			a.remote.Activity(t.id)
 			for range min(8, abs(steps)) {
 				t.term.SendMouse(cvt.MouseWheel{X: pt.X, Y: pt.Y, Button: btn, Mod: mods()})
 			}

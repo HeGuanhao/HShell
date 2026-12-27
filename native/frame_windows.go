@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/HeGuanhao/HShell/internal/profiles"
 )
 
@@ -314,7 +315,7 @@ func (a *desktop) reconnectCopy(t *sessionTab) {
 			return
 		}
 	}
-	a.toast("该记录已删除", true)
+	a.problem(diag.Missing, "该记录已删除")
 }
 func (a *desktop) foldFiles() { a.prefs.Folded = !a.prefs.Folded; a.prefsChanged() }
 func (a *desktop) drawWelcome(r rect) {
@@ -421,7 +422,7 @@ func (a *desktop) quickConnect() {
 	}
 	if strings.ContainsAny(p.Host, " /@\\") || p.Host == "" || p.User == "" || p.Port < 1 || p.Port > 65535 ||
 		strings.Contains(p.Host, ":") && net.ParseIP(p.Host) == nil {
-		a.toast("请输入主机地址或 user@host:port", true)
+		a.problem(diag.Profile, "请输入主机地址或 user@host:port")
 		return
 	}
 	var matches []profiles.Profile

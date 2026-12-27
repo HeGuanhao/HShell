@@ -13,12 +13,18 @@ import (
 	"path"
 	"time"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/pkg/sftp"
 )
 
 // Only one complete batch of independently acknowledged SFTP writes can
 // advance the checkpoint. An interrupted batch is overwritten in full.
-const transferBlock = 256 << 10
+const (
+	transferBlock = 256 << 10
+	// Allow a larger in-flight window on large files. Each SFTP request
+	// remains 32 KiB. Memory and the number of pending requests stay bounded.
+	transferWindow = 1 << 20
+)
 
 type endpoint struct {
 	name   string
@@ -54,7 +60,7 @@ func (e endpoint) regular() (fs.FileInfo, error) {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() || info.Size() < 0 {
-		return nil, errors.New("仅支持普通文件，不跟随符号链接")
+		return nil, diag.New(diag.FilePath, "仅支持普通文件，不跟随符号链接")
 	}
 	return info, nil
 }
@@ -65,7 +71,7 @@ func (e endpoint) verify(ctx context.Context, total int64, expected [32]byte, bu
 		return err
 	}
 	if info.Size() != total {
-		return errors.New("文件长度不符")
+		return diag.New(diag.Checksum, "文件长度不符")
 	}
 	f, err := e.open(os.O_RDONLY)
 	if err != nil {
@@ -77,14 +83,14 @@ func (e endpoint) verify(ctx context.Context, total int64, expected [32]byte, bu
 		return err
 	}
 	if digest(h) != expected {
-		return errors.New("文件 SHA-256 校验失败，已保留原文件")
+		return diag.New(diag.Checksum, "文件 SHA-256 校验失败，已保留原文件")
 	}
 	info, err = e.regular()
 	if err != nil {
 		return err
 	}
 	if info.Size() != total {
-		return errors.New("校验过程中长度发生变化")
+		return diag.New(diag.Checksum, "校验过程中长度发生变化")
 	}
 	return nil
 }
@@ -130,7 +136,7 @@ func verifyBoundary(source, part io.ReaderAt, offset int64, buf []byte) error {
 		return err
 	}
 	if !bytes.Equal(buf[:n], buf[n:2*n]) {
-		return errors.New("远端内容与本地断点不匹配")
+		return diag.New(diag.Checksum, "远端内容与本地断点不匹配")
 	}
 	return nil
 }
@@ -178,7 +184,7 @@ func (j *job) copyFile(client *sftp.Client) (err error) {
 				}
 				return ErrOutcomeUnknown
 			}
-			return fmt.Errorf("临时文件不可用，未重新提交: %w", err)
+			return diag.Errorf(diag.Checkpoint, "临时文件不可用，未重新提交: %w", err)
 		}
 	}
 	if dst.remote != nil {
@@ -186,19 +192,23 @@ func (j *job) copyFile(client *sftp.Client) (err error) {
 			return err
 		}
 	} else if _, err := dst.stat(); err == nil {
-		return errors.New("本地目标已存在，已保留原文件")
+		return diag.New(diag.Exists, "本地目标已存在，已保留原文件")
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("无法核对本地目标: %w", err)
+		return diag.Errorf(diag.FileIO, "无法核对本地目标: %w", err)
 	}
 	info, err := src.regular()
 	if err != nil {
 		return err
 	}
 	j.Total = info.Size()
-	buf = make([]byte, max(1, min(j.Total, transferBlock)))
+	window := transferBlock
+	if j.Total >= transferWindow {
+		window = transferWindow
+	}
+	buf = make([]byte, max(1, min(j.Total, int64(window))))
 	mod := info.ModTime().UnixNano()
 	if !fresh && (rec.Total != j.Total || rec.Modified != mod) {
-		return errors.New("源文件大小或修改时间已变化，请清理断点后重新传输")
+		return diag.New(diag.Stale, "源文件大小或修改时间已变化，请清理断点后重新传输")
 	}
 	input, err := src.open(os.O_RDONLY)
 	if err != nil {
@@ -218,14 +228,14 @@ func (j *job) copyFile(client *sftp.Client) (err error) {
 		}
 		original = digest(sourceHash)
 		if !fresh && rec.Source != original {
-			return errors.New("源文件内容已变化，已停止续传")
+			return diag.New(diag.Stale, "源文件内容已变化，已停止续传")
 		}
 	}
 	prefix := sha256.New()
 	if fresh {
 		rec = &checkpoint{Version: 1, ID: j.ID, Owner: j.owner, Direction: j.Direction, Local: j.Local, Remote: j.Remote, Total: j.Total, Modified: mod, Source: original, Prefix: digest(prefix)}
 		if !rec.valid(j.ID) {
-			return errors.New("文件路径或连接信息无效")
+			return diag.New(diag.FilePath, "文件路径或连接信息无效")
 		}
 	}
 	tmp := endpoint{rec.temp(), dst.remote}
@@ -239,14 +249,14 @@ func (j *job) copyFile(client *sftp.Client) (err error) {
 			return err
 		}
 		if st.Size() < rec.Offset || st.Size() > rec.Total {
-			return errors.New("临时文件长度异常，已停止续传")
+			return diag.New(diag.Checksum, "临时文件长度异常，已停止续传")
 		}
 		if j.Direction == "upload" {
 			if err = hashRange(j.ctx, prefix, input, rec.Offset, buf); err != nil {
 				return err
 			}
 			if digest(prefix) != rec.Prefix {
-				return errors.New("源文件断点校验失败")
+				return diag.New(diag.Checksum, "源文件断点校验失败")
 			}
 		}
 		f, err := tmp.open(os.O_RDONLY)
@@ -264,7 +274,7 @@ func (j *job) copyFile(client *sftp.Client) (err error) {
 			return err
 		}
 		if digest(targetHash) != rec.Prefix {
-			return errors.New("临时文件断点校验失败，未写入任何数据")
+			return diag.New(diag.Checksum, "临时文件断点校验失败，未写入任何数据")
 		}
 	}
 	if err = j.ctx.Err(); err != nil {
@@ -284,7 +294,7 @@ func (j *job) copyFile(client *sftp.Client) (err error) {
 	// A single-block source is still in buf after hashing. Reuse the
 	// validated bytes instead of a second round trip for a small file.
 	var r io.ReaderAt = input
-	if fresh && j.Total <= transferBlock {
+	if fresh && j.Total <= int64(len(buf)) {
 		r = bytes.NewReader(buf[:j.Total])
 	}
 	err = j.writeBlocks(r, output, prefix, buf)
@@ -306,7 +316,7 @@ func (j *job) copyFile(client *sftp.Client) (err error) {
 		}
 	}()
 	if digest(prefix) != original {
-		return errors.New("传输过程中源文件内容已变化")
+		return diag.New(diag.Stale, "传输过程中源文件内容已变化")
 	}
 	j.step("校验完整文件")
 	if err = tmp.verify(j.ctx, j.Total, original, buf); err != nil {
@@ -317,7 +327,7 @@ func (j *job) copyFile(client *sftp.Client) (err error) {
 		return err
 	}
 	if latest.Size() != j.Total || latest.ModTime().UnixNano() != mod {
-		return errors.New("传输过程中源文件发生变化，已阻止提交")
+		return diag.New(diag.Stale, "传输过程中源文件发生变化，已阻止提交")
 	}
 	if dst.remote != nil {
 		if err = available(client, dst.name); err != nil {
@@ -346,7 +356,7 @@ func (j *job) copyFile(client *sftp.Client) (err error) {
 			return fmt.Errorf("%w (%v)", ErrOutcomeUnknown, err)
 		}
 	} else if err = installNew(tmp.name, dst.name); err != nil {
-		return fmt.Errorf("无法保存到目标位置，未覆盖已有文件: %w", err)
+		return diag.Errorf(diag.Transfer, "无法保存到目标位置，未覆盖已有文件: %w", err)
 	}
 	return j.confirmed()
 }
@@ -360,12 +370,20 @@ func (j *job) confirmed() error {
 
 func (j *job) writeBlocks(input io.ReaderAt, output io.WriterAt, prefix hash.Hash, buf []byte) error {
 	j.Step = ""
+	j.sampleTime, j.sampleOffset = time.Now(), j.Completed
 	checkpointAt, when := j.Completed, time.Now()
 	for j.Completed < j.Total {
 		if err := j.ctx.Err(); err != nil {
 			return err
 		}
-		block := buf[:min(int64(len(buf)), j.Total-j.Completed)]
+		// Start with a smaller batch to make the first progress event and
+		// pause responsive. Align subsequent acknowledgements and durable
+		// checkpoints even when continuing an older 256 KiB partial file.
+		nbytes := int64(len(buf)) - j.Completed%int64(len(buf))
+		if j.Completed == 0 {
+			nbytes = min(nbytes, transferBlock)
+		}
+		block := buf[:min(nbytes, j.Total-j.Completed)]
 		if err := exactRead(input, block, j.Completed); err != nil {
 			return err
 		}

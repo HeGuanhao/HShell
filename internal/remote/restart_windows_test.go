@@ -45,6 +45,7 @@ func TestCheckpointSurvivesProcessExit(t *testing.T) {
 		cmd.Dir = root
 		cmd.Env = append(os.Environ(), "HSHELL_CHECKPOINT_TEST="+step)
 		f.server.FileReadBytes.Store(0)
+		f.server.FileWriteBytes.Store(0)
 		out, e := cmd.CombinedOutput()
 		stop()
 		if strings.HasPrefix(step, "verify-") {
@@ -57,7 +58,10 @@ func TestCheckpointSurvivesProcessExit(t *testing.T) {
 				t.Fatalf("missing expected stop %s: %v %s", step, e, out)
 			}
 		}
-		t.Logf("fresh process %s, bytes read via SFTP: %d", step, f.server.FileReadBytes.Load())
+		if step == "verify-upload" && f.server.FileWriteBytes.Load() != int64(len(data))-(4<<20) {
+			t.Fatalf("unnecessary upload after restart: %d", f.server.FileWriteBytes.Load())
+		}
+		t.Logf("fresh process %s, SFTP reads %d, writes %d", step, f.server.FileReadBytes.Load(), f.server.FileWriteBytes.Load())
 	}
 	if n := f.server.FileReadBytes.Load(); n != int64(len(data))-(4<<20)+(32<<10) {
 		t.Fatalf("wrong trusted offset, received %d bytes", n)
@@ -118,7 +122,16 @@ func TestCheckpointChild(t *testing.T) {
 		if e != nil || len(tasks) != 1 || tasks[0].Completed != 4<<20 || tasks[0].State != "paused" || "verify-"+tasks[0].Direction != step {
 			t.Fatal("wrong checkpoint", tasks, e)
 		}
-		err = f.m.Resume("restart", tasks[0])
+		if step == "verify-upload" {
+			file := filepath.Join(root, "file.dat")
+			matches, e := f.m.PendingUploads("restart", "/tmp", []string{file})
+			if e != nil || matches[file].ID != tasks[0].ID {
+				t.Fatal("lost upload on re-selection", e)
+			}
+			err = f.m.Resume("restart", matches[file])
+		} else {
+			err = f.m.Resume("restart", tasks[0])
+		}
 	default:
 		t.Fatal("invalid helper role")
 	}

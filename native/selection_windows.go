@@ -6,6 +6,7 @@ import (
 	"unicode"
 
 	"charm.land/cvt"
+	"github.com/HeGuanhao/HShell/internal/diag"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/lxn/win"
 )
@@ -69,7 +70,7 @@ func (a *desktop) finishSelection(alwaysCopy bool) {
 	}
 	if len(s) > 2<<20 {
 		t.clearSelection()
-		a.toast("选区超过 2 MiB，请缩小范围", true)
+		a.problem(diag.Clipboard, "选区超过 2 MiB，请缩小范围")
 		return
 	}
 	// Keep exactly what was selected even if a log stream scrolls before
@@ -214,17 +215,12 @@ func (a *desktop) pasteText(s string) {
 		return
 	}
 	if len(s) > 2<<20 {
-		a.toast("粘贴超过 2 MiB，建议通过文件上传", true)
+		a.problem(diag.Clipboard, "粘贴超过 2 MiB，建议通过文件上传")
 		return
 	}
-	if strings.IndexFunc(s, unicode.IsControl) >= 0 {
-		preview := s
-		if len(preview) > 480 {
-			preview = preview[:480] + "…"
-		}
-		if !a.confirm("确认粘贴", "内容包含换行或控制字符，可能直接执行。确定粘贴吗？\n\n"+preview) {
-			return
-		}
+	a.remote.Activity(t.id)
+	if strings.IndexFunc(s, unicode.IsControl) >= 0 && !a.allowCommand(t, s, "粘贴", true) {
+		return
 	}
 	if a.closing || a.active != t || !t.online() || t.term == nil {
 		return
@@ -232,6 +228,9 @@ func (a *desktop) pasteText(s string) {
 	t.clearSelection()
 	t.term.SetScrollOffset(0)
 	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r")
+	if !t.term.IsAltScreen() {
+		t.pending.Add(s)
+	}
 	t.term.Paste(s)
 	a.fileFocus = false
 	a.focus("terminal")

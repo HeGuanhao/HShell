@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/HeGuanhao/HShell/internal/profiles"
 	"github.com/HeGuanhao/HShell/internal/remote"
 	"github.com/lxn/win"
@@ -21,6 +22,7 @@ type authQuestion struct {
 }
 
 type popup struct {
+	treeDelete                           bool
 	demoSize                             int
 	parent                               *popup
 	demo                                 *sessionTab
@@ -154,6 +156,16 @@ func (a *desktop) deleteProfile(p profiles.Profile) {
 		return
 	}
 	a.profiles = a.book.List()
+	if l, err := a.readLibrary(); err == nil {
+		before := len(l.Paths)
+		l.Paths = slices.DeleteFunc(l.Paths, func(b location) bool { return b.Profile == p.ID })
+		if len(l.Paths) != before {
+			if err = profiles.WriteConfig(a.libraryPath(), l); err != nil {
+				a.warn(err)
+				return
+			}
+		}
+	}
 	a.toast("已删除连接记录", false)
 }
 func (a *desktop) nextChallenge() {
@@ -229,6 +241,8 @@ func (a *desktop) submitDialog(launch bool) {
 		a.warn(a.fillCommand(d.tab, d.dir, a.value("filename")))
 	case "forward":
 		a.warn(a.addForward(d.tab))
+	case "errors":
+		a.focus("notices")
 	case "log":
 		a.dismiss()
 	case "keywords":
@@ -246,7 +260,7 @@ func (a *desktop) submitDialog(launch bool) {
 	case "credential":
 		secret := a.value("secret")
 		if secret == "" {
-			a.toast("请输入密码或口令", true)
+			a.problem(diag.Secret, "请输入密码或口令")
 			return
 		}
 		a.connect(d.source, secret, d.tab)
@@ -262,7 +276,7 @@ func (a *desktop) submitDialog(launch bool) {
 		p.Auth, p.Encoding = d.auth, d.encoding
 		secret := a.value("secret")
 		if p.Auth == "password" && launch && secret == "" && !(p.Remembered && d.remember) {
-			a.toast("请先输入密码，或选择仅保存", true)
+			a.problem(diag.Secret, "请先输入密码，或选择仅保存")
 			a.focus("secret")
 			return
 		}
@@ -298,6 +312,12 @@ func (a *desktop) submitDialog(launch bool) {
 		prev := a.prefs
 		a.applySounds(d.prefs.Sound)
 		a.prefs = d.prefs
+		if prev.TransferLimit != a.prefs.TransferLimit {
+			a.remote.SetTransferLimit(a.prefs.TransferLimit)
+		}
+		if prev.IdleMinutes != a.prefs.IdleMinutes {
+			a.applyIdle(a.prefs.IdleMinutes)
+		}
 		for _, t := range a.tabs {
 			if !a.prefs.CommandColors && !a.prefs.StatusColors {
 				t.colors = colorGrid{}
@@ -318,12 +338,12 @@ func (a *desktop) submitDialog(launch bool) {
 	case "name":
 		next := a.value("filename")
 		if next == "" {
-			a.toast("请输入名称", true)
+			a.problem(diag.Input, "请输入名称")
 			return
 		}
 		if d.tab != a.active || !d.tab.online() {
 			a.dismiss()
-			a.toast("会话已断开", true)
+			a.problem(diag.Disconnected, "会话已断开")
 			return
 		}
 		d.busy = true
@@ -406,6 +426,9 @@ func (a *desktop) drawDialog() {
 		width, height = 588, 352
 	case "delete-file":
 		width, height = 558, 284
+		if d.treeDelete {
+			width, height = 614, 392
+		}
 	case "name":
 		width, height = 424, 204
 	case "sounds":
@@ -421,7 +444,7 @@ func (a *desktop) drawDialog() {
 		}
 	case "shortcuts":
 		width, height = 790, 486
-	case "notices", "history", "log":
+	case "notices", "history", "log", "errors":
 		width, height = 774, min(610, a.h-28)
 	}
 	w, h := min(a.w-30, width), min(a.h-12, height)
@@ -450,6 +473,9 @@ func (a *desktop) drawDialog() {
 	}
 	body := rect{r.x + 22, r.y + 62, w - 44, r.h - 122}
 	switch d.kind {
+	case "errors":
+		a.drawErrorGuide(r, body, d)
+		return
 	case "document":
 		a.drawDocument(r, d)
 		return
@@ -469,9 +495,18 @@ func (a *desktop) drawDialog() {
 		if d.entry.Kind == "dir" {
 			question, warning = "确定要删除这个空文件夹吗？", "只删除空文件夹。含有文件或子目录时会停止。"
 		}
+		if d.treeDelete {
+			question = "永久删除目录及其全部内容？"
+			warning = "包括隐藏文件和子目录。无法撤销，中断时可能只删除一部分。"
+		}
 		c.text(rect{body.x, body.y, body.w, 25}, question, 15, bold, textColor, left)
 		c.text(rect{body.x, body.y + 28, body.w, 22}, warning, 13, normal, red, left)
 		box := rect{body.x, body.y + 60, body.w, body.h - 66}
+		if d.treeDelete {
+			box.h -= 100
+			c.text(rect{body.x, box.bottom() + 5, body.w, 23}, "需要 Linux、Python 3.7+ 和 SSH 命令权限。只删除链接本身。", 12, normal, label, left)
+			a.lineField(rect{body.x, box.bottom() + 36, body.w, 58}, "filename", "输入目录名确认　"+d.entry.Name, "", "完整输入目录名，再点击红色按钮", false)
+		}
 		c.box(box, white, border, 6)
 		initial := ""
 		if a.fields["notices"] == nil {
@@ -569,11 +604,14 @@ func (a *desktop) drawDialog() {
 		if d.entry.Kind == "dir" {
 			caption = "删除空目录"
 		}
+		if d.treeDelete {
+			caption = "永久删除"
+		}
 		if d.busy {
 			caption = "正在删除…"
 		} else {
 			cancel = a.dismissOrBack
-			if a.fields["notices"] != nil {
+			if a.fields["notices"] != nil && (!d.treeDelete || a.value("filename") == d.entry.Name) {
 				confirm = func() { a.applyDeleteFile(d) }
 			}
 		}

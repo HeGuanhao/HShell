@@ -16,18 +16,21 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/HeGuanhao/HShell/internal/diag"
 )
 
 const (
 	Project            = "HeGuanhao/HShell"
-	Asset              = "HShell.exe"
-	ManifestFile       = "HShell-update.json"
+	Asset              = "HShell-x64.msi"
+	ManifestFile       = "msi-update.json" // local publisher output only
+	marker             = "<!-- HShell-MSI-v1:"
 	Platform           = "windows-amd64"
 	MaxSize      int64 = 64 << 20
 	maxMetadata        = 8192
 )
 
-var ErrIntegrity = errors.New("更新包签名或内容校验失败，已保留当前版本")
+var ErrIntegrity = diag.New(diag.UpdateIntegrity, "更新包签名或内容校验失败，已保留当前版本")
 
 type Manifest struct {
 	Version   string   `json:"version"`
@@ -142,7 +145,7 @@ func (m Manifest) Payload() ([]byte, error) {
 	if _, err := version(m.Version); err != nil {
 		return nil, err
 	}
-	if m.Platform != Platform || m.Size < 2 || m.Size > MaxSize || len(m.SHA256) != 64 || strings.ToLower(m.SHA256) != m.SHA256 {
+	if m.Platform != Platform || m.Size < 8 || m.Size > MaxSize || len(m.SHA256) != 64 || strings.ToLower(m.SHA256) != m.SHA256 {
 		return nil, ErrIntegrity
 	}
 	if _, err := hex.DecodeString(m.SHA256); err != nil {
@@ -155,7 +158,63 @@ func (m Manifest) Payload() ([]byte, error) {
 	if err != nil {
 		return nil, ErrIntegrity
 	}
-	return []byte(fmt.Sprintf("HShell/1\n%s\n%s\n%s\n%d\n%s\n%s\n", Project, m.Platform, m.Version, m.Size, m.SHA256, notes)), nil
+	return []byte(fmt.Sprintf("HShell/MSI/1\n%s\n%s\n%s\n%s\n%d\n%s\n%s\n", Project, Asset, m.Platform, m.Version, m.Size, m.SHA256, notes)), nil
+}
+
+// ReleaseMarker keeps signed metadata in the release notes. A release only
+// needs one downloadable asset. Standard base64 cannot terminate an HTML
+// comment, even if future changelog entries contain Markdown or angle brackets.
+func (m Manifest) ReleaseMarker() (string, error) {
+	if err := m.Verify(); err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(m)
+	if err != nil || len(b) > maxMetadata {
+		return "", ErrIntegrity
+	}
+	return marker + base64.StdEncoding.EncodeToString(b) + " -->", nil
+}
+
+func parseRelease(b []byte, key ed25519.PublicKey) (Manifest, error) {
+	var r struct {
+		Tag               string `json:"tag_name"`
+		Body              string
+		Draft, Prerelease bool
+		Assets            []struct {
+			Name, Digest string
+			Size         int64
+		}
+	}
+	if json.Unmarshal(b, &r) != nil || r.Draft || r.Prerelease || strings.Count(r.Body, marker) != 1 {
+		return Manifest{}, ErrIntegrity
+	}
+	_, rest, _ := strings.Cut(r.Body, marker)
+	encoded, _, ok := strings.Cut(rest, " -->")
+	if !ok || len(encoded) > base64.StdEncoding.EncodedLen(maxMetadata) {
+		return Manifest{}, ErrIntegrity
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil {
+		return Manifest{}, ErrIntegrity
+	}
+	m, err := parse(raw, key)
+	if err != nil || r.Tag != "v"+m.Version {
+		return Manifest{}, ErrIntegrity
+	}
+	found := false
+	for _, a := range r.Assets {
+		if a.Name != Asset {
+			continue
+		}
+		if found || a.Size != m.Size || (a.Digest != "" && a.Digest != "sha256:"+m.SHA256) {
+			return Manifest{}, ErrIntegrity
+		}
+		found = true
+	}
+	if !found {
+		return Manifest{}, ErrIntegrity
+	}
+	return m, nil
 }
 
 func releaseKey() ed25519.PublicKey {

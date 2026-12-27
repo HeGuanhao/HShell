@@ -91,6 +91,7 @@ var chimes = [...][]chime{
 	soundRestored: {{0, 102, 554, .55}, {83, 162, 740, .60}},
 	soundCopy:     {{0, 49, 1050, .33}},
 	soundBell:     {{0, 212, 784, .62}},
+	soundWait:     {{0, 124, 660, .56}, {84, 160, 988, .48}},
 }
 
 const waveRate = 22050

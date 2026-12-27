@@ -26,7 +26,7 @@ func TestBoundedQueueAndCrossTabReservations(t *testing.T) {
 	before := runtime.NumGoroutine()
 	for i := range maxTransferQueue {
 		tab := "one"
-		if i >= 64 {
+		if i >= MaxFileBatch {
 			tab = "two"
 		}
 		if err := enqueue(tab, i); err != nil {
@@ -37,7 +37,7 @@ func TestBoundedQueueAndCrossTabReservations(t *testing.T) {
 			t.Fatal(tr)
 		}
 		rows = append(rows, waiting{tab, tr.ID})
-		if i == 63 && enqueue(tab, 1000) == nil {
+		if i == MaxFileBatch-1 && enqueue(tab, 1000) == nil {
 			t.Fatal("per-tab cap ignored")
 		}
 	}
@@ -47,7 +47,7 @@ func TestBoundedQueueAndCrossTabReservations(t *testing.T) {
 	q.mu.Lock()
 	workers := q.workers
 	q.mu.Unlock()
-	if workers != 3 || runtime.NumGoroutine() > before+16 {
+	if workers != DefaultParallelTransfers || runtime.NumGoroutine() > before+16 {
 		t.Fatal("one worker per queued item", workers, runtime.NumGoroutine()-before)
 	}
 	s := f.m.get("two")

@@ -33,10 +33,16 @@ type Server struct {
 	Interactive      atomic.Bool
 	TunnelPort       atomic.Int32
 	DisableSFTP      atomic.Bool
+	TreeMode         atomic.Int32
+	TreeRequests     atomic.Int32
+	TreeCommits      atomic.Int32
+	SFTPOpens        atomic.Int64
 	StallSFTP        atomic.Bool
 	WriteLimit       atomic.Int64
 	DenyWrite        atomic.Bool
 	FileReadBytes    atomic.Int64
+	FileWriteBytes   atomic.Int64
+	DropWriteAt      atomic.Int64
 	DropAfterRename  atomic.Bool
 	Renames          atomic.Int64
 	StallReadDir     atomic.Bool
@@ -237,7 +243,16 @@ func (s *Server) handle(ch ssh.Channel, requests <-chan *ssh.Request) {
 			go s.echo(ch)
 		case "exec":
 			var args struct{ Cmd string }
-			if ssh.Unmarshal(r.Payload, &args) != nil || !strings.Contains(args.Cmd, "@hs:cpu") {
+			if ssh.Unmarshal(r.Payload, &args) != nil {
+				r.Reply(false, nil)
+				continue
+			}
+			if mode := s.TreeMode.Load(); mode != 0 && strings.HasPrefix(args.Cmd, "python3 -I -S -c ") && strings.Contains(args.Cmd, "def sweep(") {
+				r.Reply(true, nil)
+				s.treeFixture(ch, mode, args.Cmd)
+				return
+			}
+			if !strings.Contains(args.Cmd, "@hs:cpu") {
 				r.Reply(false, nil)
 				continue
 			}
@@ -254,6 +269,7 @@ func (s *Server) handle(ch ssh.Channel, requests <-chan *ssh.Request) {
 			if !ok {
 				continue
 			}
+			s.SFTPOpens.Add(1)
 			if s.StallSFTP.Load() {
 				_, _ = io.Copy(io.Discard, ch)
 				return

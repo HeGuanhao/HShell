@@ -5,7 +5,6 @@ package profiles
 import (
 	"crypto/rand"
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -15,6 +14,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/HeGuanhao/HShell/internal/diag"
 )
 
 type Profile struct {
@@ -58,7 +59,7 @@ type Store struct {
 	dirty  bool
 }
 
-var ErrMissing = errors.New("找不到这条连接记录，请刷新后重试")
+var ErrMissing = diag.New(diag.Missing, "找不到这条连接记录，请刷新后重试")
 
 func (p Profile) Address() string {
 	return net.JoinHostPort(strings.ToLower(p.Host), strconv.Itoa(p.Port))
@@ -75,37 +76,37 @@ func normalize(p Profile) (Profile, error) {
 	p.StartDir = strings.TrimSpace(p.StartDir)
 	p.Group = strings.TrimSpace(p.Group)
 	if p.Host == "" || len(p.Host) > 255 || strings.ContainsAny(p.Host, "/@\\[]") || strings.IndexFunc(p.Host, unicode.IsSpace) >= 0 {
-		return p, errors.New("请填写有效的服务器地址，不要包含用户名、端口或协议")
+		return p, diag.New(diag.Profile, "请填写有效的服务器地址，不要包含用户名、端口或协议")
 	}
 	if strings.Contains(p.Host, ":") {
 		ip, _, _ := strings.Cut(p.Host, "%")
 		if net.ParseIP(ip) == nil {
-			return p, errors.New("请单独填写端口，或输入完整的 IPv6 地址")
+			return p, diag.New(diag.Profile, "请单独填写端口，或输入完整的 IPv6 地址")
 		}
 	}
 	if p.User == "" || len(p.User) > 256 {
-		return p, errors.New("请填写有效的登录用户名")
+		return p, diag.New(diag.Profile, "请填写有效的登录用户名")
 	}
 	if p.Port < 1 || p.Port > 65535 {
-		return p, errors.New("端口范围为 1 至 65535")
+		return p, diag.New(diag.Port, "端口范围为 1 至 65535")
 	}
 	if p.Name == "" {
 		p.Name = p.User + "@" + p.Host
 	}
 	if p.Auth != "password" && p.Auth != "key" && p.Auth != "interactive" && p.Auth != "agent" {
-		return p, errors.New("不支持的登录方式")
+		return p, diag.New(diag.Profile, "不支持的登录方式")
 	}
 	if p.Auth != "key" {
 		p.KeyPath = ""
 	} else if !filepath.IsAbs(p.KeyPath) {
-		return p, errors.New("请选择本机私钥文件")
+		return p, diag.New(diag.Key, "请选择本机私钥文件")
 	}
 	if p.Encoding != "utf-8" && p.Encoding != "gb18030" {
-		return p, errors.New("不支持的字符编码")
+		return p, diag.New(diag.Profile, "不支持的字符编码")
 	}
 	for _, s := range []string{p.Host, p.Name, p.User, p.KeyPath, p.StartDir, p.Group} {
 		if len(s) > 4096 || strings.IndexFunc(s, unicode.IsControl) >= 0 {
-			return p, errors.New("连接信息过长或包含控制字符")
+			return p, diag.New(diag.Profile, "连接信息过长或包含控制字符")
 		}
 	}
 	return p, nil
@@ -116,13 +117,13 @@ func Load(path string) (*Store, error) {
 	legacy, err := ReadConfig(path, &d)
 	if err == nil {
 		if (d.Version != 1 && d.Version != 2) || d.Profiles == nil || d.Hosts == nil {
-			return nil, fmt.Errorf("连接文件格式无效，已保留原文件 %s", path)
+			return nil, diag.Errorf(diag.Format, "连接文件格式无效，已保留原文件 %s", path)
 		}
 		ids := map[string]bool{}
 		for i, row := range d.Profiles {
 			p, e := normalize(row.Profile)
 			if e != nil || p.ID == "" || ids[p.ID] {
-				return nil, fmt.Errorf("连接文件中存在无效记录，已保留原文件 %s", path)
+				return nil, diag.Errorf(diag.Format, "连接文件中存在无效记录，已保留原文件 %s", path)
 			}
 			ids[p.ID] = true
 			p.Remembered = len(row.Protected) > 0
@@ -134,7 +135,7 @@ func Load(path string) (*Store, error) {
 		if legacy || d.Version != bookVersion(d.Profiles) {
 			d.Version = bookVersion(d.Profiles)
 			if err = WriteConfig(path, d); err != nil {
-				return nil, fmt.Errorf("无法加密旧连接记录，已保留原文件: %w", err)
+				return nil, diag.Errorf(diag.Protect, "无法加密旧连接记录，已保留原文件: %w", err)
 			}
 		}
 	} else if errors.Is(err, os.ErrNotExist) {
@@ -210,7 +211,7 @@ func (s *Store) Save(in Draft) (Profile, error) {
 		in.Remember = false
 	}
 	if len(in.Secret) > 65536 {
-		return Profile{}, errors.New("密码或口令过长")
+		return Profile{}, diag.New(diag.Secret, "密码或口令过长")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -230,7 +231,7 @@ func (s *Store) Save(in Draft) (Profile, error) {
 				row.Protected = orig.Protected
 			}
 		} else if in.Remember && in.Secret == "" && len(orig.Protected) > 0 {
-			return Profile{}, errors.New("登录目标已改变，请重新填写密码或取消记住密码")
+			return Profile{}, diag.New(diag.Secret, "登录目标已改变，请重新填写密码或取消记住密码")
 		}
 	}
 	if in.Remember && in.Secret != "" {
@@ -238,7 +239,7 @@ func (s *Store) Save(in Draft) (Profile, error) {
 		row.Protected, err = protect(input)
 		clear(input)
 		if err != nil {
-			return Profile{}, fmt.Errorf("Windows 无法加密凭据: %w", err)
+			return Profile{}, diag.Errorf(diag.Protect, "Windows 无法加密凭据: %w", err)
 		}
 	}
 	row.Remembered = len(row.Protected) > 0
@@ -273,13 +274,13 @@ func (s *Store) resolve(id, secret string, allowPrompt bool) (Profile, string, e
 	if secret == "" && len(row.Protected) > 0 {
 		b, err := unprotect(row.Protected)
 		if err != nil {
-			return Profile{}, "", errors.New("无法用当前 Windows 账户解密，请编辑记录并重新输入密码或口令")
+			return Profile{}, "", diag.New(diag.Decrypt, "无法用当前 Windows 账户解密，请编辑记录并重新输入密码或口令")
 		}
 		secret = string(b)
 		clear(b)
 	}
 	if !allowPrompt && row.Auth == "password" && secret == "" {
-		return Profile{}, "", errors.New("请先输入登录密码")
+		return Profile{}, "", diag.New(diag.Secret, "请先输入登录密码")
 	}
 	return row.Profile, secret, nil
 }
@@ -294,7 +295,7 @@ func (s *Store) Delete(id string) error {
 	d := s.data
 	d.Profiles = slices.Delete(slices.Clone(d.Profiles), i, i+1)
 	if err := validateRoutes(d.Profiles); err != nil {
-		return errors.New("该连接仍被用作跳板机，请先修改依赖它的连接")
+		return diag.New(diag.Route, "该连接仍被用作跳板机，请先修改依赖它的连接")
 	}
 	return s.commit(d)
 }
@@ -361,7 +362,7 @@ func (s *Store) Trust(address, previous, fingerprint string) error {
 		return nil
 	}
 	if current != previous {
-		return errors.New("其他会话已更新主机指纹，请重新连接")
+		return diag.New(diag.Fingerprint, "其他会话已更新主机指纹，请重新连接")
 	}
 	d := s.data
 	d.Hosts = make(map[string]string, len(s.data.Hosts)+1)

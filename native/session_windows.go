@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"charm.land/cvt"
+	"github.com/HeGuanhao/HShell/internal/diag"
+	"github.com/HeGuanhao/HShell/internal/guard"
 	"github.com/HeGuanhao/HShell/internal/profiles"
 	"github.com/HeGuanhao/HShell/internal/remote"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -21,6 +23,8 @@ import (
 
 type preferences struct {
 	appearance
+	IdleMinutes                                      int
+	TransferLimit                                    int
 	Sound                                            soundPrefs
 	ManualCopy, LineNumbers                          bool
 	Scrollback, Interval, Left, Bottom               int
@@ -28,12 +32,12 @@ type preferences struct {
 }
 
 func defaultPrefs() preferences {
-	return preferences{appearance: defaultAppearance(), Sound: defaultSounds(), Scrollback: 1000, Interval: 4, Left: 246, Bottom: 245}
+	return preferences{appearance: defaultAppearance(), Sound: defaultSounds(), IdleMinutes: defaultIdleMinutes, TransferLimit: remote.DefaultParallelTransfers, Scrollback: 1000, Interval: 4, Left: 246, Bottom: 245}
 }
 func readPrefs(root string) (preferences, error) {
-	// Seed only the new field. Legacy format validation must still catch
+	// Seed only the new fields. Legacy format validation must still catch
 	// missing required values such as Font and Scrollback.
-	p := preferences{Sound: defaultSounds()}
+	p := preferences{Sound: defaultSounds(), IdleMinutes: defaultIdleMinutes}
 	path := filepath.Join(root, "settings.json")
 	legacy, err := profiles.ReadConfig(path, &p)
 	if errors.Is(err, os.ErrNotExist) {
@@ -43,7 +47,7 @@ func readPrefs(root string) (preferences, error) {
 		return defaultPrefs(), err
 	}
 	if legacy && (p.Font == 0 || p.Scrollback == 0 || p.Interval == 0) {
-		return defaultPrefs(), errors.New("旧设置格式无效，已保留原文件")
+		return defaultPrefs(), diag.New(diag.Format, "旧设置格式无效，已保留原文件")
 	}
 	if !slices.Contains([]int{500, 1000, 2000, 3000, 5000}, p.Scrollback) {
 		p.Scrollback = 1000
@@ -52,6 +56,12 @@ func readPrefs(root string) (preferences, error) {
 		p.Interval = 4
 	}
 	p.appearance.normalize()
+	if !slices.Contains(idleMinutes, p.IdleMinutes) {
+		p.IdleMinutes = defaultIdleMinutes
+	}
+	if p.TransferLimit < 1 || p.TransferLimit > remote.MaxParallelTransfers {
+		p.TransferLimit = remote.DefaultParallelTransfers
+	}
 	p.Sound.normalize()
 	p.Left = clamp(p.Left, 204, 2000)
 	p.Bottom = clamp(p.Bottom, 165, 2400)
@@ -130,12 +140,14 @@ func (a *desktop) sendCommand() {
 	if strings.TrimSpace(cmd) == "" {
 		return
 	}
-	if strings.ContainsAny(cmd, "\n\r\x1b") && !a.confirm("确认发送", "内容包含换行或控制符，确定发送吗？") {
+	a.remote.Activity(t.id)
+	if !a.allowCommand(t, cmd, "发送命令", strings.ContainsAny(cmd, "\n\r\x1b")) {
 		return
 	}
-	if !t.online() || a.active != t {
+	if !t.online() || a.active != t || cmd != a.value("command") {
 		return
 	}
+	t.pending.Clear()
 	t.clearSelection()
 	t.term.SetScrollOffset(0)
 	t.term.SendText(cmd + "\r")
@@ -147,6 +159,8 @@ func (a *desktop) sendCommand() {
 }
 
 type sessionTab struct {
+	deleting           bool
+	pending            guard.Pending
 	recording          *recording
 	keywords           *keywords
 	colors             colorGrid
@@ -160,6 +174,7 @@ type sessionTab struct {
 	term               *cvt.Emulator
 	mouseModes         map[ansi.Mode]bool
 	path, draft        string
+	recentDirs         []string
 	fileSort           int
 	fileDesc           bool
 	history            history
@@ -179,6 +194,7 @@ type rate struct{ rx, tx int64 }
 
 func (t *sessionTab) online() bool { return t != nil && t.state == "online" }
 func (t *sessionTab) close() {
+	t.pending.Clear()
 	t.recording.stop()
 	t.clearSelection()
 	t.search = terminalSearch{}
@@ -189,6 +205,7 @@ func (t *sessionTab) close() {
 	}
 	t.history = history{}
 	t.draft = ""
+	t.recentDirs = nil
 	t.traffic = nil
 	t.stats = nil
 }
@@ -213,7 +230,7 @@ func newSession(p profiles.Profile, cols, rows, scroll int) *sessionTab {
 			}
 		},
 		DisableMode: func(m ansi.Mode) { delete(t.mouseModes, m) },
-		AltScreen:   func(bool) { t.clearSelection(); t.search.invalidate() },
+		AltScreen:   func(bool) { t.clearSelection(); t.search.invalidate(); t.pending.Clear() },
 	})
 	return t
 }
@@ -267,7 +284,7 @@ func (a *desktop) pumpInput(t *sessionTab) {
 					a.remote.AbortInput(id)
 					// Posting can block on the UI's bounded queue. Keep this pipe reader
 					// available while the UI finishes its current large write.
-					go a.post(func() { a.toast("SSH 输入积压过多，已断开该会话以避免误发命令", true) })
+					go a.post(func() { a.problem(diag.Terminal, "SSH 输入积压过多，已断开该会话以避免误发命令") })
 					// Keep draining until the UI observes the disconnect and closes CVT.
 					for {
 						if _, err = e.Read(buf); err != nil {
@@ -362,7 +379,7 @@ func (a *desktop) connect(p profiles.Profile, secret string, replace *sessionTab
 	if err := a.remote.Open(t.id, p.ID, secret, cols, rows); err != nil {
 		t.close()
 		t.state = "closed"
-		t.msg = err.Error()
+		t.msg = a.errorText(diag.Of(err, diag.SSH), err.Error())
 	}
 	a.invalidate()
 }
@@ -378,7 +395,7 @@ func (a *desktop) reconnect(t *sessionTab, edit bool) {
 		}
 		return
 	}
-	a.toast("连接记录已删除，请新建连接", true)
+	a.problem(diag.Missing, "连接记录已删除，请新建连接")
 }
 func (a *desktop) closeTab(t *sessionTab, ask bool) {
 	a.dismissTabMenu()
@@ -459,13 +476,13 @@ func (a *desktop) receive(e remote.Event) {
 			}
 		}
 	case "warning":
-		a.toast(e.Data.(string), true)
+		a.problem(diag.ConfigWrite, e.Data.(string))
 	case "closed", "passphrase":
 		if t.online() && e.Unexpected {
 			a.notify(soundLost)
 		}
 		t.state = "closed"
-		t.msg = e.Data.(string)
+		t.msg = a.errorText(e.Code, e.Data.(string))
 		t.close()
 		if t == a.active {
 			a.files.cancelWork()
@@ -487,7 +504,7 @@ func (a *desktop) feed(t *sessionTab, b []byte) {
 		if recover() != nil {
 			a.remote.Stop(t.id)
 			t.state = "closed"
-			t.msg = "终端输出异常，请重新连接"
+			t.msg = a.errorText(diag.Terminal, "终端输出异常，请重新连接")
 			t.close()
 			t.term = nil
 			a.invalidate()
@@ -551,7 +568,10 @@ func (a *desktop) sample() {
 			}
 			delay := a.prefs.Interval
 			if err != nil {
-				t.sampleError = err.Error()
+				if t.sampleError == "" {
+					a.lastCode = diag.Of(err, diag.Monitor)
+				}
+				t.sampleError = diag.Of(err, diag.Monitor).Text(err.Error())
 				delay = max(delay, 30)
 			} else {
 				t.stats = &values

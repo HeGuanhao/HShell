@@ -1,4 +1,4 @@
 package update
 
-// Public verification key. Keep the signing seed outside the source tree.
-const publicKey = "yfmxU5beaBmG3YcCzVrNkfiWxM0HOvlBGL6qF7m52Qk="
+// Public verification key for the MSI channel. Never accept a raw EXE manifest.
+const publicKey = "byZ/9MWIIXcK8oGKlz21aRsouaeTf6Aj55hkyq5OGJU="
