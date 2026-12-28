@@ -1,5 +1,4 @@
-// Command release signs public updates on the publisher's Windows account.
-// It is not linked into HShell.exe.
+// Command release signs public updates. It is not linked into HShell.exe.
 package main
 
 import (
@@ -13,55 +12,128 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/HeGuanhao/HShell/internal/profiles"
 	"github.com/HeGuanhao/HShell/internal/update"
 )
 
 func main() {
-	if err := run(); err != nil {
+	if err := run(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
-	initKey := flag.Bool("init", false, "create an encrypted release key once and print only its public half")
-	dir := flag.String("dir", "build/release", "directory containing the MSI")
-	ver := flag.String("version", "", "release version, such as 1.4.0")
-	flag.Parse()
-	base, err := os.UserCacheDir()
+func run(args []string) error {
+	flags := flag.NewFlagSet("release", flag.ContinueOnError)
+	initKey := flags.Bool("init", false, "initialise a new channel and print only the public key; never use to migrate")
+	export := flags.String("export-key", "", "export the local publisher key to a new encrypted .hshellkey file")
+	restore := flags.String("import-key", "", "install an encrypted backup for this Windows account without replacing an existing key")
+	portable := flags.String("key", "", "sign directly with an encrypted backup without accessing the local key")
+	stdin := flags.Bool("passphrase-stdin", false, "read one passphrase from redirected stdin instead of prompting")
+	dir := flags.String("dir", "build/release", "directory containing the MSI")
+	ver := flags.String("version", "", "release version, such as 1.4.2")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	var modes int
+	var invalid bool
+	flags.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "export-key", "import-key", "key":
+			modes++
+			if f.Value.String() == "" {
+				invalid = true
+			}
+		}
+	})
+	if flags.NArg() > 0 || invalid || modes > 1 || *initKey && modes != 0 || *stdin && modes != 1 {
+		return errors.New("请单独使用 -init、-export-key、-import-key 或 -key 并提供有效路径，口令不可放在命令行")
+	}
+	if *initKey || *export != "" || *restore != "" {
+		if *ver != "" {
+			return errors.New("密钥管理和签发版本必须分开运行")
+		}
+	} else if _, err := update.ReleaseNotes(*ver); err != nil {
+		return err
+	}
+
+	// A portable signing run does not even need a Windows profile.
+	if *portable != "" {
+		key, err := openBackup(*portable, *stdin)
+		if err != nil {
+			return err
+		}
+		defer clear(key)
+		return sign(*dir, *ver, key)
+	}
+	file, err := localKeyPath()
 	if err != nil {
 		return err
 	}
-	// MSI and the previous raw-EXE protocol never share signing keys.
-	keyPath := filepath.Join(base, "HShell-Publisher", "msi-release-key.dpapi")
-	var seed []byte
-	if *initKey {
-		if _, err = os.Lstat(keyPath); errors.Is(err, os.ErrNotExist) {
-			seed = make([]byte, ed25519.SeedSize)
-			defer clear(seed)
-			if _, err = rand.Read(seed); err != nil {
-				return err
-			}
-			if err = profiles.WriteConfig(keyPath, seed); err != nil {
-				return err
-			}
-		} else if err != nil {
+	if *restore != "" {
+		key, err := openBackup(*restore, *stdin)
+		if err != nil {
 			return err
 		}
-	}
-	legacy, err := profiles.ReadConfig(keyPath, &seed)
-	defer clear(seed)
-	if err != nil || legacy || len(seed) != ed25519.SeedSize {
-		return errors.New("无法读取本机发布密钥")
-	}
-	key := ed25519.NewKeyFromSeed(seed)
-	defer clear(key)
-	if *initKey {
-		fmt.Println(base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey)))
+		defer clear(key)
+		if err := installKey(file, key); err != nil {
+			return err
+		}
+		fmt.Println("已核对并配置当前账户的发布密钥，可直接使用 -SignUpdate。")
 		return nil
 	}
-	file, err := os.Open(filepath.Join(*dir, update.Asset))
+	if *initKey {
+		return initChannel(file)
+	}
+	key, err := readLocal(file)
+	if err != nil {
+		return err
+	}
+	defer clear(key)
+	if *export != "" {
+		if err := checkPublisher(key); err != nil {
+			return err
+		}
+		pass, err := readPassphrase(*stdin, true)
+		if err != nil {
+			return err
+		}
+		defer clear(pass)
+		if err := exportKey(*export, key, pass); err != nil {
+			return err
+		}
+		fmt.Println("已导出加密发布密钥，请分开保管备份和口令。")
+		return nil
+	}
+	return sign(*dir, *ver, key)
+}
+
+func initChannel(file string) error {
+	if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
+		_, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return err
+		}
+		defer clear(key)
+		if err := installKey(file, key); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	key, err := readLocal(file)
+	if err != nil {
+		return err
+	}
+	defer clear(key)
+	fmt.Println(base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey)))
+	return nil
+}
+
+func sign(dir, ver string, key ed25519.PrivateKey) error {
+	file, err := os.Open(filepath.Join(dir, update.Asset))
 	if err != nil {
 		return err
 	}
@@ -70,11 +142,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	notes, err := update.ReleaseNotes(*ver)
+	notes, err := update.ReleaseNotes(ver)
 	if err != nil {
 		return err
 	}
-	m := update.Manifest{Version: *ver, Changes: notes, Platform: update.Platform, Size: n, SHA256: hash}
+	m := update.Manifest{Version: ver, Changes: notes, Platform: update.Platform, Size: n, SHA256: hash}
 	msg, err := m.Payload()
 	if err != nil {
 		return err
@@ -87,15 +159,15 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if err = os.WriteFile(filepath.Join(*dir, update.ManifestFile), append(data, '\n'), 0644); err != nil {
+	if err = os.WriteFile(filepath.Join(dir, update.ManifestFile), append(data, '\n'), 0644); err != nil {
 		return err
 	}
 	comment, err := m.ReleaseMarker()
 	if err != nil {
 		return err
 	}
-	if err = os.WriteFile(filepath.Join(*dir, "msi-marker.txt"), []byte(comment+"\n"), 0644); err != nil {
+	if err = os.WriteFile(filepath.Join(dir, "msi-marker.txt"), []byte(comment+"\n"), 0644); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(*dir, "SHA256SUMS.txt"), []byte(hash+"  "+update.Asset+"\n"), 0644)
+	return os.WriteFile(filepath.Join(dir, "SHA256SUMS.txt"), []byte(hash+"  "+update.Asset+"\n"), 0644)
 }

@@ -323,4 +323,4 @@ https://github.com/user-attachments/assets/1b1cf206-4af8-40f3-8f71-89d8d62349cf
 
 每次发布前在 [CHANGELOG.md](internal/update/CHANGELOG.md) 顶部添加 `## v主版本.次版本.修订号`。先写一条 `- 概览｜用户会看到的简短摘要`，再用新增、优化、修复、安全或升级分类写明具体变化和影响。摘要最多 40 个字符，每项最多 60 个字符，合计最多 24 条。构建时会检查最新一节和版本号，发布说明与程序包摘要一起签名。GitHub 发布页也应采用同一节的内容。
 
-维护者使用 `.\build.ps1 -DesktopTests -SignUpdate` 生成发布清单和校验值。仅上传 `HShell-x64.msi`，把 `msi-marker.txt` 中的完整 HTML 注释附在正式 Release 正文末尾，保留签名数据。签名工具只使用本机受 DPAPI 保护的发布密钥，普通构建不需要私钥。维护者要妥善备份发布密钥和相应的解密环境。独立分支如需建立自己的更新渠道，应配置独立仓库、密钥对和公钥，不要共用正式发布通道。
+维护者可以在不同的 Windows 电脑签发更新。换机时，请按[发布密钥迁移说明](docs/publishing.md)导入加密备份，或在构建时通过 `-ReleaseKey` 直接指定备份。已配置的电脑继续使用 `.\build.ps1 -DesktopTests -SignUpdate`。普通构建不需要私钥。每次发布只上传 `HShell-x64.msi`，将 `msi-marker.txt` 中完整的 HTML 注释附在正式 Release 正文末尾。

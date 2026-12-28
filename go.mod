@@ -18,6 +18,7 @@ require (
 	github.com/pkg/sftp v1.13.13
 	golang.org/x/crypto v0.62.0
 	golang.org/x/sys v0.51.0
+	golang.org/x/term v0.49.0
 	golang.org/x/text v0.45.0
 	mvdan.cc/sh/v3 v3.15.0
 )
