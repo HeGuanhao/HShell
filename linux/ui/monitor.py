@@ -92,7 +92,8 @@ class Monitor:
         io = info.get("diskIO", {})
         for key, value in (("接收", info.get("rx")), ("发送", info.get("tx")),
                            ("读取", io.get("readBytesPerSecond")), ("写入", io.get("writeBytesPerSecond"))):
-            self.values[key].set_text(size(value) + "/s" if value is not None and value >= 0 else "—")
+            ready = info.get("networkReady") if key in ("接收", "发送") else io.get("ready")
+            self.values[key].set_text(size(value) + "/s" if ready and value is not None and value >= 0 else "—")
         for pane in (self.volumes, self.tasks):
             clear(pane)
         for item in (info.get("volumes") or [])[:10]:

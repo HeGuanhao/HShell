@@ -27,6 +27,7 @@ class Session:
         self.head = box(gap=6)
         self.dot = add(self.head, label("●", "muted"))
         title = add(self.head, label(profile["name"], "", True))
+        title.set_width_chars(13)
         title.set_max_width_chars(20)
         self.head.set_tooltip_text(address(profile))
         add(self.head, button("", lambda: app.close_tab(self), "window-close-symbolic", "关闭标签"))
@@ -36,7 +37,11 @@ class Session:
         self.info = add(self.bar, label("", "muted", True), True)
         self.reconnect = add(self.bar, button("重新连接", lambda: app.retry(self), "view-refresh-symbolic"))
         terminal = add(top, box(), True)
+        terminal.get_style_context().add_class("terminal")
         self.vte = add(terminal, Vte.Terminal(), True)
+        self.vte.set_margin_start(10)
+        self.vte.set_margin_top(8)
+        self.vte.set_margin_bottom(5)
         self.vte.set_scrollback_lines(3000)
         self.vte.set_size(80, 24)
         self.vte.set_audible_bell(False)
@@ -170,7 +175,8 @@ class Session:
             GLib.source_remove(self.watch)
             self.watch = 0
         if self.slave is not None:
-            self.vte.set_pty(None)
+            # VTE owns the master. Closing our raw slave sends EOF. Explicit
+            # set_pty(None) can crash libvte 0.76 during widget teardown.
             os.close(self.slave)
             self.slave = None
 

@@ -58,11 +58,11 @@ class Files:
         add(self.tools, button("", self.load, "view-refresh-symbolic", "刷新"))
         for name, icon, op in (
             ("上传文件", "go-up-symbolic", lambda: self.upload(False)),
-            ("上传文件夹", "folder-upload-symbolic", lambda: self.upload(True)),
+            ("上传文件夹", "folder-open-symbolic", lambda: self.upload(True)),
             ("下载", "go-down-symbolic", self.download),
             ("新建文件夹", "folder-new-symbolic", lambda: self.action("mkdir")),
             ("新建文件", "document-new-symbolic", lambda: self.action("create")),
-            ("重命名", "edit-rename-symbolic", lambda: self.action("rename")),
+            ("重命名", "document-edit-symbolic", lambda: self.action("rename")),
             ("修改权限", "changes-prevent-symbolic", lambda: self.action("chmod")),
             ("删除文件或空目录", "user-trash-symbolic", lambda: self.action("remove"))):
             add(self.tools, button("", op, icon, name))

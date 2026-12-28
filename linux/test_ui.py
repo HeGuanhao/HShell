@@ -90,20 +90,28 @@ def test(app, server):
     wait(lambda: "终端已就绪" in text(), "VTE rendering UTF-8 split across SSH packets")
     tab.vte.feed_child(b"echo hshell-linux-ok\r")
     wait(lambda: "hshell-linux-ok" in text(), "VTE -> pty -> SSH -> VTE")
+    tab.sample()
+    wait(lambda: not tab.sampling, "second resource sample")
     shot("session", app.win)
     print("VTE input and output passed", flush=True)
     app.monitor.toggle()
-    tab.files.toggle()
     shot("monitor", app.monitor.window)
+    tab.files.toggle()
     shot("files", tab.files.window)
     app.monitor.toggle()
     tab.files.toggle()
     assert tab.online and app.active() is tab
-    other = app.open_profile(saved)
-    wait(lambda: other.online, "second session")
+    for i in range(12):
+        other = app.open_profile(saved)
+        wait(lambda: other.online, "second session")
+        if i % 2:
+            other.call("stop")
+            wait(lambda: not other.online, "remote disconnect")
+        app.close_tab(other, force=True)
+        wait(lambda: app.active() is tab, "return to first tab")
+        assert other.slave is None and not other.watch
+        settle(.08)
     assert len(checks) == 1
-    app.close_tab(other, force=True)
-    wait(lambda: app.active() is tab, "return to first tab")
     print("Detached monitor, files and multi-tab switching passed", flush=True)
 
     directory = tab.files.path

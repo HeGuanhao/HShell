@@ -3,7 +3,8 @@ window {
   font-size: 14px;
 }
 window button, window entry, window combobox { min-height: 28px; }
-window button { padding: 2px 9px; border-radius: 6px; }
+window button { padding: 3px 11px; border-radius: 6px; }
+window button image { margin: 0 3px; }
 window button.flat { padding: 2px 6px; }
 button.suggested-action {
   background-image: none; background-color: #196de0; color: white;
@@ -28,15 +29,31 @@ progressbar progress { background: #2884ef; }
 }
 .home label { color: #173257; }
 .home label.muted { color: #506784; }
+.home button { background: #f5f9ff; color: #194a80; border-color: #c3d6ee; box-shadow: none; text-shadow: none; }
+.home button:hover { background: #e3edfe; }
+.home button.suggested-action { background: #196de0; color: white; border-color: #0e62d2; }
+.home button.suggested-action:hover { background: #105fc9; }
 .home button.suggested-action label { color: white; }
 .home button.recent { background: alpha(white,0.65); border: 1px solid alpha(#428bdf,0.14); box-shadow: none; text-shadow: none; }
 .home button.recent:hover { background: white; }
 .brand { font-size: 35px; font-weight: 800; letter-spacing: -1px; }
+.night, .night .library, .night .monitor, .night notebook, .night notebook > header,
+.night treeview, .night viewport, .night scrolledwindow, .night .status {
+  background-color: #142136; color: #dfecff;
+}
+.night button, .night entry, .night .home button, .night treeview header button {
+  background: #1c324e; color: #dfecff; border-color: #365473; box-shadow: none; text-shadow: none;
+}
+.night button:disabled { color: #73859c; }
+.night button:hover, .night .home button:hover, .night treeview:selected { background: #26558c; }
+.night button.suggested-action, .night .home button.suggested-action { background: #196de0; color: white; }
+.night notebook tab, .night .muted, .night .group { color: #afc3d9; }
+.night notebook tab:checked { color: #f5faff; }
 .night .home { background-image: linear-gradient(to right, #142136, alpha(#132945,0.53)), url("coast.svg"); }
-.night .home label { color: #dfecff; }
+.night .home label, .night .home label.muted, .night .home button label { color: #dfecff; }
 .night .home .recent { background: alpha(#12243a,0.6); }
 .night .home .recent:hover { background: #143e71; }
 .files treeview { font-size: 13px; }
 .files button.flat { padding: 1px 3px; min-width: 26px; }
 .files treeview.view { -GtkTreeView-vertical-separator: 7; }
-vte-terminal { padding: 10px; }
+.terminal { background-color: #111d30; }

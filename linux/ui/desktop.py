@@ -38,7 +38,7 @@ class HShell(Gtk.Application):
         self.tools = add(layout, styled(box(gap=6, margin=7), "tools"))
         add(self.tools, button("新建连接", lambda: edit_profile(self), "list-add-symbolic", "新建连接  Ctrl+N", True))
         add(self.tools, button("连接管理", self.connections, "folder-symbolic", "连接管理  Ctrl+O"))
-        add(self.tools, button("监控", self.toggle_monitor, "utilities-system-monitor-symbolic", "切换系统监控"))
+        add(self.tools, button("监控", self.toggle_monitor, "computer-symbolic", "切换系统监控"))
         add(self.tools, button("文件", self.toggle_files, "folder-open-symbolic", "切换文件面板"))
         add(self.tools, Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
         self.duplicate = add(self.tools, button("", self.clone, "tab-new-symbolic", "用当前连接新建标签"))
