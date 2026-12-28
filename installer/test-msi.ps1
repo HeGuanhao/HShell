@@ -4,7 +4,7 @@
 param(
     [string]$Package = 'build\release\HShell-x64.msi',
     [string]$UpgradePackage,
-    [string]$PreviousPackage
+    [string[]]$PreviousPackage
 )
 $ErrorActionPreference = 'Stop'
 $installer = New-Object -ComObject WindowsInstaller.Installer
@@ -42,11 +42,10 @@ $code=Read-SetupProperty $Package 'ProductCode'
 $version=Read-SetupProperty $Package 'ProductVersion'
 $codes=@($code)
 $family=Read-SetupProperty $Package 'UpgradeCode'
-if ($PreviousPackage) {
-    $PreviousPackage = (Get-Item -LiteralPath $PreviousPackage).FullName
-    Assert-SetupResult ((Read-SetupProperty $PreviousPackage 'UpgradeCode') -eq $family) 'Unexpected previous family'
-    $oldCode = Read-SetupProperty $PreviousPackage 'ProductCode'
-    $codes += $oldCode
+foreach ($previous in $PreviousPackage) {
+    $oldPath = (Get-Item -LiteralPath $previous).FullName
+    Assert-SetupResult ((Read-SetupProperty $oldPath 'UpgradeCode') -eq $family) 'Unexpected previous family'
+    $codes += Read-SetupProperty $oldPath 'ProductCode'
 }
 Assert-SetupResult ($family -eq '{3C606197-F351-456F-9A22-9C6212205591}') 'Unexpected product family'
 foreach ($other in $installer.RelatedProducts($family)) { throw "An HShell version is already registered: $other" }
@@ -179,18 +178,21 @@ try {
     Invoke-SetupTest 'purge' @('/x',$code)
     Assert-SetupResult (!(Test-Path -LiteralPath $dir)) "Uninstall left an app directory: $dir"
 
-    if ($PreviousPackage) {
-        Invoke-SetupTest 'official-old' @('/i',('"'+$PreviousPackage+'"'),('INSTALLFOLDER="'+$parent+'"'),'HSDESKTOP=0','HSMENU=1')
-        Assert-Registration $oldCode (Read-SetupProperty $PreviousPackage 'ProductVersion')
+    foreach ($previous in $PreviousPackage) {
+        $oldPath = (Get-Item -LiteralPath $previous).FullName
+        $oldCode = Read-SetupProperty $oldPath 'ProductCode'
+        $oldVersion = Read-SetupProperty $oldPath 'ProductVersion'
+        Invoke-SetupTest "official-old-$oldVersion" @('/i',('"'+$oldPath+'"'),('INSTALLFOLDER="'+$parent+'"'),'HSDESKTOP=0','HSMENU=1')
+        Assert-Registration $oldCode $oldVersion
         Assert-Links @($false,$true,$false)
         New-SampleData
         Set-StaleLink $links[0]
-        Invoke-SetupTest 'official-to-candidate' @('/i',('"'+$Package+'"'))
+        Invoke-SetupTest "official-$oldVersion-to-candidate" @('/i',('"'+$Package+'"'))
         Assert-Registration $code $version
         Assert-SetupResult ($installer.ProductState($oldCode) -eq -1) 'Previous product remains registered'
         Assert-Links @($true,$true,$false)
         Assert-Data $true
-        Invoke-SetupTest 'remove-candidate' @('/x',$code)
+        Invoke-SetupTest "remove-candidate-after-$oldVersion" @('/x',$code)
         Assert-Links @($false,$false,$false)
         Assert-Data $false
     }

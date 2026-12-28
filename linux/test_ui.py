@@ -1,6 +1,6 @@
 """Exercise the packaged desktop on Xvfb. No credentials or real hosts."""
 import json
-import os
+import faulthandler
 from pathlib import Path
 import subprocess
 import sys
@@ -10,9 +10,8 @@ import traceback
 root, shots = map(Path, sys.argv[1:])
 sys.path.insert(0, str(root / "HShell"))
 from desktop import HShell
-from widgets import Gtk, GLib, Gdk
+from widgets import Gtk, GLib, Gdk, Vte
 import connections
-import session
 
 
 def wait(predicate, label, timeout=12):
@@ -49,7 +48,8 @@ def rpc(core, op, **args):
 
 def test(app, server):
     wait(lambda: app.version, "initialization")
-    print("Linux desktop started", app.version, flush=True)
+    faulthandler.enable()
+    print("Linux desktop started", app.version, "VTE", Vte.get_minor_version(), flush=True)
     assert not app.profiles
     assert connections.parse_target("demo@[::1]:2222") == {"host": "::1", "user": "demo", "port": 2222}
     shot("home", app.win)
@@ -83,10 +83,12 @@ def test(app, server):
     assert "readme.txt" in items and "配置示例.yaml" in items
 
     def text():
-        return tab.vte.get_text(None, None)[0]
+        if hasattr(tab.vte, "get_text_format"):
+            return tab.vte.get_text_format(Vte.Format.TEXT) or ""
+        return tab.vte.get_text(None, None)[0] or ""
 
     wait(lambda: "终端已就绪" in text(), "VTE rendering UTF-8 split across SSH packets")
-    tab.vte.feed_child_binary(b"echo hshell-linux-ok\r")
+    tab.vte.feed_child(b"echo hshell-linux-ok\r")
     wait(lambda: "hshell-linux-ok" in text(), "VTE -> pty -> SSH -> VTE")
     shot("session", app.win)
     print("VTE input and output passed", flush=True)

@@ -14,6 +14,8 @@ tar -xzf build/linux/HShell-linux-amd64.tar.gz -C "$qa"
 diff -qr "$qa/HShell" "$qa/extracted/usr/lib/hshell"
 [[ $("$qa/extracted/usr/bin/hshell" --version) == "$(dpkg-deb -f "$deb" Version)" ]]
 go build -mod=readonly -o "$qa/server" ./linux/testdata/fixture
-dbus-run-session -- xvfb-run -a -s '-screen 0 1440x960x24' timeout 120s /usr/bin/python3 -I linux/test_ui.py "$qa" "$PWD/build/linux-shots"
+status=0
+dbus-run-session -- xvfb-run -a -s '-screen 0 1440x960x24' timeout 120s /usr/bin/python3 -I linux/test_ui.py "$qa" "$PWD/build/linux-shots" || status=$?
 go vet -mod=readonly ./internal/... ./linux/core
 go test -mod=readonly -count=1 -p 2 ./internal/... ./linux/core
+exit "$status"

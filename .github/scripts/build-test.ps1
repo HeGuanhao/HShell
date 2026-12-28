@@ -29,9 +29,16 @@ $version = ([version]$exe.VersionInfo.ProductVersion).ToString(3)
 $next = [version]$version
 $simulated = '{0}.{1}.{2}' -f $next.Major, $next.Minor, ($next.Build+1)
 & .\installer\build.ps1 -Exe $exe.FullName -Version $simulated -OutputDirectory 'build\upgrade-qa'
-# This is a pinned, previously released MSI, not a rebuilt substitute.
-$previous = Join-Path $env:RUNNER_TEMP 'HShell-1.4.2.msi'
-Invoke-WebRequest -Uri 'https://github.com/HeGuanhao/HShell/releases/download/v1.4.2/HShell-x64.msi' -OutFile $previous -MaximumRetryCount 3
-if ((Get-FileHash -LiteralPath $previous).Hash -ne '042158114c6988732d9e15dd8b9ef3d11274a3ae05e15aab9e2dc2c09acc38ed') { throw 'Unexpected historical MSI' }
+# Exercise the actual published packages, including the last release.
+$historical = [ordered]@{
+    '1.4.2' = '042158114c6988732d9e15dd8b9ef3d11274a3ae05e15aab9e2dc2c09acc38ed'
+    '1.5.0' = '497dd6f23d5eaa2f9992ab7ae8117c33aa2bc61041641aeeade28385cbefbfc5'
+}
+$previous = foreach ($old in $historical.Keys) {
+    $file = Join-Path $env:RUNNER_TEMP "HShell-$old.msi"
+    Invoke-WebRequest -Uri "https://github.com/HeGuanhao/HShell/releases/download/v$old/HShell-x64.msi" -OutFile $file -MaximumRetryCount 3
+    if ((Get-FileHash -LiteralPath $file).Hash -ne $historical[$old]) { throw "Unexpected historical MSI $old" }
+    $file
+}
 & .\installer\test-msi.ps1 -PreviousPackage $previous -UpgradePackage 'build\upgrade-qa\HShell-x64.msi'
 "version=$version" >> $env:GITHUB_OUTPUT

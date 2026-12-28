@@ -400,6 +400,10 @@ class HShell(Gtk.Application):
             GLib.source_remove(self.timer)
         for tab in list(self.tabs.values()):
             tab.close()
+        if self.monitor.window:
+            self.monitor.window.destroy()
+        if self.win:
+            self.win.destroy()
         if self.core:
             self.core.close()
         Gtk.Application.do_shutdown(self)
