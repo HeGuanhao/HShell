@@ -303,6 +303,23 @@ func TestPreserveModifiedPackages(t *testing.T) {
 	}
 }
 
+func TestReleaseWithLinuxAssets(t *testing.T) {
+	f := signed(t, []byte(msiHeader+"payload"), "1.6.0")
+	var r map[string]any
+	if err := json.Unmarshal(f.release(), &r); err != nil {
+		t.Fatal(err)
+	}
+	r["assets"] = []any{
+		map[string]any{"name": "HShell-linux-amd64.deb", "size": 123},
+		r["assets"].([]any)[0],
+		map[string]any{"name": "HShell-linux-amd64.tar.gz", "size": 456},
+	}
+	body, _ := json.Marshal(r)
+	if m, err := parseRelease(body, f.key); err != nil || m.Version != "1.6.0" {
+		t.Fatal("Windows package missing from multi-platform release", err)
+	}
+}
+
 func TestVerifyReleaseBody(t *testing.T) {
 	f := signed(t, []byte(msiHeader+"ok"), "1.5.0")
 	for _, change := range []func(map[string]any){

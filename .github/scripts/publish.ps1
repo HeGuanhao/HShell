@@ -29,6 +29,10 @@ function Confirm-Preview {
     $matchesFound = @($artifacts.artifacts | Where-Object { !$_.expired -and $_.name -ceq $name })
     if ($matchesFound.Count -ne 1) { throw 'No unique verified artifact. Run a new preview.' }
     "name=$name" >> $env:GITHUB_OUTPUT
+    $linuxName = "verified-linux-$($run.id)-$($run.run_attempt)"
+    $linuxMatches = @($artifacts.artifacts | Where-Object { !$_.expired -and $_.name -ceq $linuxName })
+    if ($linuxMatches.Count -ne 1) { throw 'No unique verified Linux artifact. Run a new preview.' }
+    "linux_name=$linuxName" >> $env:GITHUB_OUTPUT
 }
 function Publish-VerifiedRelease([string]$Title, [string]$Version, [string]$Notes, [string[]]$Files) {
     Assert-ReleaseHead
