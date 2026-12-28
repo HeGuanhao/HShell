@@ -31,6 +31,59 @@ func folderSource(t *testing.T) (string, []byte) {
 	return parent, b
 }
 
+func TestFolderLocalEntryUsesHandleMetadata(t *testing.T) {
+	dir := t.TempDir()
+	name := filepath.Join(dir, "子目录")
+	if err := os.Mkdir(name, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	side := folderSide{root: root}
+	// Supply an old directory index timestamp without relying on NTFS timing.
+	stale, err := fs.Stat(fstest.MapFS{"子目录": &fstest.MapFile{Mode: fs.ModeDir | 0700}}, "子目录")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := side.localEntry(".", stale)
+	if err != nil || got.ModTime().Equal(stale.ModTime()) {
+		t.Fatalf("stale directory metadata retained: %v", err)
+	}
+	if err := side.check(context.Background(), itemOf("子目录", got)); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(name, "file.txt")
+	if err := os.WriteFile(file, []byte("1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.Lstat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("123"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := side.localEntry("子目录", old)
+	if err != nil || fresh.Size() != 3 {
+		t.Fatalf("stale size retained: %v", err)
+	}
+	if err := side.check(context.Background(), itemOf("子目录/file.txt", old)); !errors.Is(err, errTreeChanged) {
+		t.Fatal("change after planning accepted", err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(file, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := side.localEntry("子目录", fresh); !errors.Is(err, errTreeChanged) {
+		t.Fatal("type swap accepted", err)
+	}
+}
+
 func TestFolderWorkers(t *testing.T) {
 	one, two := &session{id: "one"}, &session{id: "two"}
 	q := transferPool{workers: 4, limit: 4, order: []*session{one, two}, waiting: map[*session][]*job{}}

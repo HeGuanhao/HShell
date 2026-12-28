@@ -137,6 +137,26 @@ func (s folderSide) check(ctx context.Context, it folderItem) error {
 	return s.canonical(ctx, it.rel)
 }
 
+// On NTFS the parent directory index can lag behind a write to a child.
+// Use the same root-relative handle metadata as check and copyMember in
+// both passes. Never follow a link or accept a change of entry type.
+func (s folderSide) localEntry(dir string, listed fs.FileInfo) (fs.FileInfo, error) {
+	if reparse(listed) || !listed.IsDir() && !listed.Mode().IsRegular() {
+		return listed, nil // counted as skipped, never opened
+	}
+	if !archiveNameOK(listed.Name()) {
+		return nil, diag.Errorf(diag.FilePath, "文件名不适用于 Windows 或不安全，已停止传输 · %q", listed.Name())
+	}
+	current, err := s.stat(path.Join(dir, listed.Name()))
+	if err != nil {
+		return nil, err
+	}
+	if reparse(current) || current.Mode().Type() != listed.Mode().Type() || current.Name() != listed.Name() {
+		return nil, errTreeChanged
+	}
+	return current, nil
+}
+
 func (s folderSide) visit(ctx context.Context, dir folderItem, add func(fs.FileInfo) error) error {
 	if err := s.check(ctx, dir); err != nil {
 		return err
@@ -154,7 +174,14 @@ func (s folderSide) visit(ctx context.Context, dir folderItem, add func(fs.FileI
 			return err
 		}
 		batch, err := d.Readdir(64)
-		for _, info := range batch {
+		for _, listed := range batch {
+			if e := ctx.Err(); e != nil {
+				return e
+			}
+			info, e := s.localEntry(dir.rel, listed)
+			if e != nil {
+				return e
+			}
 			if e := add(info); e != nil {
 				return e
 			}
