@@ -86,6 +86,13 @@ class Core:
             self.callbacks[self.serial] = callback
             parameters["serial"] = self.serial
         data = json.dumps(dict(op=op, **parameters), ensure_ascii=False).encode() + b"\n"
+        # The Go scanner accepts at most 2 MiB including the newline. An
+        # oversized paste in the editor must not kill unrelated SSH tabs.
+        if len(data) > 2 << 20:
+            GLib.idle_add(self._deliver, {"kind": "reply", "id": parameters.get("id"),
+                                         "serial": parameters.get("serial"),
+                                         "error": "内容过长，未发送。远程编辑最多支持 256 KiB。"})
+            return
         try:
             self.commands.put_nowait(data)
         except queue.Full:

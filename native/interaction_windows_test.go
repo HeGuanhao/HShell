@@ -359,9 +359,11 @@ func TestNativeApplicationMenu(t *testing.T) {
 
 type pendingDouble struct{ closed, installed bool }
 
+const testUpdateVersion = "1.6.1"
+
 func (p *pendingDouble) Close()          { p.closed = true }
 func (p *pendingDouble) Install() error  { p.installed = true; return nil }
-func (p *pendingDouble) Version() string { return "1.6.0" }
+func (p *pendingDouble) Version() string { return testUpdateVersion }
 
 func TestStartupVersion(t *testing.T) {
 	z := newStudio(t)
@@ -372,7 +374,7 @@ func TestStartupVersion(t *testing.T) {
 	for len(changes) < 10 {
 		changes = append(changes, "新增｜测试日志分页")
 	}
-	sample := &update.Manifest{Version: "1.6.0", Changes: changes, Size: 7696384}
+	sample := &update.Manifest{Version: testUpdateVersion, Changes: changes, Size: 7696384}
 	z.updates.lookup = func(ctx context.Context, ver string) (*update.Manifest, error) {
 		if ver != version || ctx.Err() != nil {
 			return nil, update.ErrNetwork
@@ -564,7 +566,7 @@ func TestCloseDuringUpdateCheck(t *testing.T) {
 	z.updates.lookup = func(ctx context.Context, current string) (*update.Manifest, error) {
 		select {
 		case <-result:
-			return &update.Manifest{Version: "1.6.0", Size: 1024, Changes: releaseEntries[0].Changes}, nil
+			return &update.Manifest{Version: testUpdateVersion, Size: 1024, Changes: releaseEntries[0].Changes}, nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}

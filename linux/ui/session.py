@@ -158,7 +158,7 @@ class Session:
             return False
         menu = Gtk.Menu()
         for text, cb in (("复制", self.copy), ("粘贴", self.paste), ("清屏", lambda: self.vte.reset(True, True)),
-                         ("复制会话", lambda: self.app.open_profile(self.profile)),
+                         ("复制会话", lambda: self.app.reopen(self)),
                          ("断开连接", lambda: self.call("stop"))):
             item = Gtk.MenuItem(label=text)
             item.connect("activate", lambda _, f=cb: f())

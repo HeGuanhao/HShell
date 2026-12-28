@@ -10,7 +10,7 @@ Debian 12、Ubuntu 22.04 或更高版本可在下载目录执行以下命令，�
 sudo apt install ./HShell-linux-amd64.deb
 ```
 
-要使用通用压缩包，先安装发行版提供的 Python 3.9+、PyGObject、GTK 3、VTE 2.91（0.62+）、librsvg 和中文字体。在 Debian 系统中可以运行以下命令。
+要使用通用压缩包，先安装发行版提供的 Python 3.9+、PyGObject、GTK 3、VTE 2.91（0.68+）、librsvg 和中文字体。在 Debian 系统中可以运行以下命令。
 
 ```sh
 sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 librsvg2-common fonts-noto-cjk

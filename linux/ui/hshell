@@ -15,6 +15,9 @@ sys.path.insert(0, str(base))
 
 try:
     from desktop import HShell
+    from widgets import Vte
+    if not hasattr(Vte.Terminal, "paste_text"):
+        sys.exit("请先升级 VTE 2.91 至 0.68 或更高版本。")
 except (ImportError, ValueError) as exc:
     sys.exit(f"请安装 Python 3、PyGObject、GTK 3 与 VTE 2.91。\n{exc}")
 

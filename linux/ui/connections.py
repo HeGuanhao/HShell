@@ -93,6 +93,7 @@ def edit_profile(app, original=None):
     update(None)
     d.show_all()
     (host if not p.get("host") else secret if secret.get_sensitive() else name).grab_focus()
+    connect = None
     while True:
         result = d.run()
         if result not in (2, Gtk.ResponseType.OK):
@@ -111,20 +112,24 @@ def edit_profile(app, original=None):
         d.set_sensitive(False)
 
         def saved(row, error):
+            nonlocal connect
             d.set_sensitive(True)
             if error:
                 alert(d, error, "未保存连接")
+                d.response(4)
                 return
-            d.response(3)
             app.refresh_profiles()
             if result == Gtk.ResponseType.OK:
-                app.open_profile(row, pw)
+                connect = (row, pw)
+            d.response(3)
 
         app.core.send("save", saved, draft=draft)
         if d.run() == 3:
             break
     secret.set_text("")
     d.destroy()
+    if connect:
+        app.open_profile(*connect)
 
 
 def authenticate(tab, kind, event):

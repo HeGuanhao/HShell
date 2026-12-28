@@ -5,9 +5,11 @@
 日常发布可在任意电脑用仓库所有者账号操作，无需本机保存私钥或安装编译工具。适用于受保护的 `main`，不会因推送、标签或 PR 自动触发。
 
 1. 核对 `native/window_windows.go`、`winres/winres.json` 和 [版本日志](../internal/update/CHANGELOG.md) 顶部的版本号，测试并合入 main。
-2. 打开 [Actions → Windows 正式版](https://github.com/HeGuanhao/HShell/actions/workflows/release.yml)，选择 **Run workflow** 和 **main**。首次运行将编号留空。这一步在全新的 Windows 运行器里构建、测试 MSI 安装与升级，再在独立任务签署清单并由客户端验证。预演不建标签也不发布。
+2. 打开 [Actions → HShell 正式版](https://github.com/HeGuanhao/HShell/actions/workflows/release.yml)，选择 **Run workflow** 和 **main**。首次运行将编号留空。Windows 任务构建 MSI，测试安装、升级和卸载。Linux 任务构建 deb 和 tar.gz，在 Ubuntu 上安装，并在虚拟显示器中验证原生图形客户端。两个任务都通过后，独立的签发任务才会签署 Windows 更新清单并由客户端验证。预演不建标签也不发布。
 3. 检查预演结果，记下摘要中的运行 ID。重新选 **Run workflow** 和 **main**，填入该 ID。发布任务只接受相同提交、由所有者成功预演且仍有效的原包。复验签名后上传草稿，对照 GitHub 的文件名、字节数、SHA-256 和清单，最后发布并检查 latest。预演包保留 5 天。若 main 已变化或过期，请重新预演。
 4. 从已安装的版本检查更新，核对版本与改动。只有选择下载后才会获取 MSI。正常发布无需变更密钥，也无需用户先卸载。
+
+在开发分支上手动触发同一工作流且不填编号时，仅运行无签名权限的 Linux 验证。开发分支的运行编号不能用于正式发布。Linux 包的 SHA-256 随发布说明提供，Windows 客户端的签名清单只覆盖 MSI 和同版更新说明。
 
 签名任务使用仅限 main 的环境 `hshell-release-v2`。其中 `HSHELL_MSI_BACKUP_B64` 保存加密 OpenSSH 备份的标准 Base64，`HSHELL_MSI_PASSPHRASE` 保存独立口令。两项都只提供给签发步骤。构建步骤没有签名机密，发布步骤没有私钥。更改 main 的代码可能影响后续签发，必须审查工作流、签发工具和依赖。请保护 GitHub 账户与环境管理权限，另存离线加密备份。
 
@@ -63,7 +65,7 @@ go run -mod=readonly ./tools/release -import-key 'D:\Private\HShell-MSI.hshellke
 
 1. 正式构建前，同步修改 `native/window_windows.go`、`winres/winres.json` 和 [版本日志](../internal/update/CHANGELOG.md)。确保构建和签名命令成功，发布的提交与安装包相符。
 2. 在下方命令中指定实际输出目录，验证清单、校验值和安装包。验证失败时停止发布。
-3. 在仓库创建对应版本的 Release。只上传 `HShell-x64.msi`，把 `msi-marker.txt` 中的完整 HTML 注释附在发布说明末尾。保留注释里的签名数据，供旧版客户端检查更新。
+3. 从同一提交按 [Linux 构建说明](../linux/README.md#从源码构建)生成并验证两个 Linux 包。在仓库创建对应版本的 Release，上传 `HShell-x64.msi`、`HShell-linux-amd64.deb` 和 `HShell-linux-amd64.tar.gz`。核对三个文件的 SHA-256，把 `msi-marker.txt` 中的完整 HTML 注释附在发布说明末尾。保留注释里的签名数据，供旧版客户端检查更新。
 
 ```powershell
 $env:HSHELL_RELEASE_DIR = (Resolve-Path 'build\release').Path

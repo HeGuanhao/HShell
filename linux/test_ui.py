@@ -46,6 +46,22 @@ def rpc(core, op, **args):
     return value
 
 
+def in_dialog(title, action):
+    # The GTK nested loop is also how a user interacts with these forms.
+    def respond():
+        for w in Gtk.Window.list_toplevels():
+            if isinstance(w, Gtk.Dialog) and w.get_visible() and w.get_title() == title:
+                try:
+                    action(w)
+                except Exception:
+                    traceback.print_exc()
+                    w.response(Gtk.ResponseType.CANCEL)
+                    raise
+                return False
+        return True
+    GLib.timeout_add(90, respond)
+
+
 def test(app, server):
     wait(lambda: app.version, "initialization")
     faulthandler.enable()
@@ -56,12 +72,26 @@ def test(app, server):
     app.theme()
     shot("night", app.win)
     app.theme()
-    profile = dict(name="开发环境 · Linux", host="127.0.0.1", port=server["port"], user="demo",
-                   auth="password", encoding="utf-8", group="本机测试", startDir="/home/demo")
-    saved = rpc(app.core, "save", draft=dict(profile=profile, secret=server["secret"], remember=True))
-    assert saved["remembered"] and "secret" not in saved
-    app.refresh_profiles()
+
+    def fill(d):
+        grid = next(w for w in d.get_content_area().get_children() if isinstance(w, Gtk.Grid))
+        for i, field in ((0, "开发环境 · Linux"), (1, "本机测试"), (10, "/home/demo")):
+            grid.get_child_at(1, i).set_text(field)
+        assert grid.get_child_at(1, 3).get_text() == "demo"
+        shot("connections", d)
+        password = grid.get_child_at(1, 6)
+        assert not password.get_visibility()
+        password.set_text(server["secret"])
+        grid.get_child_at(1, 7).set_active(True)
+        d.response(2)  # Save without connecting.
+
+    app.target.set_text(f"demo@127.0.0.1:{server['port']}")
+    in_dialog("新建连接", fill)
+    app.quick()
+    app.target.set_text("")
     wait(lambda: app.profiles, "connection list")
+    saved, = app.profiles
+    assert saved["remembered"] and "secret" not in saved and not app.tabs
     assert server["secret"].encode() not in (root / "config/hshell/connections.json").read_bytes()
     assert (root / "data/hshell/profile.key").stat().st_mode & 0o077 == 0
     checks = []
@@ -90,6 +120,9 @@ def test(app, server):
     wait(lambda: "终端已就绪" in text(), "VTE rendering UTF-8 split across SSH packets")
     tab.vte.feed_child(b"echo hshell-linux-ok\r")
     wait(lambda: "hshell-linux-ok" in text(), "VTE -> pty -> SSH -> VTE")
+    Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text("中文粘贴测试", -1)
+    tab.paste()
+    wait(lambda: "中文粘贴测试" in text(), "GTK clipboard to SSH")
     tab.sample()
     wait(lambda: not tab.sampling, "second resource sample")
     shot("session", app.win)
@@ -102,7 +135,7 @@ def test(app, server):
     tab.files.toggle()
     assert tab.online and app.active() is tab
     for i in range(12):
-        other = app.open_profile(saved)
+        other = app.reopen(tab)
         wait(lambda: other.online, "second session")
         if i % 2:
             other.call("stop")
@@ -129,11 +162,31 @@ def test(app, server):
     new_file = next(x for x in rows["entries"] if x["name"] == target.name)
     doc = rpc(app.core, "read", id=tab.id, dir=directory, entry=new_file)
     assert "测试文件" in doc["text"]
-    rpc(app.core, "discardEdit", id=tab.id, token=doc["token"])
+    rejected = []
+    tab.call("write", lambda _, err: rejected.append(err), token=doc["token"], text="a" * (2 << 20))
+    wait(lambda: rejected, "oversize edit")
+    assert rejected[0] and tab.online
+
+    def edit(d):
+        pane = next(w for w in d.get_content_area().get_children() if isinstance(w, Gtk.ScrolledWindow))
+        view = pane.get_child()
+        assert view.get_editable()
+        view.get_buffer().set_text("HShell 修改并保存\n")
+        shot("edit", d)
+        d.response(Gtk.ResponseType.OK)
+
+    before = tab.files.seq
+    in_dialog(target.name, edit)
+    tab.files.edit(target.name, doc, None)
+    wait(lambda: tab.files.seq > before and tab.files.tools.get_sensitive(), "refresh after save")
+    changed = next(r[-1] for r in tab.files.model if r[-1]["name"] == target.name)
+    after = rpc(app.core, "read", id=tab.id, dir=directory, entry=changed)
+    assert after["text"] == "HShell 修改并保存\n" and "CRLF" in after["format"]
+    rpc(app.core, "discardEdit", id=tab.id, token=after["token"])
     app.close_tab(tab, force=True)
     assert not app.tabs
     shot("recent", app.win)
-    print("SFTP listing, reading, upload and download passed", flush=True)
+    print("SFTP listing, reading, upload, download and editing passed", flush=True)
     assert not app.core.diag.failed
 
 
@@ -156,6 +209,9 @@ def run():
         def close_dialog():
             for w in Gtk.Window.list_toplevels():
                 if isinstance(w, Gtk.MessageDialog) and w.get_visible():
+                    if w.props.text == "确认保存到远程服务器？" and w.props.secondary_text == "下载.txt":
+                        w.response(Gtk.ResponseType.OK)
+                        continue
                     print("unexpected dialog:", w.props.text, w.props.secondary_text, flush=True)
                     w.response(Gtk.ResponseType.CLOSE)
             return True

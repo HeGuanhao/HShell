@@ -1,14 +1,22 @@
 # HShell
 
-Windows 10 / 11 x64 轻量 SSH 终端，由 HeGuanhao 开发。一个窗口内管理多台主机、查看 Linux 资源、编辑远程文件、并发上传和下载。
+适用于 Windows 10 / 11 x64 和 Linux x86_64 的 SSH 终端，由 HeGuanhao 开发。一个窗口内管理多台主机、查看 Linux 资源、编辑远程文件、并发上传和下载。
 
-**[下载 Windows x64 安装包](https://github.com/HeGuanhao/HShell/releases/latest/download/HShell-x64.msi)**　·　[版本和校验值](https://github.com/HeGuanhao/HShell/releases/latest)　·　[错误码速查](internal/diag/README.md)　·　[版本日志](internal/update/CHANGELOG.md)　·　[测试结果](docs/validation-1.5.0.md)
+| 系统 | 最新正式版 | 使用方式 |
+| --- | --- | --- |
+| Windows x64 | [HShell-x64.msi](https://github.com/HeGuanhao/HShell/releases/latest/download/HShell-x64.msi) | 双击安装或直接覆盖升级 |
+| Debian / Ubuntu x86_64 | [HShell-linux-amd64.deb](https://github.com/HeGuanhao/HShell/releases/latest/download/HShell-linux-amd64.deb) | `sudo apt install ./HShell-linux-amd64.deb` |
+| 其他 Linux x86_64 桌面 | [HShell-linux-amd64.tar.gz](https://github.com/HeGuanhao/HShell/releases/latest/download/HShell-linux-amd64.tar.gz) | 安装依赖，解压后运行 `./HShell/hshell` |
+
+[版本和校验值](https://github.com/HeGuanhao/HShell/releases/latest)　·　[Linux 安装、快捷键及功能范围](linux/README.md)　·　[错误码速查](internal/diag/README.md)　·　[版本日志](internal/update/CHANGELOG.md)　·　[测试方法](docs/testing.md)
+
+**Linux 桌面版**使用 GTK 3、VTE 和系统 Python 3，支持多标签 SSH、独立监控栏、远程编辑及 SFTP。请以普通用户身份运行。配置与 Windows 分开保存。下文的安装、菜单、托盘和数据迁移说明以 Windows 版为准。
 
 下载链接始终指向最新正式版本。**v1.4.0 及以上安装版**可在「帮助 → 检查更新」里直接升级。**v1.3.2 及更早的独立 EXE** 请先从托盘退出，手动安装 MSI 一次，再按提示导入连接。升级时请勿先卸载。
 
 ## 安装与旧版迁移
 
-1. 下载并双击 `HShell-x64.msi`。v1.4.0 起，正式版只提供 MSI。使用旧版单文件程序的用户请先保存工作，从系统托盘退出旧版，**手动安装一次**。原来的 EXE 更新器无法安装 MSI。
+1. 下载并双击 `HShell-x64.msi`。v1.4.0 起，Windows 正式版使用 MSI。使用旧版单文件程序的用户请先保存工作，从系统托盘退出旧版，**手动安装一次**。原来的 EXE 更新器无法安装 MSI。
 2. 选择当前账户可写的本地文件夹。选 `D:\Programs` 后，路径框会显示 `D:\Programs\HShell\`。如果已经选到 HShell，向导不会再套一层。默认位置为 `%LOCALAPPDATA%\Programs\HShell\`。
 3. 首次安装默认只勾选**创建桌面快捷方式**。升级沿用原有选择，已有同名快捷方式会指向新版，不用取消勾选。若同一版本的图标丢失，可重开同版 MSI，选「修复安装」。开始菜单和登录自启不会自动开启。
 4. 如果首次启动发现 `%LOCALAPPDATA%\HShell` 中的旧数据，使用原 Windows 账户选择是否导入。**旧版原件始终保留**，新版独立保存后续改动。
@@ -23,7 +31,7 @@ Windows 10 / 11 x64 轻量 SSH 终端，由 HeGuanhao 开发。一个窗口内�
 
 **升级保留配置，主动卸载删除配置。** 后续版本直接运行新 MSI，沿用原安装位置。不要先卸载。需要卸载时，退出 HShell，再打开 Windows **设置 → 应用 → 已安装的应用**（Windows 10 为“应用和功能”），选择 HShell → 卸载。也可重新打开同版安装包。主动卸载会清除本次安装管理的连接、凭据、设置、工作区、日志、断点及更新缓存。旧版原件、外部私钥和用户保存的文件仍保留。卸载前如有未完成的传输，请先继续或清理，避免失去断点。
 
-**升级末尾遇到 1307 提示时**，先看路径和安装阶段。若正在删除备份文件，且提示指向 `Config.Msi\*.rbf`，请让安装向导走到最终结果，再核对「帮助 → 关于 HShell」中的版本。请勿先卸载或自行清理系统目录。详见[如何核对安装是否成功](internal/diag/README.md#回滚文件权限提示)。
+**升级末尾的 1307 提示**　v1.6.0 起，向导会自动确认清理 `Config.Msi\*.rbf` 时符合条件的 1926 / 1307 提示。其他权限问题仍会显示，回滚功能保留。请勿先卸载或自行清理系统目录。详见[如何核对安装是否成功](internal/diag/README.md#回滚文件权限提示)。
 
 ## 38 秒看新版
 
@@ -323,6 +331,8 @@ https://github.com/user-attachments/assets/1b1cf206-4af8-40f3-8f71-89d8d62349cf
 
 ## 开发者构建
 
+在 Linux x86_64 上运行 `bash linux/build.sh` 和 `bash linux/test.sh`，构建并验证 deb 和 tar.gz。详见 [Linux 构建说明](linux/README.md#从源码构建)。
+
 在 Windows x64 上准备 Go 1.26、Visual Studio C++ Build Tools（x64）、Windows SDK 和 WiX Toolset 4，安装匹配版本的 `WixToolset.UI.wixext` 扩展，也可用 `HSHELL_WIX_UI` 指向它的 DLL。在仓库根目录运行以下 PowerShell 命令。
 
 ```powershell
@@ -333,4 +343,4 @@ https://github.com/user-attachments/assets/1b1cf206-4af8-40f3-8f71-89d8d62349cf
 
 每次发布前在 [CHANGELOG.md](internal/update/CHANGELOG.md) 顶部添加 `## v主版本.次版本.修订号`。先写一条 `- 概览｜用户会看到的简短摘要`，再用新增、优化、修复、安全或升级分类写明具体变化和影响。摘要最多 40 个字符，每项最多 60 个字符，合计最多 24 条。构建时会检查最新一节和版本号，发布说明与程序包摘要一起签名。GitHub 发布页也应采用同一节的内容。
 
-维护者在任意电脑上登录 GitHub 后，可通过 [Actions → Windows 正式版](https://github.com/HeGuanhao/HShell/actions/workflows/release.yml) 先预演再发布。两次操作使用同一份安装包。详见[签发与故障恢复](docs/publishing.md)。本地普通构建不需要私钥。
+维护者在任意电脑上登录 GitHub 后，可通过 [Actions → HShell 正式版](https://github.com/HeGuanhao/HShell/actions/workflows/release.yml) 先预演再发布。两次操作使用同一批 Windows 和 Linux 包。详见[签发与故障恢复](docs/publishing.md)。本地普通构建不需要私钥。

@@ -36,7 +36,7 @@ class HShell(Gtk.Application):
         layout = box(True)
         self.win.add(layout)
         self.tools = add(layout, styled(box(gap=6, margin=7), "tools"))
-        add(self.tools, button("新建连接", lambda: edit_profile(self), "list-add-symbolic", "新建连接  Ctrl+N", True))
+        add(self.tools, button("新建连接", lambda: edit_profile(self), "list-add-symbolic", "新建连接  Ctrl+Shift+N", True))
         add(self.tools, button("连接管理", self.connections, "folder-symbolic", "连接管理  Ctrl+O"))
         add(self.tools, button("监控", self.toggle_monitor, "computer-symbolic", "切换系统监控"))
         add(self.tools, button("文件", self.toggle_files, "folder-open-symbolic", "切换文件面板"))
@@ -191,11 +191,16 @@ class HShell(Gtk.Application):
             tab.offline(f"本机伪终端不可用 · {exc}")
         return tab
 
-    def retry(self, tab, secret=""):
+    def reopen(self, tab, secret=""):
         row = next((x for x in self.profiles if x["id"] == tab.profile["id"]), None)
         if not row:
             return alert(self.win, "这条连接已删除，请新建连接。")
-        if self.open_profile(row, secret):
+        if any(tab.profile.get(k) != row.get(k) for k in ("host", "port", "user", "auth", "keyPath", "jumpID")):
+            return alert(self.win, "该连接的登录信息已改变，请从连接管理中重新打开。")
+        return self.open_profile(row, secret)
+
+    def retry(self, tab, secret=""):
+        if self.reopen(tab, secret):
             self.close_tab(tab, force=True)
 
     def close_tab(self, tab, force=False):
@@ -327,7 +332,7 @@ class HShell(Gtk.Application):
 
     def clone(self):
         if self.active():
-            self.open_profile(self.active().profile)
+            self.reopen(self.active())
 
     def stop(self):
         tab = self.active()

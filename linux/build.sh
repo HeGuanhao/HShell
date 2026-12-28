@@ -36,7 +36,7 @@ Section: net
 Priority: optional
 Architecture: amd64
 Maintainer: HeGuanhao <119019103+HeGuanhao@users.noreply.github.com>
-Depends: python3 (>= 3.9), python3-gi, gir1.2-gtk-3.0, gir1.2-vte-2.91 (>= 0.62), librsvg2-common
+Depends: python3 (>= 3.9), python3-gi, gir1.2-gtk-3.0, gir1.2-vte-2.91 (>= 0.68), librsvg2-common
 Recommends: fonts-noto-cjk
 Homepage: https://github.com/HeGuanhao/HShell
 Description: Native GTK SSH terminal and SFTP client
