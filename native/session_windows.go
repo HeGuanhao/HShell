@@ -678,3 +678,18 @@ func when(ms int64) string {
 	return time.UnixMilli(ms).Format("2006-01-02 15:04")
 }
 func login(p profiles.Profile) string { return p.User + "@" + p.Address() }
+
+func connectionLabel(p profiles.Profile) string {
+	address := login(p)
+	// Unnamed profiles default to user@host. Show the endpoint only once,
+	// including its port and any brackets required for IPv6.
+	if p.Name == "" || p.Name == address || p.Name == p.User+"@"+p.Host {
+		return address
+	}
+	return p.Name + " · " + address
+}
+
+// Use the position in the complete tab strip, even when tabs overflow.
+func terminalLabel(index int, p profiles.Profile) string {
+	return fmt.Sprintf("终端 %d · %s", index+1, connectionLabel(p))
+}

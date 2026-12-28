@@ -7,14 +7,21 @@ import (
 
 func (a *desktop) drawManager(r rect) {
 	c, d := &a.c, a.modal
+	picking := d.kind == "open-tab"
+	action, hint := "新建连接", "双击记录即可连接"
+	columns := []string{"连接名称", "登录地址", "最近连接", "操作"}
+	if picking {
+		action, hint = "配置新地址", "单击记录在新标签中连接"
+		columns = []string{"已保存的连接", "登录地址", "最近连接 ↓"}
+	}
 	x, y, w := r.x+20, r.y+63, r.w-40
 	c.box(rect{x, y, 327, 34}, white, border, 5)
 	c.symbol(rect{x + 10, y + 9, 16, 16}, "Search", dim)
 	a.field("lookup", rect{x + 35, y + 7, 284, 21}, d.lookup, "查找名称、主机、用户名或分组", textColor, white, normal, 13, false)
-	a.button("new-row", rect{x + w - 111, y, 111, 34}, "新建连接", "Plus", true, a.newConnection)
+	a.button("new-row", rect{x + w - 111, y, 111, 34}, action, "Plus", true, a.newConnection)
 	y += 47
 	c.fill(rect{r.x + 1, y, r.w - 2, 33}, panel)
-	for i, v := range []string{"连接名称", "登录地址", "最近连接", "操作"} {
+	for i, v := range columns {
 		q := []int{0, 223, 487, 643}[i]
 		c.text(rect{x + q, y, 130, 33}, v, 12, normal, dim, left)
 	}
@@ -55,15 +62,20 @@ func (a *desktop) drawManager(r rect) {
 		launch := func() { a.connect(p, "", nil) }
 		z := a.area(id, row, login(p), nil)
 		z.twice = launch
-		z.menu = func() { a.profileMenu(p) }
-		a.link(id+"-go", rect{x + 636, y + 11, 49, 31}, "连接", "", blue, launch)
-		a.tool(id+"-edit", rect{x + 688, y + 12, 30, 30}, "SquarePen", "编辑连接", label, func() { a.editor(p, nil) })
-		a.tool(id+"-delete", rect{x + 727, y + 12, 30, 30}, "Trash2", "删除记录", red, func() { a.deleteProfile(p) })
+		if picking {
+			z.click = launch
+			c.symbol(rect{x + w - 18, y + 18, 16, 16}, "ArrowRight", blue)
+		} else {
+			z.menu = func() { a.profileMenu(p) }
+			a.link(id+"-go", rect{x + 636, y + 11, 49, 31}, "连接", "", blue, launch)
+			a.tool(id+"-edit", rect{x + 688, y + 12, 30, 30}, "SquarePen", "编辑连接", label, func() { a.editor(p, nil) })
+			a.tool(id+"-delete", rect{x + 727, y + 12, 30, 30}, "Trash2", "删除记录", red, func() { a.deleteProfile(p) })
+		}
 		y += 53
 	}
 	a.scrollMark(rect{box.x, box.y, box.w + 17, box.h}, len(matches), count, d.top, lightPanels.thumb)
 	c.fill(rect{r.x + 1, r.bottom() - 42, r.w - 2, 1}, border)
-	c.text(rect{x, r.bottom() - 41, w, 40}, fmt.Sprintf("%d 条连接记录   ·   双击记录即可连接     Enter 连接首条结果", len(a.profiles)), 12, normal, dim, left)
+	c.text(rect{x, r.bottom() - 41, w, 40}, fmt.Sprintf("%d 条连接记录   ·   %s     Enter 连接首条结果", len(a.profiles), hint), 12, normal, dim, left)
 }
 func (a *desktop) drawSettings(r rect) {
 	c, d := &a.c, a.modal

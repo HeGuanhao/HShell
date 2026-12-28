@@ -320,7 +320,8 @@ func (a *desktop) drawTransfers(r rect) {
 		c.symbol(rect{r.x + 15, y + 17, 18, 18}, icon, color)
 		w := r.w * 34 / 100
 		c.text(rect{r.x + 45, y + 3, w - 53, 23}, j.Name, 13, bold, ui.text, left)
-		c.text(rect{r.x + 45, y + 26, w - 53, 21}, j.host+" · "+j.Remote, 11, normal, ui.dim, left)
+		source, detail := a.transferSource(j)
+		c.text(rect{r.x + 45, y + 26, w - 53, 21}, source+" · "+j.Remote, 11, normal, ui.dim, left)
 		length := r.w * 23 / 100
 		amount := pretty(j.Completed) + " / " + pretty(j.Total)
 		if j.Direction == "archive" {
@@ -383,7 +384,7 @@ func (a *desktop) drawTransfers(r rect) {
 		if j.Message != "" && tip != j.Message {
 			tip += " · " + j.Message
 		}
-		a.area("job-"+j.ID, row.cut(r), tip+" · "+j.Local+" ↔ "+j.Remote, nil)
+		a.area("job-"+j.ID, row.cut(r), detail+" · "+tip+" · "+j.Local+" ↔ "+j.Remote, nil)
 		action := rect{r.right() - 90, y + 12, 46, 28}
 		cancel := rect{r.right() - 41, y + 12, 28, 28}
 		if j.busy() && j.Step != "等待清理" && j.Step != "安全提交" && j.Step != "提交完整文件夹" {

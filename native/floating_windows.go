@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"unsafe"
 
 	"github.com/lxn/win"
@@ -20,6 +21,7 @@ func init() {
 
 type floatingPanel struct {
 	hwnd      win.HWND
+	title     string
 	monitor   bool
 	tab       *sessionTab
 	hot, down string
@@ -56,6 +58,21 @@ func (a *desktop) toggleFloating(monitor bool) {
 	a.floatPanel(monitor, false)
 }
 
+func (a *desktop) panelTitle(monitor bool) string {
+	name := "远程文件与传输"
+	if monitor {
+		name = "系统监控"
+	} else if a.files.tasks {
+		// The queue contains transfers from every tab, including closed ones.
+		return "传输列表 · 全部终端 — " + appName
+	}
+	target := "未选择终端"
+	if i := slices.Index(a.tabs, a.active); i >= 0 {
+		target = terminalLabel(i, a.active.p)
+	}
+	return name + " · " + target + " — " + appName
+}
+
 func (a *desktop) floatPanel(monitor, drag bool) {
 	if a.modal != nil || a.panel(monitor) != nil || a.closing || a.hwnd == 0 {
 		return
@@ -72,9 +89,9 @@ func (a *desktop) floatPanel(monitor, drag bool) {
 	}
 	var bounds win.RECT
 	win.GetWindowRect(a.hwnd, &bounds)
-	w, h, title := a.c.px(990), a.c.px(410), "HShell  ·  远程文件与传输"
+	w, h := a.c.px(990), a.c.px(410)
 	if monitor {
-		w, h, title = a.c.px(316), a.c.px(855), "HShell  ·  系统监控"
+		w, h = a.c.px(316), a.c.px(855)
 	}
 	x, y := bounds.Left+(bounds.Right-bounds.Left-w)/2, bounds.Bottom-h-a.c.px(30)
 	if monitor {
@@ -86,12 +103,13 @@ func (a *desktop) floatPanel(monitor, drag bool) {
 	}
 	// Use a different window class from the single-instance activation target.
 	style := uint32((win.WS_OVERLAPPEDWINDOW | win.WS_CLIPCHILDREN) &^ win.WS_MINIMIZEBOX)
+	title := a.panelTitle(monitor)
 	hwnd := win.CreateWindowEx(win.WS_EX_TOOLWINDOW, name, wide(title), style, x, y, w, h, a.hwnd, 0, a.inst, nil)
 	if hwnd == 0 {
 		a.toast("独立窗口创建失败，已保留原面板", true)
 		return
 	}
-	p := &floatingPanel{hwnd: hwnd, monitor: monitor}
+	p := &floatingPanel{hwnd: hwnd, monitor: monitor, title: title}
 	p.c.dpi = max(96, int(win.GetDpiForWindow(hwnd)))
 	// The immutable icon atlas is safe to share. Font and bitmap handles are per window.
 	p.c.glyph, p.c.mask = a.c.glyph, a.c.mask
@@ -205,6 +223,12 @@ func (a *desktop) renderPanels() {
 		if !ok {
 			continue
 		}
+		// Closing an earlier tab changes the number even if the active
+		// session stays the same. Avoid repainting the caption on every frame.
+		if title := a.panelTitle(p.monitor); title != p.title {
+			sendWide.Call(uintptr(p.hwnd), win.WM_SETTEXT, 0, uintptr(unsafe.Pointer(wide(title))))
+			p.title = title
+		}
 		a.paintPanel(p, rect{0, 0, p.c.logical(b.Right), p.c.logical(b.Bottom)})
 		if !win.IsWindowVisible(p.hwnd) && win.IsWindowVisible(a.hwnd) {
 			win.ShowWindow(p.hwnd, win.SW_SHOWNOACTIVATE)
@@ -242,9 +266,12 @@ func (a *desktop) paintPanel(p *floatingPanel, r rect) {
 	}
 	// A detached file window can be on a different display from its tab.
 	// Keep the connection and the action under the pointer identifiable.
-	status := "未选择服务器"
-	if p.tab != nil {
-		status = p.tab.p.Name
+	status := "未选择终端"
+	transfers := !p.monitor && a.files.tasks
+	if transfers {
+		status = "全部终端的传输任务"
+	} else if p.tab != nil {
+		status = login(p.tab.p)
 		if p.monitor && a.canSample() {
 			status += fmt.Sprintf("  ·  采样间隔 %d 秒", a.prefs.sampleInterval(p.tab))
 		}
@@ -252,7 +279,7 @@ func (a *desktop) paintPanel(p *floatingPanel, r rect) {
 	if a.hot != "" {
 		for i := len(a.areas) - 1; i >= 0; i-- {
 			if z := a.areas[i]; z.id == a.hot && z.tip != "" {
-				if p.monitor {
+				if p.monitor || transfers {
 					status = z.tip
 				} else {
 					status += "  ·  " + z.tip

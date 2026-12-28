@@ -25,6 +25,19 @@ type task struct {
 }
 
 func (j task) busy() bool { return j.State == "queued" || j.State == "running" }
+
+// Keep the row compact enough to show the path. The status bar can show
+// the complete login, even when two saved connections have the same name.
+func (a *desktop) transferSource(j task) (row, detail string) {
+	for i, t := range a.tabs {
+		if t.id == j.tab {
+			return fmt.Sprintf("终端 %d · %s", i+1, t.p.Name), terminalLabel(i, t.p)
+		}
+	}
+	// A closed tab's old number may now refer to a different terminal.
+	return j.host, j.host
+}
+
 func (a *desktop) pendingCount() int {
 	n := 0
 	for _, j := range a.transfers {
@@ -51,7 +64,7 @@ func (a *desktop) transfer(session string, next remote.Transfer) {
 	} else {
 		j := task{Transfer: next, tab: session}
 		if t := a.tabByID(session); t != nil {
-			j.host = t.p.Name
+			j.host = connectionLabel(t.p)
 		}
 		a.transfers = slices.Insert(a.transfers, 0, j)
 	}
@@ -109,7 +122,7 @@ func (a *desktop) restoreTransfers(t *sessionTab) {
 				if slices.ContainsFunc(a.transfers, func(j task) bool { return j.ID == next.ID }) {
 					continue
 				}
-				a.transfers = append(a.transfers, task{Transfer: next, tab: t.id, host: t.p.Name})
+				a.transfers = append(a.transfers, task{Transfer: next, tab: t.id, host: connectionLabel(t.p)})
 				added++
 			}
 			if added > 0 {

@@ -5,7 +5,45 @@ import (
 	"time"
 
 	"github.com/HeGuanhao/HShell/internal/remote"
+	"github.com/lxn/win"
 )
+
+func TestHomeLightingSelection(t *testing.T) {
+	z := newStudio(t)
+	for _, test := range []struct {
+		theme           int
+		darkPanels, day bool
+	}{
+		{0, false, false}, // first launch, 深海蓝 with light panels
+		{dayTheme, false, true},
+		{nightTheme, true, false},
+		{8, false, true}, // 米黄纸
+		{8, true, false},
+	} {
+		z.prefs.Theme, z.prefs.DarkPanels = test.theme, test.darkPanels
+		before := z.prefs
+		z.render()
+		if z.c.daylight != test.day || z.prefs != before {
+			t.Fatalf("unexpected welcome page for %+v", test)
+		}
+		// Sample the fill just to the left of each icon, away from text.
+		buttons := 0
+		for _, area := range z.areas {
+			if area.id != "home-day" && area.id != "home-night" {
+				continue
+			}
+			buttons++
+			fill := win.GetPixel(z.c.dc, z.c.px(area.x+5), z.c.px(area.y+area.h/2))
+			want := (area.id == "home-day") == test.day
+			if (fill == bgr(blue)) != want {
+				t.Errorf("%s selected=%t, want %t for %+v", area.id, fill == bgr(blue), want, test)
+			}
+		}
+		if buttons != 2 {
+			t.Fatal("missing lighting buttons")
+		}
+	}
+}
 
 func TestHomeLighting(t *testing.T) {
 	z := newStudio(t)

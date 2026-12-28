@@ -677,7 +677,7 @@ func (a *desktop) handleWheel(loc layout, x, y, delta int, remainder *int, main 
 		return
 	}
 	if d := a.modal; d != nil {
-		if d.kind == "manager" || d.kind == "metrics" {
+		if d.kind == "manager" || d.kind == "open-tab" || d.kind == "metrics" {
 			d.top = max(0, d.top-steps*3)
 			a.invalidate()
 		}

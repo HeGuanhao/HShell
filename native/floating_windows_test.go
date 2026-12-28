@@ -3,10 +3,81 @@ package main
 import (
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/HeGuanhao/HShell/internal/remote"
 	"github.com/lxn/win"
 )
+
+func TestFloatingPanelTerminals(t *testing.T) {
+	z := newStudio(t)
+	_, first := z.launch()
+	z.click("detach-monitor", false)
+	z.click("detach-files", false)
+	m, f := z.floatMonitor, z.floatFiles
+	if m == nil || f == nil {
+		t.Fatal("missing detached windows")
+	}
+	caption := func(p *floatingPanel) string {
+		var buf [512]uint16
+		sendWide.Call(uintptr(p.hwnd), win.WM_GETTEXT, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])))
+		return readWide(buf[:])
+	}
+	check := func(tab *sessionTab, target string) {
+		t.Helper()
+		z.render()
+		for p, kind := range map[*floatingPanel]string{m: "系统监控", f: "远程文件与传输"} {
+			got := caption(p)
+			if p.tab != tab || !strings.Contains(got, kind+" · "+target) {
+				t.Fatalf("expected %s for %s, got %q", kind, target, got)
+			}
+		}
+	}
+	label := first.p.Name + " · " + login(first.p)
+	check(first, "终端 1 · "+label)
+	z.connect(first.p, "", nil)
+	second := z.active
+	z.wait("duplicate session", func() bool { return second.online() })
+	check(second, "终端 2 · "+label)
+	z.click("tab"+first.id, false)
+	check(first, "终端 1 · "+label)
+	z.click("tab"+second.id, false)
+	for _, tab := range z.tabs {
+		z.transfer(tab.id, remote.Transfer{ID: tab.id, State: "queued", Name: "report.csv", Remote: "/data/report.csv"})
+	}
+	z.command(cmdTransfers)
+	z.render()
+	if !strings.Contains(caption(f), "全部终端") || !strings.Contains(caption(m), "终端 2 · "+label) {
+		t.Fatal("incorrect queue scope", caption(m), caption(f))
+	}
+	z.snapWindow("full-transfer-sources", f.hwnd, &f.c)
+	if len(z.transfers) != 2 {
+		t.Fatal("the shared queue must show both terminals")
+	}
+	for i, job := range z.transfers {
+		prefix := []string{"终端 2 · ", "终端 1 · "}[i]
+		if row, detail := z.transferSource(job); row != prefix+first.p.Name || detail != prefix+label {
+			t.Fatalf("task source %q, detail %q, want %s", row, detail, prefix+label)
+		}
+	}
+	z.files.tasks = false
+	z.closeTab(first, false)
+	check(second, "终端 1 · "+label)
+	if _, got := z.transferSource(z.transfers[1]); got != label {
+		t.Fatal("closed session reused another tab's number", got)
+	}
+	z.click("home", false)
+	check(nil, "未选择终端")
+}
+
+func TestTerminalDefaultName(t *testing.T) {
+	p := blank()
+	p.Host, p.Port = "2001:db8::10", 2222
+	p.Name = p.User + "@" + p.Host
+	if got := terminalLabel(1, p); got != "终端 2 · root@[2001:db8::10]:2222" {
+		t.Fatal(got)
+	}
+}
 
 func TestUnavailableMetricsLast(t *testing.T) {
 	for _, desc := range []bool{false, true} {

@@ -296,7 +296,7 @@ func (a *desktop) drawToolbar() {
 		}
 		c.dot(x+14, 25, 4, bulb)
 		c.text(rect{x + 25, 6, width - 51, 37}, t.p.Name, 13, normal, tint, left)
-		z := a.area(id, r, login(t.p), func() { a.activate(t) })
+		z := a.area(id, r, terminalLabel(i, t.p), func() { a.activate(t) })
 		z.tab = t
 		z.menu = func() { a.tabContext(t) }
 		a.panelTool("close"+t.id, rect{x + width - 26, 13, 23, 23}, "X", "关闭 "+t.p.Name, ui.label, func() { a.closeTab(t, true) })
@@ -305,14 +305,14 @@ func (a *desktop) drawToolbar() {
 	if len(a.tabs) > capacity {
 		a.panelTool("tabs", rect{x, 8, 28, 28}, "Ellipsis", "所有会话", ui.label, func() {
 			var entries []menuItem
-			for _, tab := range a.tabs {
-				entries = append(entries, menuAction(strings.ReplaceAll(tab.p.Name, "&", "&&"), func() { a.activate(tab) }))
+			for i, tab := range a.tabs {
+				entries = append(entries, menuAction(menuName(terminalLabel(i, tab.p)), func() { a.activate(tab) }))
 			}
 			a.menu(entries...)
 		})
 		x += 31
 	}
-	a.panelTool("plus", rect{x + 2, 7, 29, 29}, "Plus", "新建连接 · Ctrl+Shift+N", ui.label, a.newConnection)
+	a.panelTool("plus", rect{x + 2, 7, 29, 29}, "Plus", "新建标签 · 选择已保存的连接或配置新地址", ui.label, a.newTab)
 	x = w - 181
 	a.panelTool("sidebar", rect{x, 7, 29, 29}, "PanelLeft", "显示或隐藏监控栏", ui.label, a.toggleSidebar)
 	a.panelTool("toggleFiles", rect{x + 32, 7, 29, 29}, "PanelBottom", "展开或收起文件区", ui.label, a.foldFiles)

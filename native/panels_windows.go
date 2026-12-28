@@ -43,8 +43,8 @@ const (
 	dayTheme   = 2 // 浅色
 )
 
-// A preset changes colors only. A mixed pair remains a custom choice until
-// the user explicitly clicks a preset; opening the welcome page never writes.
+// Only a click applies a preset. Drawing the welcome page never replaces
+// a custom combination of terminal and panel colors.
 func (a *desktop) chooseLighting(night bool) {
 	p := a.prefs.appearance
 	p.DarkPanels, p.Theme = night, dayTheme
@@ -63,13 +63,13 @@ func (a *desktop) drawLighting(r rect, day bool) {
 	c.box(r, base, edge, 8)
 	for i, title := range [...]string{"白天", "夜间"} {
 		night := i == 1
-		id, tip, theme := "home-day", "白天 · 浅色终端与浅色监控、文件面板", dayTheme
+		id, tip := "home-day", "白天 · 浅色终端与浅色监控、文件面板"
 		if night {
-			id, tip, theme = "home-night", "夜间 · 石墨黑终端与深色监控、文件面板", nightTheme
+			id, tip = "home-night", "夜间 · 石墨黑终端与深色监控、文件面板"
 		}
 		cell := rect{r.x + 3 + i*76, r.y + 3, 76, 28}
 		bg, fg := base, idle
-		if a.prefs.Theme == theme && a.prefs.DarkPanels == night {
+		if night != day {
 			bg, fg = blue, white
 		} else if a.hot == id {
 			bg = hot

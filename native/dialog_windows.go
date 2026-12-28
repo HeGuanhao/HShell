@@ -153,6 +153,16 @@ func (a *desktop) manager() {
 	a.profiles = a.book.List()
 	a.display(&popup{kind: "manager", title: "连接管理", icon: "FolderOpen"}, "lookup")
 }
+func (a *desktop) newTab() {
+	// List includes successful connections whose recent-use timestamps
+	// have not yet been flushed to disk, newest first.
+	a.profiles = a.book.List()
+	if len(a.profiles) == 0 {
+		a.newConnection()
+		return
+	}
+	a.display(&popup{kind: "open-tab", title: "在新标签中连接", icon: "SquareTerminal"}, "lookup")
+}
 func (a *desktop) profileMenu(p profiles.Profile) {
 	a.menu(menuAction("连接", func() { a.connect(p, "", nil) }), menuAction("编辑", func() { a.editor(p, nil) }), menuAction("删除记录", func() { a.deleteProfile(p) }))
 }
@@ -390,7 +400,7 @@ func (a *desktop) submitDialog(launch bool) {
 				}
 			})
 		}()
-	case "manager":
+	case "manager", "open-tab":
 		matches := a.filteredProfiles()
 		if len(matches) > 0 {
 			a.connect(matches[min(len(matches)-1, d.top)], "", nil)
@@ -427,6 +437,8 @@ func (a *desktop) drawDialog() {
 		width, height = 638, min(516, a.h-18)
 	case "manager":
 		width, height = 816, min(a.h-38, 498)
+	case "open-tab":
+		width, height = 710, min(a.h-38, 185+53*min(6, len(a.profiles)))
 	case "metrics":
 		width, height = 910, min(480, a.h-20)
 	case "monitor-items":
@@ -540,7 +552,7 @@ func (a *desktop) drawDialog() {
 		a.field("notices", box.pad(11, 9), initial, "", textColor, white, mono, 13, false)
 	case "session":
 		a.drawTabConfirmation(body)
-	case "manager":
+	case "manager", "open-tab":
 		a.drawManager(r)
 		return
 	case "monitor-items":
