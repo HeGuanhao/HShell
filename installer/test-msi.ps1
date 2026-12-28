@@ -61,7 +61,7 @@ $owned = @('.hshell-data','connections.json','settings.json','workspace.json','l
     '.hshell-ABCDEFGHIJKLMNOPQRSTUVWXYZ.tmp','logs\.hshell-ABCDEFGHIJKLMNOPQRSTUVWXYZ.tmp','transfers\.hshell-ABCDEFGHIJKLMNOPQRSTUVWXYZ.tmp',
     'transfers\ABCDEFGHIJKLMNOPQRSTUVWXYZ.json','updates\hshell-ABCDEFGHIJKLMNOPQRSTUVWXYZ.msi','updates\hshell-ABCDEFGHIJKLMNOPQRSTUVWXYZ.msi.json')
 $personal = @('keep-me.txt','logs\my-copy.json','transfers\demo.json','updates\manual.msi','personal.key','.hshell-personal.tmp','logs\terminal-48.json')
-$wsh = New-Object -ComObject WScript.Shell
+Add-Type -Path (Join-Path $PSScriptRoot 'SetupShortcut.cs')
 function Invoke-SetupTest([string]$Name,[string[]]$Options,[int]$Expected=0) {
     $log = Join-Path $qa "$Name.log"
     Write-Host "MSI $Name"
@@ -80,7 +80,7 @@ function Assert-Links([bool[]]$Flags) {
         $link = $links[$i]
         Assert-SetupResult ((Test-Path -LiteralPath $link) -eq $Flags[$i]) "Incorrect shortcut state: $link"
         if ($Flags[$i]) {
-            $shortcut = $wsh.CreateShortcut($link)
+            $shortcut = [SetupShortcut]::new($link)
             Assert-SetupResult ($shortcut.TargetPath -eq $exe) "Incorrect shortcut target: $($shortcut.TargetPath)"
             Assert-SetupResult (!$shortcut.Arguments) "Stale shortcut arguments: $link"
             Assert-SetupResult ($shortcut.WorkingDirectory.TrimEnd('\') -eq $dir) "Incorrect working directory: $link"
@@ -88,7 +88,7 @@ function Assert-Links([bool[]]$Flags) {
     }
 }
 function Set-StaleLink([string]$Path) {
-    $shortcut = $wsh.CreateShortcut($Path)
+    $shortcut = [SetupShortcut]::new($Path)
     $shortcut.TargetPath = Join-Path $qa 'previous\HShell.exe'
     $shortcut.WorkingDirectory = $qa
     $shortcut.Arguments = '--stale-test'
