@@ -25,10 +25,21 @@ static bool token(LPCWSTR text, size_t n) {
     return true;
 }
 
-enum Kind { Data, Logs, Transfers, Updates };
+enum Kind { Data, Logs, Transfers, Updates, Crashes };
 
 static bool managed(Kind kind, LPCWSTR name) {
     const size_t n = wcslen(name);
+    if (kind == Crashes) {
+        // crash-YYYYMMDD-HHMMSS-PPPPPPPPPP.tmp becomes .log on next launch.
+        if (n != 36 || wcsncmp(name, L"crash-", 6) ||
+            (wcscmp(name+32, L".tmp") && wcscmp(name+32, L".log"))) return false;
+        for (size_t i = 6; i < 32; ++i) {
+            if (i == 14 || i == 21) {
+                if (name[i] != L'-') return false;
+            } else if (name[i] < L'0' || name[i] > L'9') return false;
+        }
+        return true;
+    }
     if (kind != Updates && n == 38 && !wcsncmp(name, L".hshell-", 8) &&
         token(name+8, 26) && !wcscmp(name+34, L".tmp")) return true;
     if (kind == Data) {
@@ -111,6 +122,7 @@ static UINT plan(MSIHANDLE session) {
         MsiViewExecute(view, 0) != ERROR_SUCCESS) return ERROR_INSTALL_FAILURE;
     unsigned index = 0;
     bool ok = directory(session, view, index, data, L"logs", L"HsLogs", Logs) &&
+              directory(session, view, index, data, L"crashes", L"HsCrashes", Crashes) &&
               directory(session, view, index, data, L"transfers", L"HsTransfers", Transfers) &&
               directory(session, view, index, data, L"updates", L"HsUpdates", Updates) &&
               directory(session, view, index, path, L"data", L"HsData", Data);

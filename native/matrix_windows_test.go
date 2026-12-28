@@ -65,11 +65,11 @@ func TestWindowsMatrix(t *testing.T) {
 	if win.SetTimer(z.hwnd, idleTimer, 1000, 0) == 0 {
 		t.Fatal("idle timer")
 	}
-	var msg win.MSG
+	msg := &z.message
 	var quiet time.Duration
 	var idleCycles uint64
 	for tick := 0; tick < 5; {
-		if z.nextMessage(&msg) <= 0 {
+		if z.nextMessage() <= 0 {
 			t.Fatal("message loop stopped")
 		}
 		if msg.Message == win.WM_TIMER && msg.WParam == idleTimer {
@@ -81,8 +81,8 @@ func TestWindowsMatrix(t *testing.T) {
 			}
 			continue
 		}
-		win.TranslateMessage(&msg)
-		win.DispatchMessage(&msg)
+		win.TranslateMessage(msg)
+		win.DispatchMessage(msg)
 	}
 	win.KillTimer(z.hwnd, idleTimer)
 	t.Logf("n=%d idleCPU3s=%s cycles=%d", n, processCPU(t, windows.CurrentProcess())-quiet, processCycles(t)-idleCycles)

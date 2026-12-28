@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
@@ -32,20 +31,8 @@ func readFootprint() testFootprint {
 	return m
 }
 func processFootprint(h windows.Handle) testFootprint {
-	proc := uintptr(h)
-	counts := user.NewProc("GetGuiResources")
-	g, _, _ := counts.Call(proc, 0)
-	u, _, _ := counts.Call(proc, 1)
-	var handles uint32
-	kernel := windows.NewLazySystemDLL("kernel32.dll")
-	kernel.NewProc("GetProcessHandleCount").Call(proc, uintptr(unsafe.Pointer(&handles)))
-	pm := struct {
-		size, faults                                                              uint32
-		peak, ws, peakPaged, paged, peakNon, non, pageFile, peakPageFile, private uintptr
-	}{}
-	pm.size = uint32(unsafe.Sizeof(pm))
-	kernel.NewProc("K32GetProcessMemoryInfo").Call(proc, uintptr(unsafe.Pointer(&pm)), uintptr(pm.size))
-	return testFootprint{private: float64(pm.private) / (1 << 20), ws: float64(pm.ws) / (1 << 20), gdi: uint32(g), objects: uint32(u), handles: handles}
+	p := readProcessCounters(h)
+	return testFootprint{private: float64(p.private) / (1 << 20), ws: float64(p.ws) / (1 << 20), gdi: p.gdi, objects: p.objects, handles: p.handles}
 }
 func (m testFootprint) String() string {
 	sys := fmt.Sprintf("commit=%.2f MiB working-set=%.2f MiB GDI=%d USER=%d handles=%d", m.private, m.ws, m.gdi, m.objects, m.handles)

@@ -86,9 +86,9 @@ func TestDefaultIdleWallClock(t *testing.T) {
 	}
 	defer win.KillTimer(z.hwnd, check)
 	monitored := 0
-	var msg win.MSG
+	msg := &z.message
 	for tab.online() {
-		if z.nextMessage(&msg) <= 0 {
+		if z.nextMessage() <= 0 {
 			t.Fatal("message loop stopped")
 		}
 		if msg.Message == win.WM_TIMER && msg.WParam == check && time.Since(start) > 31*time.Minute {
@@ -97,8 +97,8 @@ func TestDefaultIdleWallClock(t *testing.T) {
 		if msg.Message == win.WM_TIMER && msg.WParam == sampleTimer {
 			monitored++
 		}
-		win.TranslateMessage(&msg)
-		win.DispatchMessage(&msg)
+		win.TranslateMessage(msg)
+		win.DispatchMessage(msg)
 	}
 	elapsed := time.Since(start)
 	t.Logf("disconnected after %v, %d monitor timers", elapsed.Round(time.Millisecond), monitored)

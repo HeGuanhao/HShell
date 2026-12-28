@@ -147,6 +147,8 @@
 
 Windows Installer 的 [1926](https://learn.microsoft.com/windows/win32/msi/windows-installer-error-messages) 表示无法设置文件安全信息。详情里的 [1307](https://learn.microsoft.com/windows/win32/debug/system-error-codes--1300-1699-) 表示系统拒绝了指定的所有者。升级时，Windows 会为回滚保留[被替换文件的备份](https://learn.microsoft.com/windows/win32/msi/rollback-installation)。
 
+v1.6.0 起，安装向导只在 Windows Installer 正在删除备份文件时，自动确认指向盘符根目录 `Config.Msi\<十六进制编号>.rbf` 且仅有「确定」按钮的 1926 / 1307 提示。系统事件中仍可能留有记录。安装包不更改系统目录权限，保留失败回滚。旧版安装包或系统禁用了嵌入式界面时，请按以下步骤核对。
+
 1. 如果进度是「正在删除备份文件」，路径为安装盘根目录下的 `Config.Msi\*.rbf`，且提示只提供「确定」，可以确认提示，等安装向导显示最终结果。不同的备份文件可能分别触发提示。其他阶段或其他路径请先记录完整错误。
 2. 看到「HShell 安装完成」后，核对「帮助 → 关于 HShell」的版本。也可在「事件查看器 → Windows 日志 → 应用程序」按来源 `MsiInstaller` 查找本次 HShell 安装记录。事件 1033 的最终状态为 0 或事件 11707 表示安装成功。
 3. 如果安装向导显示失败、版本回退或主程序无法启动，先保留数据和错误信息。请勿主动卸载、删除系统回滚目录、关闭回滚保护或给整个磁盘放开权限。需要反馈时请遮盖用户名、主机与个人路径。

@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$Exe,
     [Parameter(Mandatory=$true)][version]$Version,
-    [Parameter(Mandatory=$true)][string]$OutputDirectory
+    [Parameter(Mandatory=$true)][string]$OutputDirectory,
+    [switch]$SkipTests
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -33,15 +34,28 @@ Push-Location $root
 try {
     $obj = (New-Item -ItemType Directory -Path 'build\obj\installer' -Force).FullName
     $dll = Join-Path $obj 'HShellSetup.dll'
-    & $compiler /nologo /utf-8 /W4 /WX /O1 /MT /GS /guard:cf /LD /EHsc /DUNICODE /D_UNICODE `
-        "/I$vc\include" "/I$include\shared" "/I$include\ucrt" "/I$include\um" `
-        "/Fo$obj\actions.obj" 'installer\actions.cpp' /link "/OUT:$dll" "/IMPLIB:$obj\setup.lib" `
-        /DYNAMICBASE /NXCOMPAT /GUARD:CF /OPT:REF /OPT:ICF `
-        "/LIBPATH:$vc\lib\x64" "/LIBPATH:$lib\ucrt\x64" "/LIBPATH:$lib\um\x64" `
-        msi.lib user32.lib uuid.lib shell32.lib ole32.lib shlwapi.lib
+    $rollbackUI = Join-Path $obj 'HShellRollbackUI.dll'
+    $compile = @('/nologo','/utf-8','/W4','/WX','/O1','/MT','/GS','/guard:cf','/EHsc','/DUNICODE','/D_UNICODE',
+        "/I$vc\include","/I$include\shared","/I$include\ucrt","/I$include\um")
+    $link = @('/link','/DYNAMICBASE','/NXCOMPAT','/GUARD:CF','/OPT:REF','/OPT:ICF',
+        "/LIBPATH:$vc\lib\x64","/LIBPATH:$lib\ucrt\x64","/LIBPATH:$lib\um\x64",'msi.lib')
+    & $compiler @compile /LD "/Fo$obj\actions.obj" 'installer\actions.cpp' @link `
+        "/OUT:$dll" "/IMPLIB:$obj\setup.lib" user32.lib uuid.lib shell32.lib ole32.lib shlwapi.lib
     if ($LASTEXITCODE) { throw 'Failed to build setup checks' }
+    & $compiler @compile /LD "/Fo$obj\rollback_ui.obj" 'installer\rollback_ui.cpp' @link `
+        "/OUT:$rollbackUI" "/IMPLIB:$obj\rollback_ui.lib"
+    if ($LASTEXITCODE) { throw 'Failed to build the MSI message handler' }
+    if (!$SkipTests) {
+        $test = Join-Path $obj 'test-rollback-ui.exe'
+        & $compiler @compile "/Fo$obj\test-rollback-ui.obj" 'installer\test-rollback-ui.cpp' @link `
+            "/OUT:$test" "$obj\rollback_ui.lib"
+        if ($LASTEXITCODE) { throw 'Failed to build the MSI message tests' }
+        & $test
+        if ($LASTEXITCODE) { throw 'MSI message tests failed' }
+    }
     & $wix build -arch x64 -culture zh-CN -ext $ui -pdbtype none `
         -d "ProductCode=$productCode" -d "Version=$versionText" -d "Exe=$exeFile" -d "Actions=$dll" `
+        -d "RollbackUI=$rollbackUI" `
         'installer\HShell.wxs' 'installer\Dialogs.wxs' -o (Join-Path $dest 'HShell-x64.msi')
     if ($LASTEXITCODE) { throw 'Failed to build the MSI' }
 } finally { Pop-Location }

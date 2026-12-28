@@ -3,6 +3,13 @@
   <Fragment>
     <Binary Id="HShellMark" SourceFile="winres\icon.ico" />
     <UI Id="HShellUI">
+      <!-- The UI DLL needs only action starts, errors and warnings. -->
+      <EmbeddedUI SourceFile="$(var.RollbackUI)"
+                  IgnoreActionData="yes" IgnoreCommonData="yes" IgnoreFatalExit="yes"
+                  IgnoreFilesInUse="yes" IgnoreInfo="yes" IgnoreInitialize="yes"
+                  IgnoreInstallEnd="yes" IgnoreInstallStart="yes" IgnoreOutOfDiskSpace="yes"
+                  IgnoreProgress="yes" IgnoreResolveSource="yes" IgnoreRMFilesInUse="yes"
+                  IgnoreShowDialog="yes" IgnoreTerminate="yes" IgnoreUser="yes" />
       <TextStyle Id="WixUI_Font_Normal" FaceName="Microsoft YaHei UI" Size="9" />
       <TextStyle Id="WixUI_Font_Title" FaceName="Microsoft YaHei UI" Size="10" Bold="yes" />
       <TextStyle Id="WixUI_Font_Bigger" FaceName="Microsoft YaHei UI" Size="14" Bold="yes" />

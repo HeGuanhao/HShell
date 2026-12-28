@@ -1,5 +1,29 @@
 # HShell 验证记录
 
+## Windows 崩溃日志
+
+下列测试使用临时目录和独立子进程，覆盖正常退出、窗口回调与后台任务 panic、Go 致命错误、强制结束、归档与保留范围。内存测试只限制一次性子进程的提交量，验证报告能保留 Windows 进程上限、VirtualAlloc 失败原因和堆栈。请在支持嵌套作业的 Windows 测试环境运行。
+
+```powershell
+$env:HSHELL_UI_TEST = '1'
+$env:HSHELL_CRASH_MEMORY_TEST = '1'
+go test -trimpath -ldflags='-s -w -H=windowsgui' -mod=readonly -p 1 -count=1 -v -run '^Test(CrashLog.*|UnmarkedFilesNeverAdopted|ReentrantPeekMessage)$' ./native
+```
+
+`TestReentrantPeekMessage` 使用跨线程通知在隐藏窗口取消息期间触发回调，让 Go 调用栈增长，验证取回的窗口、消息号和参数仍然正确。
+
+单独验证监控栏与终端之间的焦点切换时，设置 `HSHELL_UI_TEST=1`，运行以下命令。测试用本机回环 SSH 连接，先将监控栏拖出，两边各停留 10 分 30 秒，最后连续切换 40 次。请使用独立的测试桌面，其他窗口抢走键盘焦点会中断长测。
+
+```powershell
+$env:HSHELL_FOCUS_SECONDS = '630'
+go test -count=1 -timeout 27m -v -run '^TestDetachedMonitorFocus$' ./native
+Remove-Item Env:HSHELL_FOCUS_SECONDS
+```
+
+## 安装向导的备份文件提示
+
+常规构建会编译并运行 `installer/test-rollback-ui.cpp`，用 MSI 记录验证向导保留原界面级别，只在 `RollbackCleanup` 阶段自动确认符合条件的 1926 / 1307 提示。其他错误码、程序或配置路径、回滚操作以及提供取消或重试的对话框仍走默认处理。此项测试不会安装产品。带安装、升级和卸载的集成测试仅在无现有 HShell 安装的专用测试环境中进行。
+
 ## v1.5.0 全局超时、监控、独立窗口和文件夹
 
 [实测结果与边界](validation-1.5.0.md)包含默认 30 分钟的等待结果、不同标签的到期行为、面板资源、回环 SSH 负载和单次采样开销。以下命令在 Windows x64 的干净源码目录中执行。使用测试账户的独立 PowerShell 窗口，旧版配置由脚本在测试目录生成。预览测试使用示例会话和临时配置，部分交互测试会操作系统剪贴板。

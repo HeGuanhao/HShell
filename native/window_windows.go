@@ -75,10 +75,12 @@ type desktop struct {
 	copied                                        bool
 	savedPrefs                                    preferences
 	prefsError                                    error
+	crashNotice                                   string
 	tabMenu                                       tabMenu
 	fileFocus                                     bool
 	wheelDelta                                    int
 	hwnd                                          win.HWND
+	message                                       win.MSG
 	inst                                          win.HINSTANCE
 	icons                                         windowIcons
 	process                                       processIdentity
@@ -178,13 +180,28 @@ func runDesktop(root string) error {
 			return err
 		}
 	}
+	log, logErr := startCrashLog(root)
 	a, err := newDesktop(root)
 	if err != nil {
+		log.finish("")
 		return err
+	}
+	if logErr != nil {
+		a.crashNotice = "无法启用崩溃日志，请检查数据目录中的 crashes 文件夹和写入权限"
+	} else if log.previous {
+		a.crashNotice = "上次运行未正常结束，可在“帮助 → 打开崩溃日志目录”查看记录"
 	}
 	a.sounds.player.play = a.playNotification
 	err = a.run(true, true)
-	return a.updates.finishOnExit(a.closing, err)
+	var unexpected string
+	if err != nil {
+		unexpected = "Desktop error " + string(diag.Of(err, diag.Window))
+	} else if !a.closing {
+		unexpected = "WM_QUIT without a close request"
+	}
+	err = a.updates.finishOnExit(a.closing, err)
+	log.finish(unexpected)
+	return err
 }
 
 // "Later" only keeps the download for this session. Closing the application
@@ -220,6 +237,9 @@ func (a *desktop) run(show, withTray bool) error {
 		return err
 	}
 	defer a.shutdown()
+	if a.crashNotice != "" {
+		a.toast(a.crashNotice, true)
+	}
 	a.warn(a.prefsError)
 	hwnd := a.hwnd
 	if withTray {
@@ -234,9 +254,11 @@ func (a *desktop) run(show, withTray bool) error {
 		win.UpdateWindow(hwnd)
 		a.checkAtStartup()
 	}
-	var msg win.MSG
+	// PeekMessageW can call our window procedure before writing the MSG.
+	// Keep the buffer on the desktop, off the movable Go callback stack.
+	msg := &a.message
 	for {
-		ok := a.nextMessage(&msg)
+		ok := a.nextMessage()
 		if ok < 0 {
 			return diag.New(diag.Window, "Windows 消息队列已关闭")
 		}
@@ -246,8 +268,8 @@ func (a *desktop) run(show, withTray bool) error {
 		if (msg.Message == win.WM_KEYDOWN || msg.Message == win.WM_SYSKEYDOWN) && a.key(int(msg.WParam), msg.HWnd) {
 			continue
 		}
-		win.TranslateMessage(&msg)
-		win.DispatchMessage(&msg)
+		win.TranslateMessage(msg)
+		win.DispatchMessage(msg)
 	}
 	return nil
 }
@@ -257,7 +279,8 @@ var waitForMessages = user.NewProc("MsgWaitForMultipleObjectsEx")
 // A work item remains runnable until the UI consumes it. A signal is only
 // a wakeup, not the count of pending callbacks. Windows can coalesce signals
 // or process posted messages inside another modal loop.
-func (a *desktop) nextMessage(m *win.MSG) int32 {
+func (a *desktop) nextMessage() int32 {
+	m := &a.message
 	const allInput, inputAvailable = 0x04ff, 0x0004
 	for {
 		if a.updates.askInstall {

@@ -97,6 +97,7 @@ const (
 	cmdIdleCustom
 	cmdUploadFolder
 	cmdGlobalTimeout
+	cmdCrashDirectory
 )
 
 const cmdSoundBase = 2600
@@ -139,7 +140,7 @@ var groups = []group{
 		{cmdForward, "本地端口转发…"}, {}, {cmdKeywords, "关键字高亮…"}, {cmdRecording, "记录当前终端输出"}, {cmdReadLog, "查看最近日志…"},
 	}},
 	soundMenu(),
-	{"帮助(&H)", []entry{{cmdShortcuts, "快捷操作"}, {cmdErrorGuide, "错误码查询…"}, {cmdNotices, "第三方许可"}, {cmdDataDirectory, "打开数据目录"}, {cmdTaskManager, "打开任务管理器\tCtrl+Shift+Esc"}, {}, {cmdReleaseNotes, "版本日志…"}, {cmdUpdate, "检查更新…"}, {cmdAbout, "关于 HShell"}}},
+	{"帮助(&H)", []entry{{cmdShortcuts, "快捷操作"}, {cmdErrorGuide, "错误码查询…"}, {cmdNotices, "第三方许可"}, {cmdDataDirectory, "打开数据目录"}, {cmdCrashDirectory, "打开崩溃日志目录"}, {cmdTaskManager, "打开任务管理器\tCtrl+Shift+Esc"}, {}, {cmdReleaseNotes, "版本日志…"}, {cmdUpdate, "检查更新…"}, {cmdAbout, "关于 HShell"}}},
 }
 var appendItem = user.NewProc("AppendMenuW")
 var checkItem = user.NewProc("CheckMenuItem")
@@ -629,7 +630,9 @@ func (a *desktop) command(id int) {
 	case cmdErrorGuide:
 		a.errorGuide()
 	case cmdDataDirectory:
-		a.openDataDirectory()
+		a.openDataDirectory("")
+	case cmdCrashDirectory:
+		a.openDataDirectory(crashDir)
 	case cmdTaskManager:
 		a.openTaskManager()
 	case cmdAbout:

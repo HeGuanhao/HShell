@@ -30,13 +30,13 @@ func TestCoalescedWakeups(t *testing.T) {
 	const deadline = 872
 	win.SetTimer(z.hwnd, deadline, 2000, 0)
 	defer win.KillTimer(z.hwnd, deadline)
-	var msg win.MSG
+	msg := &z.message
 	for delivered < count {
-		if z.nextMessage(&msg) <= 0 || msg.Message == win.WM_TIMER && msg.WParam == deadline {
+		if z.nextMessage() <= 0 || msg.Message == win.WM_TIMER && msg.WParam == deadline {
 			t.Fatalf("stranded %d callbacks", count-delivered)
 		}
-		win.TranslateMessage(&msg)
-		win.DispatchMessage(&msg)
+		win.TranslateMessage(msg)
+		win.DispatchMessage(msg)
 	}
 	done := make(chan struct{})
 	go func() {
@@ -45,11 +45,11 @@ func TestCoalescedWakeups(t *testing.T) {
 		close(done)
 	}()
 	for delivered == count {
-		if z.nextMessage(&msg) <= 0 || msg.Message == win.WM_TIMER && msg.WParam == deadline {
+		if z.nextMessage() <= 0 || msg.Message == win.WM_TIMER && msg.WParam == deadline {
 			t.Fatal("event did not wake idle UI")
 		}
-		win.TranslateMessage(&msg)
-		win.DispatchMessage(&msg)
+		win.TranslateMessage(msg)
+		win.DispatchMessage(msg)
 	}
 	<-done
 	if delivered != count+1 {

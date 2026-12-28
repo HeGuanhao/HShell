@@ -243,6 +243,7 @@ func TestNoImplicitLegacyFallback(t *testing.T) {
 
 func TestUnmarkedFilesNeverAdopted(t *testing.T) {
 	for _, name := range []string{"connections.json", "Workspace.JSON", "logs/terminal-47.json",
+		"crashes/crash-20261228-152600-0000000123.log", "crashes/crash-20261228-152601-0000000124.tmp",
 		"transfers/ABCDEFGHIJKLMNOPQRSTUVWXYZ.json", "updates/hshell-ABCDEFGHIJKLMNOPQRSTUVWXYZ.msi",
 		"updates/hshell-ABCDEFGHIJKLMNOPQRSTUVWXYZ.msi.json", ".hshell-ABCDEFGHIJKLMNOPQRSTUVWXYZ.tmp"} {
 		install := t.TempDir()

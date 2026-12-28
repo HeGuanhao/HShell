@@ -178,9 +178,9 @@ func TestWorkQueueFairness(t *testing.T) {
 			t.Fatal("post input")
 		}
 	}
-	var msg win.MSG
+	msg := &z.message
 	for done < 100 {
-		if z.nextMessage(&msg) <= 0 {
+		if z.nextMessage() <= 0 {
 			t.Fatal("message loop")
 		}
 		if msg.Message == win.WM_CHAR && msg.HWnd == z.hwnd {
@@ -195,8 +195,8 @@ func TestWorkQueueFairness(t *testing.T) {
 			}
 			keys++
 		}
-		win.TranslateMessage(&msg)
-		win.DispatchMessage(&msg)
+		win.TranslateMessage(msg)
+		win.DispatchMessage(msg)
 	}
 	if keys != 2 || z.active.id != id || !tab.online() || tab.term.ScrollbackLen() != z.prefs.Scrollback {
 		t.Fatalf("keys %d, online %v, scrollback %d", keys, tab.online(), tab.term.ScrollbackLen())

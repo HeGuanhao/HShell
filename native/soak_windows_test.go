@@ -46,12 +46,12 @@ func TestSoak(t *testing.T) {
 	start := time.Now()
 	phase := 0
 	var samples int
-	var msg win.MSG
+	msg := &z.message
 	var base testFootprint
 	hidden := false
 	since := time.Time{}
 	for {
-		if z.nextMessage(&msg) <= 0 {
+		if z.nextMessage() <= 0 {
 			t.Fatal("message loop stopped")
 		}
 		if msg.Message == win.WM_TIMER && msg.WParam == checkpoint {
@@ -99,8 +99,8 @@ func TestSoak(t *testing.T) {
 			}
 			samples++
 		}
-		win.TranslateMessage(&msg)
-		win.DispatchMessage(&msg)
+		win.TranslateMessage(msg)
+		win.DispatchMessage(msg)
 		if !hidden && msg.Message == wmWork && tab.online() && !tab.sampling {
 			z.render()
 		}

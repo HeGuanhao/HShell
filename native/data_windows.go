@@ -16,12 +16,20 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func (a *desktop) openDataDirectory() {
+func (a *desktop) openDataDirectory(sub string) {
 	if err := checkDataDir(a.root); err != nil {
 		a.warn(err)
 		return
 	}
-	a.warn(windows.ShellExecute(windows.Handle(a.hwnd), wide("open"), wide(a.root), nil, nil, windows.SW_SHOWNORMAL))
+	dir := a.root
+	if sub != "" {
+		dir = filepath.Join(dir, sub)
+		if err := checkDataDir(dir); err != nil {
+			a.warn(err)
+			return
+		}
+	}
+	a.warn(windows.ShellExecute(windows.Handle(a.hwnd), wide("open"), wide(dir), nil, nil, windows.SW_SHOWNORMAL))
 }
 
 // Only the real executable location determines the write root. A shortcut's
@@ -51,18 +59,26 @@ func checkDataDir(path string) error {
 
 // Do not inherit broad permissions when installing to a shared drive.
 func privateDirectory(path string) error {
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	sa, err := privateAttributes()
 	if err != nil {
 		return err
 	}
+	return windows.CreateDirectory(wide(path), sa)
+}
+
+func privateAttributes() (*windows.SecurityAttributes, error) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, err
+	}
 	descriptor, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;" + user.User.Sid.String() + ")")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var sa windows.SecurityAttributes
 	sa.Length = uint32(unsafe.Sizeof(sa))
 	sa.SecurityDescriptor = descriptor
-	return windows.CreateDirectory(wide(path), &sa)
+	return &sa, nil
 }
 
 func checkWritable(root string) error {
@@ -127,6 +143,7 @@ func checkUnmarkedData(root string) error {
 	tmp := regexp.MustCompile("(?i)^[.]hshell-[A-Z2-7]{26}[.]tmp$")
 	for _, spec := range []struct{ dir, pattern string }{
 		{"", "^$"},
+		{crashDir, crashNamePattern},
 		{"logs", "^terminal-(0[0-9]|[1-3][0-9]|4[0-7])[.]json$"},
 		{"transfers", "^[A-Z2-7]{26}[.]json$"},
 		{"updates", "^hshell-[A-Z2-7]{26}[.]msi([.]json)?$"},
@@ -143,7 +160,7 @@ func checkUnmarkedData(root string) error {
 		}
 		match := regexp.MustCompile("(?i)" + spec.pattern)
 		for _, e := range entries {
-			if match.MatchString(e.Name()) || spec.dir != "updates" && tmp.MatchString(e.Name()) {
+			if match.MatchString(e.Name()) || spec.dir != "updates" && spec.dir != crashDir && tmp.MatchString(e.Name()) {
 				return reserved
 			}
 		}

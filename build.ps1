@@ -41,7 +41,7 @@ try {
     go build -p 1 -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -H=windowsgui' -o $exe ./native
     if ($LASTEXITCODE -ne 0) { throw 'Failed to build HShell' }
     $version = ([version](Get-Item -LiteralPath $exe).VersionInfo.ProductVersion).ToString(3)
-    & .\installer\build.ps1 -Exe $exe -Version $version -OutputDirectory $dir
+    & .\installer\build.ps1 -Exe $exe -Version $version -OutputDirectory $dir -SkipTests:$SkipTests
     if ($SignUpdate) {
         go run -mod=readonly ./tools/release -dir $dir -version $version @signArgs
         if ($LASTEXITCODE -ne 0) { throw 'HShell update signing failed' }

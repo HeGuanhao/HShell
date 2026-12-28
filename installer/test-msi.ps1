@@ -27,6 +27,17 @@ function Read-SetupProperty([string]$Path, [string]$Field) {
     return $row.StringData(1)
 }
 $Package=(Get-Item -LiteralPath $Package).FullName
+function Assert-SetupMessages([string]$Path) {
+    $db = $installer.OpenDatabase($Path,0)
+    $view = $db.OpenView('SELECT FileName,Attributes,MessageFilter FROM MsiEmbeddedUI')
+    [void]$view.Execute()
+    $row = $view.Fetch()
+    # Only FULL UI, and only ERROR, WARNING and ACTIONSTART records.
+    Assert-SetupResult ($row.StringData(1) -ceq 'HShellRollbackUI.dll' -and
+        $row.IntegerData(2) -eq 1 -and $row.IntegerData(3) -eq 0x106 -and !$view.Fetch()) 'Unexpected embedded UI filter'
+    [void]$view.Close()
+}
+Assert-SetupMessages $Package
 $code=Read-SetupProperty $Package 'ProductCode'
 $version=Read-SetupProperty $Package 'ProductVersion'
 $codes=@($code)
@@ -58,9 +69,11 @@ $exe = Join-Path $dir 'HShell.exe'
 $data = Join-Path $dir 'data'
 $marker = Join-Path $data '.hshell-data'
 $owned = @('.hshell-data','connections.json','settings.json','workspace.json','logs\terminal-00.json','logs\terminal-47.json',
+    'crashes\crash-20261228-152600-0000000123.log','crashes\crash-20261228-152601-0000000124.tmp',
     '.hshell-ABCDEFGHIJKLMNOPQRSTUVWXYZ.tmp','logs\.hshell-ABCDEFGHIJKLMNOPQRSTUVWXYZ.tmp','transfers\.hshell-ABCDEFGHIJKLMNOPQRSTUVWXYZ.tmp',
     'transfers\ABCDEFGHIJKLMNOPQRSTUVWXYZ.json','updates\hshell-ABCDEFGHIJKLMNOPQRSTUVWXYZ.msi','updates\hshell-ABCDEFGHIJKLMNOPQRSTUVWXYZ.msi.json')
-$personal = @('keep-me.txt','logs\my-copy.json','transfers\demo.json','updates\manual.msi','personal.key','.hshell-personal.tmp','logs\terminal-48.json')
+$personal = @('keep-me.txt','logs\my-copy.json','transfers\demo.json','updates\manual.msi','personal.key','.hshell-personal.tmp','logs\terminal-48.json',
+    'crashes\mine.log','crashes\crash-20261228-152600-000000012X.log')
 Add-Type -Path (Join-Path $PSScriptRoot 'SetupShortcut.cs')
 function Invoke-SetupTest([string]$Name,[string[]]$Options,[int]$Expected=0) {
     $log = Join-Path $qa "$Name.log"
