@@ -93,6 +93,7 @@ const (
 	UpdateIntegrity Code = "HS6002"
 	UpdateDisk      Code = "HS6003"
 	UpdateBusy      Code = "HS6004"
+	UpdateManual    Code = "HS6005"
 	DiskFull        Code = "HS9001"
 	Access          Code = "HS9002"
 	NotFound        Code = "HS9003"

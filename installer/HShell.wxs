@@ -81,13 +81,18 @@
     </Feature>
 
     <Binary Id="SetupActions" SourceFile="$(var.Actions)" />
+    <CustomAction Id="DetectDesktop" BinaryRef="SetupActions" DllEntry="DetectDesktop" Execute="firstSequence" Return="check" />
     <CustomAction Id="BrowseParent" BinaryRef="SetupActions" DllEntry="BrowseParent" Execute="immediate" Return="check" />
     <CustomAction Id="CheckSelection" BinaryRef="SetupActions" DllEntry="CheckSelection" Execute="immediate" Return="check" />
     <CustomAction Id="CheckExecution" BinaryRef="SetupActions" DllEntry="CheckExecution" Execute="immediate" Return="check" />
     <CustomAction Id="PlanRemoval" BinaryRef="SetupActions" DllEntry="PlanRemoval" Execute="immediate" Return="check" />
     <Property Id="HSREMOVEACCEPTED" Secure="yes" />
     <CustomAction Id="LaunchHShell" FileRef="HShellExe" ExeCommand="" Execute="immediate" Return="asyncNoWait" Impersonate="yes" />
+    <InstallUISequence>
+      <Custom Action="DetectDesktop" Before="CostFinalize" Condition="WIX_UPGRADE_DETECTED AND NOT HSDESKTOP" />
+    </InstallUISequence>
     <InstallExecuteSequence>
+      <Custom Action="DetectDesktop" Before="CostFinalize" Condition="WIX_UPGRADE_DETECTED AND NOT HSDESKTOP" />
       <Custom Action="CheckExecution" Before="InstallValidate" Condition="NOT UPGRADINGPRODUCTCODE" />
       <!-- REMOVE is final only after InstallValidate. Never schedule personal
            data for removal during a major upgrade, repair or rollback. -->

@@ -27,7 +27,7 @@ type fixture struct {
 	fallback      bool
 }
 
-func signed(t *testing.T, data []byte, version string) *fixture {
+func signed(t *testing.T, data []byte, version string, extra ...string) *fixture {
 	t.Helper()
 	pub, priv, e := ed25519.GenerateKey(rand.Reader)
 	if e != nil {
@@ -38,6 +38,7 @@ func signed(t *testing.T, data []byte, version string) *fixture {
 		t.Fatal(e)
 	}
 	m := Manifest{Version: version, Changes: []string{"概览｜改善终端显示", "修复｜修正行号位置"}, Platform: Platform, Size: n, SHA256: digest}
+	m.Changes = append(m.Changes, extra...)
 	msg, e := m.Payload()
 	if e != nil {
 		t.Fatal(e)
@@ -135,6 +136,32 @@ func TestSignedReleaseNotes(t *testing.T) {
 	f.metadata = bytes.Replace(f.metadata, []byte("修正行号位置"), []byte("伪造日志"), 1)
 	if m, e := discover(t.Context(), "1.0.0", f.key, f.open); m != nil || !errors.Is(e, ErrIntegrity) || f.binaryOpens != 0 {
 		t.Fatal("unsigned release notes displayed")
+	}
+}
+
+func TestSignedManualUpgradeNotice(t *testing.T) {
+	f := signed(t, []byte(msiHeader+"next"), "3.0.0", minimumPrefix+"2.0.0")
+	if got, err := discover(t.Context(), "1.9.9", f.key, f.open); got != nil || !errors.Is(err, ErrManual) {
+		t.Fatalf("expected explicit manual notice: %v, %v", got, err)
+	}
+	m, err := discover(t.Context(), "2.0.0", f.key, f.open)
+	if err != nil || m == nil {
+		t.Fatal("minimum version should upgrade normally", err)
+	}
+	dir := target(t)
+	if p, err := download(t.Context(), "1.9.9", dir, *m, f.key, f.open, nil); p != nil || !errors.Is(err, ErrManual) {
+		t.Fatal("manual-only download was allowed", err)
+	}
+	unchanged(t, dir)
+	f.metadata = bytes.Replace(f.metadata, []byte("最低版本 v2"), []byte("最低版本 v1"), 1)
+	if m, err := discover(t.Context(), "1.9.9", f.key, f.open); m != nil || !errors.Is(err, ErrIntegrity) || f.binaryOpens != 0 {
+		t.Fatal("trusted a tampered minimum", err)
+	}
+	for _, notes := range [][]string{{minimumPrefix + "broken"}, {minimumPrefix + "1.0.0", minimumPrefix + "2.0.0"}, {minimumPrefix + "9.0.0"}} {
+		m.Changes = append([]string{"概览｜升级测试"}, notes...)
+		if _, err := m.Payload(); !errors.Is(err, ErrIntegrity) {
+			t.Fatal("invalid release policy", notes)
+		}
 	}
 }
 

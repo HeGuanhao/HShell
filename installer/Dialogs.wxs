@@ -30,7 +30,7 @@
           <Publish Event="SpawnDialog" Value="HSNotice" Order="4" Condition="HSProblem" />
         </Control>
         <Control Id="FolderHint" Type="Text" X="19" Y="104" Width="332" Height="23" HideCondition="WIX_UPGRADE_DETECTED" Text="{\HSNote}选择父目录后自动补全 HShell，配置保存在其中的 data 文件夹。" />
-        <Control Id="UpgradeHint" Type="Text" X="19" Y="104" Width="332" Height="23" Hidden="yes" ShowCondition="WIX_UPGRADE_DETECTED" Text="{\HSNote}本次升级沿用已安装的位置，保留 data 文件夹中的个人数据。" />
+        <Control Id="UpgradeHint" Type="Text" X="19" Y="104" Width="332" Height="23" Hidden="yes" ShowCondition="WIX_UPGRADE_DETECTED" Text="{\HSNote}升级沿用安装位置和原有选项，保留 data 中的数据，更新已有快捷方式。" />
         <Control Id="Options" Type="Text" X="19" Y="130" Width="325" Height="15" Text="{\WixUI_Font_Title}安装选项" />
         <Control Id="Desktop" Type="CheckBox" X="20" Y="148" Width="320" Height="16" Property="HSDESKTOP" CheckBoxValue="1" Text="创建桌面快捷方式" />
         <Control Id="Menu" Type="CheckBox" X="20" Y="169" Width="320" Height="16" Property="HSMENU" CheckBoxValue="1" Text="创建开始菜单快捷方式" />
@@ -57,15 +57,20 @@
 
       <Dialog Id="HSMaintenance" Width="370" Height="189" Title="管理 HShell">
         <Control Id="Mark" Type="Icon" X="17" Y="13" Width="36" Height="36" FixedSize="yes" IconSize="48" Text="HShellMark" />
-        <Control Id="Heading" Type="Text" X="61" Y="14" Width="295" Height="23" Text="{\HSHeading}卸载 HShell？" />
+        <Control Id="Heading" Type="Text" X="61" Y="14" Width="295" Height="23" Text="{\HSHeading}修复或卸载 HShell" />
         <Control Id="Version" Type="Text" X="62" Y="37" Width="290" Height="15" Text="{\HSNote}已安装 v[ProductVersion]    ·    Windows x64" />
         <Control Id="Top" Type="Line" X="0" Y="63" Width="370" Height="0" />
-        <Control Id="Note" Type="Text" X="19" Y="75" Width="335" Height="36" Text="将删除程序、快捷方式及以下目录中的连接、密码、设置、工作区、日志和断点。请先备份。旧版原件保留。" />
+        <Control Id="Note" Type="Text" X="19" Y="70" Width="335" Height="41" Text="修复会恢复程序和原先选择的快捷方式，保留数据。卸载将删除程序、快捷方式和以下目录中的连接、密码、设置、工作区、日志及断点。请先备份。" />
         <Control Id="Where" Type="Text" X="19" Y="113" Width="335" Height="32" NoPrefix="yes" Text="{\HSNote}[INSTALLFOLDER]data\" />
         <Control Id="Bottom" Type="Line" X="0" Y="152" Width="370" Height="0" />
         <!-- Windows focuses the first tab stop, even when Default is set on another button. -->
         <Control Id="Cancel" Type="PushButton" X="290" Y="160" Width="61" Height="20" Default="yes" Cancel="yes" Text="取消">
           <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+        <Control Id="Repair" Type="PushButton" X="132" Y="160" Width="72" Height="20" Text="修复安装">
+          <Publish Event="ReinstallMode" Value="omus" Order="1" />
+          <Publish Event="Reinstall" Value="ALL" Order="2" />
+          <Publish Event="EndDialog" Value="Return" Order="3" />
         </Control>
         <Control Id="Remove" Type="PushButton" X="211" Y="160" Width="72" Height="20" Text="卸载">
           <Publish Event="DoAction" Value="CheckSelection" Order="1" />

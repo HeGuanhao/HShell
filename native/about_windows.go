@@ -10,6 +10,7 @@ import (
 	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/HeGuanhao/HShell/internal/update"
 	"github.com/lxn/win"
+	"golang.org/x/sys/windows"
 )
 
 const developer = "HeGuanhao"
@@ -30,6 +31,7 @@ type updateUI struct {
 	pending             upgrade
 	checked, installNow bool
 	failed              string
+	checkIssue          diag.Code
 	received, total     int64
 }
 
@@ -138,6 +140,7 @@ func (a *desktop) checkUpdate() {
 	ctx, cancel := context.WithCancel(context.Background())
 	u.cancel = cancel
 	u.checked, u.failed, u.release = false, "", nil
+	u.checkIssue = ""
 	u.received, u.total = 0, 0
 	a.refreshVersionLabel()
 	a.invalidate()
@@ -149,6 +152,11 @@ func (a *desktop) checkUpdate() {
 			u.checked = true
 			if err != nil {
 				u.failed = updateMessage(err)
+				u.checkIssue = diag.Of(err, diag.UpdateNetwork)
+				if u.checkIssue == diag.UpdateManual && !a.hidden && a.modal == nil && a.notice == "" {
+					a.toast("新版需要手动覆盖安装，请打开“帮助 → 关于 HShell”查看说明。", false)
+					win.SetTimer(a.hwnd, toastTimer, 8500, 0)
+				}
 				if a.showingAbout() {
 					a.rememberUpdateError(u.failed)
 				}
@@ -184,12 +192,17 @@ func (u *updateUI) notification() string {
 }
 
 func updateMessage(err error) string {
-	for _, reason := range []error{update.ErrDisk, update.ErrIntegrity, update.ErrBusy} {
+	for _, reason := range []error{update.ErrDisk, update.ErrIntegrity, update.ErrBusy, update.ErrManual} {
 		if errors.Is(err, reason) {
 			return diag.Of(reason, diag.UpdateNetwork).Text(reason.Error())
 		}
 	}
 	return diag.UpdateNetwork.Text(update.ErrNetwork.Error())
+}
+
+func (a *desktop) openReleasePage() {
+	const url = "https://github.com/" + update.Project + "/releases/latest"
+	a.warn(windows.ShellExecute(windows.Handle(a.hwnd), wide("open"), wide(url), nil, nil, windows.SW_SHOWNORMAL))
 }
 
 func (a *desktop) downloadUpgrade(ctx context.Context, approved update.Manifest, progress update.Progress) (upgrade, error) {
@@ -361,6 +374,16 @@ func (a *desktop) drawAbout(r rect) {
 			title = "下载更新失败"
 		}
 		caption = "重新检查"
+		if u.checkIssue == diag.UpdateManual || u.checkIssue == diag.UpdateIntegrity {
+			caption, button, fn, actionID = "官方发布页", "ExternalLink", a.openReleasePage, "open-releases"
+			if u.checkIssue == diag.UpdateManual {
+				title, tint = "需要手动升级一次", blue
+				detail = "先保存工作并从托盘退出，再用同一 Windows 账户安装到原目录，保留连接和设置。"
+			} else {
+				title = "无法验证更新，已停止下载"
+				detail = "请核对官方发布页的版本要求。若需手动覆盖安装，请勿先卸载。不要运行未通过验证的文件。"
+			}
+		}
 	case u.availableVersion() != "":
 		approved := u.release
 		title = fmt.Sprintf("是否下载 HShell v%s 更新？（%.2f MiB）", approved.Version, float64(approved.Size)/(1<<20))
@@ -382,7 +405,7 @@ func (a *desktop) drawAbout(r rect) {
 	by := r.bottom() - 50
 	c.fill(rect{r.x + 1, by - 12, r.w - 2, 1}, border)
 	a.link("release-history", rect{x - 5, by, 133, 33}, "全部版本日志", "Clock3", blue, a.releaseHistory)
-	if actionID == "download-update" {
+	if actionID == "download-update" || actionID == "open-releases" {
 		a.link("recheck-update", rect{r.right() - 355, by, 103, 33}, "重新检查", "RefreshCw", label, a.checkUpdate)
 	}
 	a.button("close-about", rect{r.right() - 243, by, 82, 33}, later, "", false, a.dismiss)

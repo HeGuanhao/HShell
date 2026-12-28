@@ -3,7 +3,8 @@
 [CmdletBinding()]
 param(
     [string]$Package = 'build\release\HShell-x64.msi',
-    [string]$UpgradePackage
+    [string]$UpgradePackage,
+    [string]$PreviousPackage
 )
 $ErrorActionPreference = 'Stop'
 $installer = New-Object -ComObject WindowsInstaller.Installer
@@ -30,6 +31,12 @@ $code=Read-SetupProperty $Package 'ProductCode'
 $version=Read-SetupProperty $Package 'ProductVersion'
 $codes=@($code)
 $family=Read-SetupProperty $Package 'UpgradeCode'
+if ($PreviousPackage) {
+    $PreviousPackage = (Get-Item -LiteralPath $PreviousPackage).FullName
+    Assert-SetupResult ((Read-SetupProperty $PreviousPackage 'UpgradeCode') -eq $family) 'Unexpected previous family'
+    $oldCode = Read-SetupProperty $PreviousPackage 'ProductCode'
+    $codes += $oldCode
+}
 Assert-SetupResult ($family -eq '{3C606197-F351-456F-9A22-9C6212205591}') 'Unexpected product family'
 foreach ($other in $installer.RelatedProducts($family)) { throw "An HShell version is already registered: $other" }
 if ($UpgradePackage) {
@@ -75,8 +82,17 @@ function Assert-Links([bool[]]$Flags) {
         if ($Flags[$i]) {
             $shortcut = $wsh.CreateShortcut($link)
             Assert-SetupResult ($shortcut.TargetPath -eq $exe) "Incorrect shortcut target: $($shortcut.TargetPath)"
+            Assert-SetupResult (!$shortcut.Arguments) "Stale shortcut arguments: $link"
+            Assert-SetupResult ($shortcut.WorkingDirectory.TrimEnd('\') -eq $dir) "Incorrect working directory: $link"
         }
     }
+}
+function Set-StaleLink([string]$Path) {
+    $shortcut = $wsh.CreateShortcut($Path)
+    $shortcut.TargetPath = Join-Path $qa 'previous\HShell.exe'
+    $shortcut.WorkingDirectory = $qa
+    $shortcut.Arguments = '--stale-test'
+    $shortcut.Save()
 }
 function Assert-Registration([string]$Id,[string]$Ver) {
     Assert-SetupResult ($installer.ProductState($Id) -eq 5) "MSI product not registered: $Id"
@@ -132,6 +148,16 @@ try {
         Assert-SetupCode 'running' 'HS1004'
     } finally { $busy.Dispose() }
 
+    # Never treat an unrelated file with a .lnk suffix as a Windows shortcut.
+    [IO.File]::WriteAllText($links[0],'not a shortcut')
+    try {
+        Invoke-SetupTest 'invalid-shortcut' @('/i',('"'+$Package+'"'),('INSTALLFOLDER="'+$parent+'"')) 1603
+        Assert-SetupCode 'invalid-shortcut' 'HS1008'
+        Assert-SetupResult ([IO.File]::ReadAllText($links[0]) -ceq 'not a shortcut') 'Replaced unrelated data'
+    } finally {
+        if ([IO.File]::ReadAllText($links[0]) -ceq 'not a shortcut') { Remove-Item -LiteralPath $links[0] }
+    }
+
     # A normal clean uninstall must leave no app directory behind.
     Invoke-SetupTest 'double-suffix' @('/i',('"'+$Package+'"'),('INSTALLFOLDER="'+$dir+'\hshell"'),'HSDESKTOP=0')
     Assert-Registration $code $version
@@ -139,6 +165,22 @@ try {
     New-SampleData -OnlyManaged
     Invoke-SetupTest 'purge' @('/x',$code)
     Assert-SetupResult (!(Test-Path -LiteralPath $dir)) "Uninstall left an app directory: $dir"
+
+    if ($PreviousPackage) {
+        Invoke-SetupTest 'official-old' @('/i',('"'+$PreviousPackage+'"'),('INSTALLFOLDER="'+$parent+'"'),'HSDESKTOP=0','HSMENU=1')
+        Assert-Registration $oldCode (Read-SetupProperty $PreviousPackage 'ProductVersion')
+        Assert-Links @($false,$true,$false)
+        New-SampleData
+        Set-StaleLink $links[0]
+        Invoke-SetupTest 'official-to-candidate' @('/i',('"'+$Package+'"'))
+        Assert-Registration $code $version
+        Assert-SetupResult ($installer.ProductState($oldCode) -eq -1) 'Previous product remains registered'
+        Assert-Links @($true,$true,$false)
+        Assert-Data $true
+        Invoke-SetupTest 'remove-candidate' @('/x',$code)
+        Assert-Links @($false,$false,$false)
+        Assert-Data $false
+    }
 
     # A file with the same name but no ownership marker isn't app data.
     New-Item -ItemType Directory -Path $data -Force | Out-Null
@@ -148,10 +190,26 @@ try {
     Invoke-SetupTest 'preserve' @('/x',$code)
     Assert-SetupResult ([IO.File]::ReadAllText($existing) -eq 'unrelated') 'Unmarked data was removed'
 
+    Set-StaleLink $links[0]
     Invoke-SetupTest 'default' @('/i',('"'+$Package+'"'),('INSTALLFOLDER="'+$parent+'"'))
     Assert-Registration $code $version
     Assert-Links @($true,$false,$false)
     New-SampleData
+    Set-StaleLink $links[0]
+    Invoke-SetupTest 'repair' @('/fomus',$code)
+    Assert-Links @($true,$false,$false)
+    Assert-Data $true
+    if ($UpgradePackage) {
+        # A regular desktop choice survives an upgrade. Do not enable login.
+        Set-StaleLink $links[0]
+        Invoke-SetupTest 'keep-desktop' @('/i',('"'+$UpgradePackage+'"'))
+        Assert-Links @($true,$false,$false)
+        Assert-Data $true
+        Invoke-SetupTest 'remove-upgrade' @('/x',$newCode)
+        Assert-Data $false
+        Invoke-SetupTest 'reset-fixture' @('/i',('"'+$Package+'"'),('INSTALLFOLDER="'+$parent+'"'))
+        New-SampleData
+    }
     $busy=[Threading.Mutex]::new($false,'Local\HShell.3d9045c6-8ba2-4517-9bf3-098439fa80d3')
     try {
         Invoke-SetupTest 'busy-uninstall' @('/x',$code) 1603
@@ -168,6 +226,8 @@ try {
     Assert-Data $false
     Assert-Links @($false,$false,$false)
     Assert-SetupResult ($installer.ProductState($code) -eq -1 -and !(Test-Path -LiteralPath $exe) -and !(Test-Path -LiteralPath $registry) -and !(Test-Path -LiteralPath (Join-Path $arp $code))) 'Uninstall left registered files'
+    Set-StaleLink $links[1]
+    Set-StaleLink $links[2]
     Invoke-SetupTest 'reinstall' @('/i',('"'+$Package+'"'),('INSTALLFOLDER="'+$dir+'"'),'HSDESKTOP=0','HSMENU=1','HSSTARTUP=1')
     Assert-Registration $code $version
     Assert-Data $false
@@ -192,6 +252,12 @@ try {
         Invoke-SetupTest 'downgrade' @('/i',('"'+$Package+'"')) 1603
         Assert-SetupCode 'downgrade' 'HS1011'
         Assert-Data $true
+        Invoke-SetupTest 'remove-upgrade-no-desktop' @('/x',$newCode)
+        Invoke-SetupTest 'no-desktop' @('/i',('"'+$Package+'"'),('INSTALLFOLDER="'+$parent+'"'),'HSDESKTOP=0')
+        Set-StaleLink $links[0]
+        Invoke-SetupTest 'adopt-manual-desktop' @('/i',('"'+$UpgradePackage+'"'))
+        Assert-Links @($true,$false,$false)
+        Assert-Data $false
     }
 } finally {
     foreach ($c in $codes) {

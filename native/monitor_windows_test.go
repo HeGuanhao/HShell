@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/HeGuanhao/HShell/internal/remote"
 )
@@ -73,7 +74,14 @@ func TestPanelChoicesAndMonitor(t *testing.T) {
 	if !z.checked(cmdPanelsLight) || z.prefs.Theme != 8 || z.fields["filter"].bg != white {
 		t.Fatal("panel choice changed terminal preferences")
 	}
-	for range 2 {
+	for poll := range 2 {
+		// Two loopback polls can complete within the same Windows clock
+		// tick. A rate is undefined until the clock has advanced.
+		if poll > 0 {
+			for tick := time.Now(); !time.Now().After(tick); {
+				time.Sleep(time.Millisecond)
+			}
+		}
 		z.sample()
 		z.wait("disk poll", func() bool { return !tab.sampling })
 	}

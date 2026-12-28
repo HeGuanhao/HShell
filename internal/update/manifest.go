@@ -31,6 +31,26 @@ const (
 )
 
 var ErrIntegrity = diag.New(diag.UpdateIntegrity, "更新包签名或内容校验失败，已保留当前版本")
+var ErrManual = diag.New(diag.UpdateManual, "本次升级需使用官方 MSI 覆盖安装，请勿先卸载")
+
+// This optional line is part of the signed notes. Do not use unverified
+// release text, shell commands or URLs from the server as upgrade advice.
+const minimumPrefix = "兼容｜自动更新最低版本 v"
+
+func (m Manifest) checkMinimum(current string) error {
+	for _, line := range m.Changes {
+		if minimum, ok := strings.CutPrefix(line, minimumPrefix); ok {
+			tooOld, err := (Manifest{Version: minimum}).newer(current)
+			if err != nil {
+				return err
+			}
+			if tooOld {
+				return ErrManual
+			}
+		}
+	}
+	return nil
+}
 
 type Manifest struct {
 	Version   string   `json:"version"`
@@ -81,7 +101,15 @@ func validNotes(lines []string) bool {
 	if len(lines) < 2 || len(lines) > 24 || !strings.HasPrefix(lines[0], "概览｜") {
 		return false
 	}
+	minimumSeen := false
 	for i, s := range lines {
+		if strings.HasPrefix(s, "兼容｜自动更新最低版本") {
+			ver, ok := strings.CutPrefix(s, minimumPrefix)
+			if _, err := version(ver); !ok || err != nil || minimumSeen {
+				return false
+			}
+			minimumSeen = true
+		}
 		category, body, ok := strings.Cut(s, "｜")
 		if !ok || utf8.RuneCountInString(category) != 2 || (i != 0 && category == "概览") || body == "" || body != strings.TrimSpace(body) || utf8.RuneCountInString(body) > 60 {
 			return false
@@ -151,7 +179,7 @@ func (m Manifest) Payload() ([]byte, error) {
 	if _, err := hex.DecodeString(m.SHA256); err != nil {
 		return nil, ErrIntegrity
 	}
-	if !validNotes(m.Changes) {
+	if !validNotes(m.Changes) || m.checkMinimum(m.Version) != nil {
 		return nil, ErrIntegrity
 	}
 	notes, err := json.Marshal(m.Changes)

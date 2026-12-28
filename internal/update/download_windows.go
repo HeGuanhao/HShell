@@ -110,6 +110,9 @@ func discover(ctx context.Context, current string, key ed25519.PublicKey, openUR
 	if newer, e := m.newer(current); e != nil || !newer {
 		return nil, e
 	}
+	if err := m.checkMinimum(current); err != nil {
+		return nil, err
+	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -123,6 +126,9 @@ func download(ctx context.Context, current, dir string, m Manifest, key ed25519.
 	m.Changes = slices.Clone(m.Changes)
 	if newer, err := m.newer(current); err != nil || !newer || m.verify(key) != nil {
 		return nil, ErrIntegrity
+	}
+	if err := m.checkMinimum(current); err != nil {
+		return nil, err
 	}
 	if progress != nil {
 		progress(0, m.Size)

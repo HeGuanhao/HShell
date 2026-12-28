@@ -596,8 +596,22 @@ func TestAboutUpdates(t *testing.T) {
 	if z.updates.failed != updateMessage(update.ErrIntegrity) {
 		t.Fatal("untrusted diagnostic text")
 	}
+	z.updates.lookup = func(context.Context, string) (*update.Manifest, error) { return nil, update.ErrManual }
+	z.click("recheck-update", false)
+	z.wait("manual installation notice", func() bool { return z.updates.checked })
+	z.render()
+	link := false
+	for _, area := range z.areas {
+		if area.id == "download-update" || area.id == "install-update" {
+			t.Fatal("manual notice exposed an installation action")
+		}
+		link = link || area.id == "open-releases"
+	}
+	if !link || z.updates.failed != updateMessage(update.ErrManual) || z.updates.release != nil {
+		t.Fatal("manual installation guidance missing")
+	}
 	z.updates.lookup = func(context.Context, string) (*update.Manifest, error) { return nil, nil }
-	z.click("check-update", false)
+	z.click("recheck-update", false)
 	z.wait("latest", func() bool { return z.updates.checked })
 	if z.updates.failed != "" || z.closing {
 		t.Fatal("no updates")

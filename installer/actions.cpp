@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <msiquery.h>
 #include <shobjidl.h>
+#include <shlobj.h>
 #include <shlwapi.h>
 #include <strsafe.h>
 #include <msidefs.h>
@@ -97,6 +98,50 @@ extern "C" __declspec(dllexport) UINT __stdcall BrowseParent(MSIHANDLE session) 
     return MsiSetPropertyW(session, L"HSProblem", error ? error : L"");
 }
 
+// Read only the fixed header. Resolving a stale shortcut can contact its old
+// target. A folder, reparse point, hard link or renamed user file is not ours.
+static bool shellLink(LPCWSTR path) {
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                           FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    struct Header { DWORD size; CLSID classID; } h{};
+    DWORD n = 0;
+    BY_HANDLE_FILE_INFORMATION info{};
+    bool ok = GetFileInformationByHandle(f, &info) && info.nNumberOfLinks == 1 &&
+        !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+        ReadFile(f, &h, sizeof(h), &n, nullptr) && n == sizeof(h) &&
+        h.size == 0x4C && IsEqualCLSID(h.classID, CLSID_ShellLink);
+    CloseHandle(f);
+    return ok;
+}
+
+// A desktop link may have been created manually after the previous install.
+// Detect it before component costing. Never infer permission to auto-start.
+extern "C" __declspec(dllexport) UINT __stdcall DetectDesktop(MSIHANDLE session) {
+    wchar_t path[MAX_PATH]{};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, SHGFP_TYPE_CURRENT, path)) &&
+        PathAppendW(path, L"HShell.lnk") && shellLink(path)) {
+        return MsiSetPropertyW(session, L"HSDESKTOP", L"1");
+    }
+    return ERROR_SUCCESS;
+}
+
+static LPCWSTR checkLinks(MSIHANDLE session) {
+    struct Link { LPCWSTR option, property, warning; };
+    const Link links[] = {
+        {L"HSDESKTOP", L"DesktopFolder", L"HS1008 · 无法安全更新桌面的 HShell.lnk，请检查文件类型和写入权限。"},
+        {L"HSMENU", L"ProgramMenuFolder", L"HS1009 · 无法安全更新开始菜单的 HShell.lnk，请检查文件类型和写入权限。"},
+        {L"HSSTARTUP", L"StartupFolder", L"HS1010 · 无法安全更新启动目录的 HShell.lnk，请检查文件类型和写入权限。"}
+    };
+    for (const auto& link: links) {
+        if (!enabled(session, link.option)) continue;
+        wchar_t path[MAX_PATH]{};
+        if (!get(session, link.property, path) || !PathAppendW(path, L"HShell.lnk") ||
+            (exists(path) && !shellLink(path))) return link.warning;
+    }
+    return nullptr;
+}
+
 static LPCWSTR check(MSIHANDLE session) {
     HANDLE mutex = OpenMutexW(SYNCHRONIZE, FALSE, appMutex);
     if (mutex || GetLastError() == ERROR_ACCESS_DENIED) {
@@ -104,7 +149,9 @@ static LPCWSTR check(MSIHANDLE session) {
         return L"HS1004 · HShell 仍在运行。请先保存工作，等待传输完成，再从系统托盘退出 HShell。";
     }
     wchar_t value[MAX_PATH]{};
-    if (get(session, L"Installed", value)) return nullptr;
+    if (get(session, L"Installed", value)) {
+        return get(session, L"REINSTALL", value) ? checkLinks(session) : nullptr;
+    }
     wchar_t path[MAX_PATH]{};
     if (!get(session, folder, path)) return badPath;
     LPCWSTR error = setFolder(session, path);
@@ -129,18 +176,7 @@ static LPCWSTR check(MSIHANDLE session) {
         (!(attr & FILE_ATTRIBUTE_DIRECTORY) || (attr & FILE_ATTRIBUTE_REPARSE_POINT))) {
         return L"HS1007 · 安装位置中的 data 不是普通文件夹。请选择其他位置。";
     }
-    // Leave a manually created shortcut alone. The user can opt out in the UI.
-    struct Link { LPCWSTR option, property, saved, warning; };
-    const Link links[] = {
-        {L"HSDESKTOP", L"DesktopFolder", L"HSOLDDESKTOP", L"HS1008 · 桌面已有 HShell 快捷方式。请先重命名旧快捷方式，或取消勾选桌面快捷方式。"},
-        {L"HSMENU", L"ProgramMenuFolder", L"HSOLDMENU", L"HS1009 · 开始菜单已有 HShell 快捷方式。请先重命名旧快捷方式，或取消勾选开始菜单。"},
-        {L"HSSTARTUP", L"StartupFolder", L"HSOLDSTARTUP", L"HS1010 · 启动目录已有 HShell 快捷方式。请先重命名旧快捷方式，或取消勾选开机启动。"}
-    };
-    for (const auto& link: links) {
-        if (!enabled(session, link.option) || (upgrading && enabled(session, link.saved))) continue;
-        if (!get(session, link.property, value) || !PathAppendW(value, L"HShell.lnk") || exists(value)) return link.warning;
-    }
-    return nullptr;
+    return checkLinks(session);
 }
 
 extern "C" __declspec(dllexport) UINT __stdcall CheckSelection(MSIHANDLE session) {

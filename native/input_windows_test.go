@@ -169,8 +169,12 @@ func TestWorkQueueFairness(t *testing.T) {
 		t.Fatal("thread message")
 	}
 	const text = "你好"
+	// A helper window or IME can generate unrelated WM_CHAR messages even
+	// on the hidden test HWND. Mark both synthetic keystrokes (repeat 1,
+	// test scan code 0xfe). Never forward unrelated text into the fixture.
+	const testInput = 0xfe0001
 	for _, r := range text {
-		if win.PostMessage(z.hwnd, win.WM_CHAR, uintptr(r), 0) == 0 {
+		if win.PostMessage(z.hwnd, win.WM_CHAR, uintptr(r), testInput) == 0 {
 			t.Fatal("post input")
 		}
 	}
@@ -180,6 +184,9 @@ func TestWorkQueueFairness(t *testing.T) {
 			t.Fatal("message loop")
 		}
 		if msg.Message == win.WM_CHAR && msg.HWnd == z.hwnd {
+			if msg.LParam != testInput {
+				continue
+			}
 			if keys >= 2 || msg.WParam != uintptr([]rune(text)[keys]) {
 				t.Fatal("unexpected or reordered terminal input")
 			}
