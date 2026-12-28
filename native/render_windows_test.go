@@ -43,11 +43,15 @@ func (z *studio) previewData(sess *sessionTab) {
 	sess.stats.OS = "Linux 6.8.0"
 	sess.stats.Latency = 28
 	sess.stats.CPU = 25
+	sess.stats.NetworkReady = true
 	sess.stats.Processes = []remote.Process{{Name: "worker", CPU: 12.3, Memory: 6.4}, {Name: "nginx", CPU: 3.8, Memory: 2.1}, {Name: "sshd", CPU: 1.1, Memory: 0.2}}
 	for i, v := range []int64{42, 37, 48, 25, 22, 48, 88, 69, 74, 64, 48, 58, 38, 45, 40, 47, 77, 74, 91, 56, 57, 40, 46, 32, 47, 71, 62, 80, 64, 58} {
 		in, out := v*32768, (v/4+int64((i*29)%16))*32768
 		sess.stats.RX, sess.stats.TX = in, out
 		sess.traffic = append(sess.traffic, rate{in, out})
+		read, write := (v+int64(i*19%37))*131072, (v/6+int64(i*11%23))*131072
+		sess.stats.DiskIO = remote.DiskRates{Devices: 2, Ready: true, Read: read, Write: write, IOPS: 386}
+		sess.diskTraffic = pushRate(sess.diskTraffic, rate{read, write})
 	}
 	sess.traffic = sess.traffic[len(sess.traffic)-30:]
 	z.profiles[0] = sess.p
@@ -114,6 +118,15 @@ func TestPreview(t *testing.T) {
 	z.render()
 	z.prefs.Theme = 2
 	z.snap("light")
+	z.dimensions(1460, 930, 96)
+	z.prefs.DarkPanels = true
+	z.prefs.Theme = 1
+	z.snap("dark-panels")
+	z.snap("full-dark-panels")
+	z.prefs.Theme = 8
+	z.snap("rice-dark")
+	z.prefs.DarkPanels = false
+	z.snap("rice-light")
 	z.prefs.Theme = 0
 	z.dimensions(1024, 682, 120)
 	z.snap("scaled")
@@ -123,6 +136,11 @@ func TestPreview(t *testing.T) {
 	z.activate(nil)
 	z.snap("start")
 	z.snap("full-start")
+	z.click("home-day", false)
+	z.snap("start-day")
+	z.snap("full-start-day")
+	z.click("home-night", false)
+	z.snap("start-night")
 }
 func TestDPILayout(t *testing.T) {
 	z := newStudio(t)

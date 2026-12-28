@@ -15,8 +15,9 @@ func (a *desktop) sortChoices() []menuItem {
 		items = append(items, menuItem{title: title, checked: f.sort == i, do: func() { a.sortFiles(i, f.desc) }})
 	}
 	return append(items, menuItem{},
-		menuItem{title: "升序", checked: !f.desc, do: func() { a.sortFiles(f.sort, false) }},
-		menuItem{title: "降序", checked: f.desc, do: func() { a.sortFiles(f.sort, true) }})
+		menuItem{title: "取消排序（服务器顺序）", checked: f.sort == serverOrder, do: func() { a.sortFiles(serverOrder, false) }},
+		menuItem{title: "升序", checked: f.sort != serverOrder && !f.desc, do: func() { a.sortFiles(max(f.sort, 0), false) }},
+		menuItem{title: "降序", checked: f.sort != serverOrder && f.desc, do: func() { a.sortFiles(max(f.sort, 0), true) }})
 }
 
 func (a *desktop) fileMenu(e remote.Entry) {
@@ -79,7 +80,10 @@ func (a *desktop) fileActions(e remote.Entry) []menuItem {
 	if e.Kind == "file" || e.Kind == "link" {
 		items = append(items, item("下载…", func() { a.download(e) }))
 	}
-	items = append(items, item("上传到当前目录…", func() { a.upload(nil) }))
+	if e.Kind == "dir" && e.SafeTarget(dir) {
+		items = append(items, item("下载文件夹…", func() { a.download(e) }))
+	}
+	items = append(items, item("上传到当前目录…", func() { a.upload(nil) }), item("上传文件夹…", a.uploadFolder))
 	if e.SafeTarget(dir) {
 		items = append(items, item("打包传输为 ZIP…", func() { a.archive(e) }))
 	}

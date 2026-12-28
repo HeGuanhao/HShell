@@ -18,7 +18,6 @@ type searchHit struct{ from, to uv.Position }
 type terminalSearch struct {
 	pending                        *searchCursor
 	query                          string
-	fuzzy                          bool
 	needle                         []rune
 	prefix                         []int
 	marks                          []byte
@@ -35,8 +34,8 @@ func (s *terminalSearch) invalidate() {
 	s.chosen = false
 }
 
-func (s *terminalSearch) set(q string, fuzzy bool) {
-	*s = terminalSearch{query: q, fuzzy: fuzzy}
+func (s *terminalSearch) set(q string) {
+	*s = terminalSearch{query: q}
 	if q == "" {
 		return
 	}
@@ -106,18 +105,8 @@ func (cur *searchCursor) line(s *terminalSearch, w, y int, line uv.Line, wrap bo
 		}
 		for _, ch := range content {
 			ch = unicode.ToLower(ch)
-			if s.fuzzy {
-				if q[k] != ch {
-					if k == 1 && q[0] == ch {
-						positions[0] = uv.Pos(x, y)
-					}
-					continue
-				}
-				head = k
-			} else {
-				for k > 0 && q[k] != ch {
-					k = s.prefix[k-1]
-				}
+			for k > 0 && q[k] != ch {
+				k = s.prefix[k-1]
 			}
 			positions[head] = uv.Pos(x, y)
 			head = (head + 1) % len(q)
@@ -198,7 +187,7 @@ func (a *desktop) toggleFind(on bool) {
 				q = ""
 			}
 			t.clearSelection()
-			t.search.set(q, false)
+			t.search.set(q)
 			t.finding = true
 			a.set("query", q)
 		}
@@ -221,7 +210,7 @@ func (a *desktop) find(step int) {
 	}
 	e, s := t.term, &t.search
 	if q := a.value("query"); q != s.query {
-		s.set(q, s.fuzzy)
+		s.set(q)
 	}
 	if len(s.needle) == 0 {
 		return
@@ -331,7 +320,8 @@ func (a *desktop) drawFind(r rect, p palette) {
 	c.box(sr, p.bar, p.edge, 6)
 	a.area("find-box", sr, "输入即高亮本屏匹配，Enter 搜索全部滚动历史", func() { a.focus("query") })
 	x := sr.right() - 88
-	a.field("query", rect{sr.x + 11, sr.y + 9, w - 245, 20}, s.query, "搜索终端内容", p.fg, p.bar, normal, 13, false)
+	statusWidth := min(108, max(44, w-188))
+	a.field("query", rect{sr.x + 11, sr.y + 9, x - sr.x - statusWidth - 15, 20}, s.query, "搜索终端内容", p.fg, p.bar, normal, 13, false)
 	status := ""
 	if s.query != "" {
 		switch {
@@ -345,21 +335,7 @@ func (a *desktop) drawFind(r rect, p palette) {
 			status = fmt.Sprintf("本屏 %d", s.visible)
 		}
 	}
-	c.text(rect{x - 145, sr.y, 91, 38}, status, 12, normal, p.sub, center)
-	mode := rect{x - 52, sr.y + 6, 46, 26}
-	tint := p.sub
-	if s.fuzzy {
-		c.box(mode, blue, blue, 5)
-		tint = white
-	} else if a.hot == "fuzzy" {
-		c.box(mode, p.edge, p.edge, 5)
-	}
-	c.text(mode, "模糊", 12, normal, tint, center)
-	a.area("fuzzy", mode, "模糊查找 · 按顺序匹配不连续的字符", func() {
-		s.set(a.value("query"), !s.fuzzy)
-		a.focusNext = "query"
-		a.invalidate()
-	})
+	c.text(rect{x - statusWidth, sr.y, statusWidth, 38}, status, 12, normal, p.sub, center)
 	a.tool("prev-result", rect{x, sr.y + 5, 27, 27}, "ArrowUp", "上一处 · Shift+Enter / Shift+F3", p.sub, func() { a.find(-1) })
 	a.tool("next-result", rect{x + 27, sr.y + 5, 27, 27}, "ArrowDown", "下一处 · Enter / F3", p.sub, func() { a.find(1) })
 	a.tool("quit-find", rect{x + 54, sr.y + 5, 27, 27}, "X", "关闭查找 · Esc", p.sub, func() { a.toggleFind(false) })

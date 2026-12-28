@@ -130,7 +130,7 @@ func (t *sessionTab) setKeywords(raw string) error {
 			return diag.New(diag.Input, "最多 8 个关键字，每个不超过 64 个字符")
 		}
 		var pattern terminalSearch
-		pattern.set(v, false)
+		pattern.set(v)
 		k.patterns = append(k.patterns, pattern)
 		terms = append(terms, v)
 	}

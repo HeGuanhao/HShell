@@ -27,9 +27,12 @@ func (a *desktop) hit(x, y int) *zone {
 	return nil
 }
 func (a *desktop) tool(id string, r rect, icon, tip string, color ink, click func()) {
+	a.styledTool(&lightPanels, id, r, icon, tip, color, click)
+}
+func (a *desktop) styledTool(ui *panelPalette, id string, r rect, icon, tip string, color ink, click func()) {
 	c := &a.c
 	if click == nil {
-		color = hint
+		color = ui.hint
 	} else {
 		a.area(id, r, tip, click)
 		if a.hot == id {
@@ -37,9 +40,9 @@ func (a *desktop) tool(id string, r rect, icon, tip string, color ink, click fun
 				c.box(r, 0x304762, 0x304762, 5)
 				color = white
 			} else {
-				c.box(r, 0xe3edfb, 0xe3edfb, 5)
-				if color != red {
-					color = blue
+				c.box(r, ui.toolHover, ui.toolHover, 5)
+				if color != ui.red {
+					color = ui.blue
 				}
 			}
 		}
@@ -48,6 +51,9 @@ func (a *desktop) tool(id string, r rect, icon, tip string, color ink, click fun
 	c.symbol(rect{r.x + (r.w-n)/2, r.y + (r.h-n)/2, n, n}, icon, color)
 }
 func (a *desktop) link(id string, r rect, title, icon string, tint ink, fn func()) {
+	a.styledLink(&lightPanels, id, r, title, icon, tint, fn)
+}
+func (a *desktop) styledLink(ui *panelPalette, id string, r rect, title, icon string, tint ink, fn func()) {
 	c := &a.c
 	if fn != nil {
 		a.area(id, r, title, fn)
@@ -56,14 +62,14 @@ func (a *desktop) link(id string, r rect, title, icon string, tint ink, fn func(
 				tint = white
 				c.box(r, 0x274665, 0x274665, 5)
 			} else {
-				c.box(r, pale, pale, 5)
-				if tint != red {
-					tint = blue
+				c.box(r, ui.pale, ui.pale, 5)
+				if tint != ui.red {
+					tint = ui.blue
 				}
 			}
 		}
 	} else {
-		tint = hint
+		tint = ui.hint
 	}
 	start := r.x + 6
 	if icon != "" {
@@ -111,15 +117,19 @@ func (a *desktop) button(id string, r rect, title, icon string, primary bool, fn
 	}
 }
 func (a *desktop) drawFrame() {
+	ui := a.panelColors()
 	c, w, h := &a.c, a.w, a.h
-	c.fill(rect{0, 0, w + 1, h + 1}, panel)
+	c.fill(rect{0, 0, w + 1, h + 1}, ui.panel)
 	sidebar := clamp(a.prefs.Left, 204, w*36/100)
-	if a.prefs.NoSidebar {
+	if a.prefs.NoSidebar || a.floatMonitor != nil {
 		sidebar = 0
 	}
 	size := clamp(a.prefs.Bottom, 165, (h-68)*51/100)
 	if a.prefs.Folded {
 		size = 36
+	}
+	if a.floatFiles != nil {
+		size = 0
 	}
 	a.loc.left = rect{0, 43, sidebar, h - 68}
 	a.loc.files = rect{sidebar, h - 25 - size, w - sidebar, size}
@@ -134,20 +144,22 @@ func (a *desktop) drawFrame() {
 	} else {
 		a.drawPanes(a.loc.term)
 	}
-	a.drawFiles(a.loc.files)
+	if a.floatFiles == nil {
+		a.drawFiles(a.loc.files)
+	}
 	if sidebar > 0 {
-		c.fill(rect{sidebar - 1, 43, 1, h - 68}, border)
+		c.fill(rect{sidebar - 1, 43, 1, h - 68}, ui.border)
 		a.area("splitLeft", rect{sidebar - 3, 43, 6, h - 68}, "拖动调整监控栏宽度，双击复位", nil).twice = func() { a.prefs.Left = 246; a.prefsChanged() }
 	}
-	if !a.prefs.Folded {
+	if !a.prefs.Folded && a.floatFiles == nil {
 		y := a.loc.files.y
-		c.fill(rect{sidebar, y, w - sidebar, 4}, faint)
-		c.box(rect{(sidebar+w)/2 - 13, y + 1, 26, 2}, hint, hint, 1)
+		c.fill(rect{sidebar, y, w - sidebar, 4}, ui.faint)
+		c.box(rect{(sidebar+w)/2 - 13, y + 1, 26, 2}, ui.hint, ui.hint, 1)
 		a.area("splitBottom", rect{sidebar, y - 2, w - sidebar, 7}, "拖动调整文件区高度，双击复位", nil).twice = func() { a.prefs.Bottom = 245; a.prefsChanged() }
 	}
 	footer := rect{0, h - 25, w, 25}
-	c.fill(footer, panel)
-	c.fill(rect{0, h - 25, w, 1}, border)
+	c.fill(footer, ui.panel)
+	c.fill(rect{0, h - 25, w, 1}, ui.border)
 	count := 0
 	for _, t := range a.tabs {
 		if t.online() {
@@ -156,19 +168,19 @@ func (a *desktop) drawFrame() {
 	}
 	c.logo(&c.smallLogo, 12, h-20, 16)
 	a.area("about-logo", rect{8, h - 24, 24, 24}, "关于 HShell · 版本日志", a.about)
-	c.text(rect{34, h - 25, 88, 25}, fmt.Sprintf("%d 个活动会话", count), 12, normal, blue, left)
-	c.fill(rect{115, h - 18, 1, 12}, border)
-	speaker, tip, tint := "Volume2", "单击静音 · 右键设置声音", label
+	c.text(rect{34, h - 25, 88, 25}, fmt.Sprintf("%d 个活动会话", count), 12, normal, ui.blue, left)
+	c.fill(rect{115, h - 18, 1, 12}, ui.border)
+	speaker, tip, tint := "Volume2", "单击静音 · 右键设置声音", ui.label
 	if a.prefs.Sound.Muted {
-		speaker, tip, tint = "VolumeX", "已静音 · 单击恢复 · 右键设置声音", blue
+		speaker, tip, tint = "VolumeX", "已静音 · 单击恢复 · 右键设置声音", ui.blue
 	}
 	soundLink := rect{w - 281, h - 24, 28, 23}
 	if a.hot == "mute" {
-		c.box(soundLink, pale, pale, 4)
+		c.box(soundLink, ui.pale, ui.pale, 4)
 		if !a.prefs.Sound.Muted {
 			tip = "音量 " + strconv.Itoa(a.prefs.Sound.Volume) + "% · " + tip
 		}
-		tint = blue
+		tint = ui.blue
 	}
 	c.symbol(rect{soundLink.x + 6, h - 20, 16, 16}, speaker, tint)
 	a.area("mute", soundLink, tip, a.toggleMute).menu = a.soundDialog
@@ -180,59 +192,60 @@ func (a *desktop) drawFrame() {
 	if z := a.hit(a.mx, a.my); z != nil && a.modal == nil && z.tip != "" {
 		message = z.tip
 	}
-	shade := label
+	shade := ui.label
 	if a.copied {
 		message = "已复制到剪贴板"
-		shade = green
+		shade = ui.green
 	}
 	if r := a.recording; r != nil && !r.closed {
 		message = "● 正在记录 " + r.tab.p.Name + "   " + message
-		shade = red
+		shade = ui.red
 	}
 	c.text(rect{128, h - 25, w - 514, 25}, message, 12, normal, shade, left)
 	if count := a.pendingCount(); count > 0 {
-		c.text(rect{w - 381, h - 25, 90, 25}, fmt.Sprintf("%d 项传输中", count), 12, normal, blue, right)
+		c.text(rect{w - 381, h - 25, 90, 25}, fmt.Sprintf("%d 项传输中", count), 12, normal, ui.blue, right)
 	}
 	icon := "Monitor"
 	if a.active.online() {
 		icon = "ShieldCheck"
 	}
-	c.symbol(rect{w - 238, h - 19, 14, 14}, icon, label)
-	c.text(rect{w - 220, h - 25, 92, 25}, "SSH   |   "+encoding+"   |", 11, normal, label, right)
+	c.symbol(rect{w - 238, h - 19, 14, 14}, icon, ui.label)
+	c.text(rect{w - 220, h - 25, 92, 25}, "SSH   |   "+encoding+"   |", 11, normal, ui.label, right)
 	sizeLink := rect{w - 126, h - 24, 54, 23}
 	a.area("appearance", sizeLink, "终端外观 · 字体、背景与着色", func() { a.appearanceDialog(false) })
 	if a.hot == "appearance" {
-		c.box(sizeLink, pale, pale, 4)
+		c.box(sizeLink, ui.pale, ui.pale, 4)
 	}
-	c.text(sizeLink, strconv.Itoa(a.prefs.Font)+" px", 11, bold, blue, center)
-	c.text(rect{w - 71, h - 25, 60, 25}, "|   v"+version, 11, normal, label, left)
+	c.text(sizeLink, strconv.Itoa(a.prefs.Font)+" px", 11, bold, ui.blue, center)
+	c.text(rect{w - 71, h - 25, 60, 25}, "|   v"+version, 11, normal, ui.label, left)
 	a.area("about", rect{w - 68, h - 24, 62, 23}, "关于 HShell · 检查更新", a.about)
 }
 func (a *desktop) drawToolbar() {
+	ui := a.panelColors()
 	c, w := &a.c, a.w
-	c.fill(rect{0, 42, w, 1}, border)
+	c.fill(rect{0, 42, w, 1}, ui.border)
 	start := a.loc.left.w
 	if start == 0 {
 		start = 130
 	}
-	a.link("manage", rect{11, 6, 107, 31}, "连接管理", "FolderOpen", textColor, a.manager)
+	a.panelLink("manage", rect{11, 6, 107, 31}, "连接管理", "FolderOpen", ui.text, a.manager)
 	if start > 150 {
-		a.tool("new", rect{start - 38, 7, 28, 28}, "SquarePlus", "新建连接 · Ctrl+N", blue, a.newConnection)
+		a.panelTool("new", rect{start - 38, 7, 28, 28}, "SquarePlus", "新建连接 · Ctrl+N", ui.blue, a.newConnection)
 	}
-	c.fill(rect{start - 1, 0, 1, 42}, border)
+	c.fill(rect{start - 1, 0, 1, 42}, ui.border)
 	x := start + 7
 	home := rect{x, 6, 99, 37}
-	bg, tint := panel, label
+	bg, tint := ui.panel, ui.label
 	if a.active == nil {
-		bg = white
-		tint = blue
+		bg = ui.base
+		tint = ui.blue
 	} else if a.hot == "home" {
-		bg = faint
+		bg = ui.faint
 	}
 	c.box(home, bg, bg, 6)
 	if a.active == nil {
-		c.fill(rect{x, 10, 99, 33}, white)
-		c.fill(rect{x + 2, 6, 95, 3}, blue)
+		c.fill(rect{x, 10, 99, 33}, ui.base)
+		c.fill(rect{x + 2, 6, 95, 3}, ui.blue)
 	}
 	c.symbol(rect{x + 17, 17, 16, 16}, "House", tint)
 	c.text(rect{x + 41, 6, 56, 37}, "起始页", 13, normal, tint, left)
@@ -261,36 +274,36 @@ func (a *desktop) drawToolbar() {
 		}
 		r := rect{x, 6, width, 37}
 		selected := t == a.active
-		tint := label
+		tint := ui.label
 		if selected || a.hot == id || t == a.tabMenu.target {
-			bg := faint
+			bg := ui.faint
 			if selected {
-				bg = white
-				tint = blue
+				bg = ui.base
+				tint = ui.blue
 			}
 			c.box(r, bg, bg, 6)
 			c.fill(rect{x, 12, width, 31}, bg)
 			if selected {
-				c.fill(rect{x + 3, 6, width - 6, 3}, blue)
+				c.fill(rect{x + 3, 6, width - 6, 3}, ui.blue)
 			}
 		}
-		bulb := green
+		bulb := ui.green
 		if !t.online() {
-			bulb = amber
+			bulb = ui.amber
 		}
 		if t.state == "closed" {
-			bulb = hint
+			bulb = ui.hint
 		}
 		c.dot(x+14, 25, 4, bulb)
 		c.text(rect{x + 25, 6, width - 51, 37}, t.p.Name, 13, normal, tint, left)
 		z := a.area(id, r, login(t.p), func() { a.activate(t) })
 		z.tab = t
 		z.menu = func() { a.tabContext(t) }
-		a.tool("close"+t.id, rect{x + width - 26, 13, 23, 23}, "X", "关闭 "+t.p.Name, label, func() { a.closeTab(t, true) })
+		a.panelTool("close"+t.id, rect{x + width - 26, 13, 23, 23}, "X", "关闭 "+t.p.Name, ui.label, func() { a.closeTab(t, true) })
 		x += width + 3
 	}
 	if len(a.tabs) > capacity {
-		a.tool("tabs", rect{x, 8, 28, 28}, "Ellipsis", "所有会话", label, func() {
+		a.panelTool("tabs", rect{x, 8, 28, 28}, "Ellipsis", "所有会话", ui.label, func() {
 			var entries []menuItem
 			for _, tab := range a.tabs {
 				entries = append(entries, menuAction(strings.ReplaceAll(tab.p.Name, "&", "&&"), func() { a.activate(tab) }))
@@ -299,14 +312,14 @@ func (a *desktop) drawToolbar() {
 		})
 		x += 31
 	}
-	a.tool("plus", rect{x + 2, 7, 29, 29}, "Plus", "新建连接 · Ctrl+Shift+N", label, a.newConnection)
+	a.panelTool("plus", rect{x + 2, 7, 29, 29}, "Plus", "新建连接 · Ctrl+Shift+N", ui.label, a.newConnection)
 	x = w - 181
-	a.tool("sidebar", rect{x, 7, 29, 29}, "PanelLeft", "显示或隐藏监控栏", label, a.toggleSidebar)
-	a.tool("toggleFiles", rect{x + 32, 7, 29, 29}, "PanelBottom", "展开或收起文件区", label, a.foldFiles)
-	c.fill(rect{x + 69, 13, 1, 17}, border)
-	a.tool("tray", rect{x + 78, 7, 29, 29}, "ChevronsDown", "最小化到托盘", label, a.hide)
-	a.tool("keys", rect{x + 111, 7, 29, 29}, "Keyboard", "快捷操作", label, a.shortcuts)
-	a.tool("settings", rect{x + 144, 7, 29, 29}, "Settings2", "偏好设置", label, a.settings)
+	a.panelTool("sidebar", rect{x, 7, 29, 29}, "PanelLeft", "显示或隐藏监控栏", ui.label, a.toggleSidebar)
+	a.panelTool("toggleFiles", rect{x + 32, 7, 29, 29}, "PanelBottom", "展开或收起文件区", ui.label, a.foldFiles)
+	c.fill(rect{x + 69, 13, 1, 17}, ui.border)
+	a.panelTool("tray", rect{x + 78, 7, 29, 29}, "ChevronsDown", "最小化到托盘", ui.label, a.hide)
+	a.panelTool("keys", rect{x + 111, 7, 29, 29}, "Keyboard", "快捷操作", ui.label, a.shortcuts)
+	a.panelTool("settings", rect{x + 144, 7, 29, 29}, "Settings2", "偏好设置", ui.label, a.settings)
 }
 func (a *desktop) reconnectCopy(t *sessionTab) {
 	for _, p := range a.profiles {
@@ -317,12 +330,30 @@ func (a *desktop) reconnectCopy(t *sessionTab) {
 	}
 	a.problem(diag.Missing, "该记录已删除")
 }
-func (a *desktop) foldFiles() { a.prefs.Folded = !a.prefs.Folded; a.prefsChanged() }
+func (a *desktop) foldFiles() {
+	if a.floatFiles != nil {
+		a.toggleFloating(false)
+		return
+	}
+	a.prefs.Folded = !a.prefs.Folded
+	a.prefsChanged()
+}
 func (a *desktop) drawWelcome(r rect) {
 	c := &a.c
-	c.wallpaper(r)
+	day := !a.prefs.DarkPanels && schemes[a.prefs.Theme].light
+	c.wallpaper(r, day)
+	fg, muted, accent := white, soft, sky
+	fieldBG, fieldBorder, keyBG, keyBorder := ink(0x102a48), ink(0x43607e), ink(0x102741), ink(0x344e69)
+	rule, hover := ink(0x32506e), ink(0x203c59)
+	if day {
+		fg, muted, accent = textColor, ink(0x395673), ink(0x1866c3)
+		fieldBG, fieldBorder, keyBG, keyBorder = white, ink(0xb6cfe6), panel, border
+		rule, hover = ink(0xc0d6ea), pale
+	}
 	level := c.clip(r)
 	defer c.restore(level)
+	lighting := rect{r.right() - 174, r.y + 15, 158, 34}
+	a.drawLighting(lighting, day)
 	width := min(460, r.w*63/100)
 	x := r.x + clamp(r.w*78/1000, 24, 105)
 	compact := r.h < 350
@@ -347,10 +378,13 @@ func (a *desktop) drawWelcome(r rect) {
 		y = r.y + 6
 	}
 	c.logo(&c.homeLogo, x, y, 39)
-	c.text(rect{x + 54, y - 4, width - 54, 47}, appName, 31, bold, white, left)
+	c.text(rect{x + 54, y - 4, width - 54, 47}, appName, 31, bold, fg, left)
 	if v := a.updates.availableVersion(); v != "" {
 		caption := "发现新版 v" + v
 		flag := rect{x + 180, y + 6, min(c.measure(caption, 13, bold)+49, width-180), 28}
+		if flag.y < lighting.bottom()+6 {
+			flag.w = min(flag.w, lighting.x-flag.x-8)
+		}
 		if flag.w > 103 {
 			tint := ink(0x1a64cf)
 			if a.hot == "new-version" {
@@ -364,39 +398,39 @@ func (a *desktop) drawWelcome(r rect) {
 	}
 	y += heading
 	q := rect{x, y, width, 47}
-	c.box(q, 0x102a48, 0x43607e, 8)
-	c.symbol(rect{x + 15, y + 15, 17, 17}, "Server", soft)
-	a.field("quick", rect{x + 42, y + 13, width - 164, 22}, "", "主机地址 或 user@host:port", white, 0x102a48, normal, 14, false)
+	c.box(q, fieldBG, fieldBorder, 8)
+	c.symbol(rect{x + 15, y + 15, 17, 17}, "Server", muted)
+	a.field("quick", rect{x + 42, y + 13, width - 164, 22}, "", "主机地址 或 user@host:port", fg, fieldBG, normal, 14, false)
 	a.button("quickGo", rect{x + width - 111, y + 6, 105, 35}, "快速连接", "ArrowRight", true, a.quickConnect)
 	y += 48 + gap
-	a.link("new-link", rect{x - 5, y, 99, 31}, "新建连接", "Plus", white, a.newConnection)
-	a.link("book-link", rect{x + 143, y, 102, 31}, "连接管理", "FolderOpen", white, a.manager)
+	a.link("new-link", rect{x - 5, y, 99, 31}, "新建连接", "Plus", fg, a.newConnection)
+	a.link("book-link", rect{x + 143, y, 102, 31}, "连接管理", "FolderOpen", fg, a.manager)
 	for i, key := range []string{"Ctrl+N", "Ctrl+O"} {
 		kr := rect{x + 86 + i*148, y + 6, 47, 19}
-		c.box(kr, 0x102741, 0x344e69, 4)
-		c.text(kr, key, 11, normal, soft, center)
+		c.box(kr, keyBG, keyBorder, 4)
+		c.text(kr, key, 11, normal, muted, center)
 	}
 	if n == 0 {
 		return
 	}
 	y += 30 + gap
-	c.fill(rect{x, y, width, 1}, 0x32506e)
-	c.symbol(rect{x, y + 13, 14, 14}, "Clock3", soft)
-	c.text(rect{x + 21, y + 3, 130, 35}, "最近使用", 12, normal, soft, left)
-	a.link("all", rect{x + width - 76, y + 5, 76, 30}, "全部连接", "", soft, a.manager)
-	c.symbol(rect{x + width - 13, y + 13, 13, 13}, "ChevronRight", soft)
+	c.fill(rect{x, y, width, 1}, rule)
+	c.symbol(rect{x, y + 13, 14, 14}, "Clock3", muted)
+	c.text(rect{x + 21, y + 3, 130, 35}, "最近使用", 12, normal, muted, left)
+	a.link("all", rect{x + width - 76, y + 5, 76, 30}, "全部连接", "", muted, a.manager)
+	c.symbol(rect{x + width - 13, y + 13, 13, 13}, "ChevronRight", muted)
 	y += 36
 	for i := range n {
 		p := a.profiles[i]
 		id := "recent" + p.ID
 		row := rect{x, y, width, lineH}
 		if a.hot == id {
-			c.box(row, 0x203c59, 0x203c59, 5)
+			c.box(row, hover, hover, 5)
 		}
-		c.symbol(rect{x + 8, y + (lineH-15)/2, 15, 15}, "Server", sky)
-		c.text(rect{x + 32, y, width*44/100 - 30, lineH}, p.Name, 13, normal, white, left)
-		c.text(rect{x + width*44/100, y, width*56/100 - 32, lineH}, login(p), 12, mono, soft, right)
-		c.symbol(rect{row.right() - 21, y + (lineH-15)/2, 15, 15}, "ArrowRight", sky)
+		c.symbol(rect{x + 8, y + (lineH-15)/2, 15, 15}, "Server", accent)
+		c.text(rect{x + 32, y, width*44/100 - 30, lineH}, p.Name, 13, normal, fg, left)
+		c.text(rect{x + width*44/100, y, width*56/100 - 32, lineH}, login(p), 12, mono, muted, right)
+		c.symbol(rect{row.right() - 21, y + (lineH-15)/2, 15, 15}, "ArrowRight", accent)
 		a.area(id, row, login(p)+" · 单击连接，右键编辑", func() { a.connect(p, "", nil) }).menu = func() { a.profileMenu(p) }
 		y += lineH
 	}

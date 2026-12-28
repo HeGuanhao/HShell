@@ -11,9 +11,9 @@ import (
 	"github.com/HeGuanhao/HShell/internal/diag"
 )
 
-// No user-supplied values enter this command. One SSH exec channel per
+// No user-supplied strings enter this command. One SSH exec channel per
 // sample, no resident daemon, root privileges or remote scratch files.
-const probe = `export LC_ALL=C
+const probeBase = `export LC_ALL=C
 test -r /proc/stat && test -r /proc/meminfo || exit 41
 printf '\n@hs:os\n'
 uname -sr
@@ -25,13 +25,76 @@ printf '@hs:up\n'
 cat /proc/uptime
 printf '@hs:load\n'
 cat /proc/loadavg
-printf '@hs:net\n'
-cat /proc/net/dev
-printf '@hs:disk\n'
+`
+const networkProbe = `printf '@hs:net\n'
+head -n 259 /proc/net/dev
+`
+const spaceProbe = `printf '@hs:disk\n'
 (df -Pkl 2>/dev/null || df -Pk 2>/dev/null) | head -n 100
-printf '@hs:ps\n'
-ps -eo pcpu=,pmem=,comm= --sort=-pcpu 2>/dev/null | head -n 5
-printf '@hs:end\n'`
+`
+
+const ProcessesPerPage = 10
+
+type ProcessOrder uint8
+
+const (
+	CPUHighest ProcessOrder = iota
+	CPULowest
+	MemoryHighest
+	MemoryLowest
+	ProcessUnsorted
+)
+
+type ProcessQuery struct {
+	Page  int
+	Order ProcessOrder
+}
+
+type MonitorRequest struct {
+	ProcessQuery
+	SkipNetwork, SkipIO, SkipSpace, SkipProcesses bool
+}
+
+func (m MonitorRequest) command() string {
+	var out strings.Builder
+	out.Grow(len(probeBase) + len(diskProbe) + 512)
+	out.WriteString(probeBase)
+	if !m.SkipNetwork {
+		out.WriteString(networkProbe)
+	}
+	if !m.SkipIO {
+		out.WriteString(diskProbe)
+	}
+	if !m.SkipSpace {
+		out.WriteString(spaceProbe)
+	}
+	if !m.SkipProcesses {
+		out.WriteString(m.ProcessQuery.probe())
+	}
+	out.WriteString(`printf '@hs:end\n'`)
+	return out.String()
+}
+
+// The only substitutions are bounded integers and fixed ps sort keys.
+// Do not transmit arguments, environment variables or other pages.
+func (q ProcessQuery) probe() string {
+	order := ""
+	switch q.Order {
+	case CPUHighest:
+		order = " --sort=-pcpu,pid"
+	case CPULowest:
+		order = " --sort=+pcpu,pid"
+	case MemoryHighest:
+		order = " --sort=-pmem,pid"
+	case MemoryLowest:
+		order = " --sort=+pmem,pid"
+	}
+	offset := min(1_000_000, max(0, q.Page)) * ProcessesPerPage
+	return "printf '@hs:ps\\n'\nps -eo pcpu=,pmem=,pid=,comm=" + order + " 2>/dev/null | " +
+		"awk -v skip=" + strconv.Itoa(offset) + " -v count=" + strconv.Itoa(ProcessesPerPage) +
+		` 'NR > skip && NR <= skip+count {print} END {print "@hs:processes"; print NR}'
+`
+}
 
 type Volume struct {
 	Path  string `json:"path"`
@@ -40,30 +103,41 @@ type Volume struct {
 }
 
 type Process struct {
+	PID    int64   `json:"pid"`
 	Name   string  `json:"name"`
 	CPU    float64 `json:"cpu"`
 	Memory float64 `json:"memory"`
 }
 
 type Stats struct {
-	OS        string    `json:"os"`
-	Uptime    int64     `json:"uptime"`
-	Load      string    `json:"load"`
-	CPU       float64   `json:"cpu"`
-	Memory    int64     `json:"memory"`
-	Available int64     `json:"available"`
-	Swap      int64     `json:"swap"`
-	SwapFree  int64     `json:"swapFree"`
-	RX        int64     `json:"rx"`
-	TX        int64     `json:"tx"`
-	Latency   int64     `json:"latency"`
-	Volumes   []Volume  `json:"volumes"`
-	Processes []Process `json:"processes"`
+	NetworkReady   bool            `json:"networkReady"`
+	OS             string          `json:"os"`
+	Uptime         int64           `json:"uptime"`
+	Load           string          `json:"load"`
+	CPU            float64         `json:"cpu"`
+	Memory         int64           `json:"memory"`
+	Available      int64           `json:"available"`
+	Swap           int64           `json:"swap"`
+	SwapFree       int64           `json:"swapFree"`
+	RX             int64           `json:"rx"`
+	TX             int64           `json:"tx"`
+	Latency        int64           `json:"latency"`
+	DiskIO         DiskRates       `json:"diskIO"`
+	Disks          []DiskDevice    `json:"disks"`
+	Interfaces     []NetworkDevice `json:"interfaces"`
+	DiskLimited    bool            `json:"diskLimited"`
+	NetworkLimited bool            `json:"networkLimited"`
+	Volumes        []Volume        `json:"volumes"`
+	Processes      []Process       `json:"processes"`
+	ProcessTotal   int             `json:"processTotal"`
+	ProcessQuery   ProcessQuery    `json:"-"`
 }
 
 type rawSample struct {
-	time                time.Time
-	total, idle, rx, tx int64
+	time        time.Time
+	total, idle int64
+	network     networkSample
+	disks       diskSample
 }
 
 type limitedOutput struct{ bytes.Buffer }
@@ -97,6 +171,29 @@ func decimal(s string) float64 {
 	return n
 }
 
+// Parse only the columns needed by a counter. Device-heavy hosts can return
+// hundreds of rows; reuse stack storage instead of allocating per row.
+func readColumns(line string, dst []string) int {
+	n := 0
+	for v := range strings.FieldsSeq(line) {
+		dst[n] = v
+		n++
+		if n == len(dst) {
+			break
+		}
+	}
+	return n
+}
+
+// Join returns the original substring for a single field. Do not retain
+// an entire SSH response through one process name or mount point.
+func displayName(fields []string) string {
+	if len(fields) == 1 {
+		return strings.Clone(fields[0])
+	}
+	return strings.Join(fields, " ")
+}
+
 func parseSample(out string, now time.Time, prev *rawSample) (Stats, *rawSample, error) {
 	st := Stats{CPU: -1, Volumes: []Volume{}, Processes: []Process{}}
 	raw := &rawSample{time: now}
@@ -104,8 +201,32 @@ func parseSample(out string, now time.Time, prev *rawSample) (Stats, *rawSample,
 	var section string
 	for line := range strings.SplitSeq(out, "\n") {
 		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
 		if strings.HasPrefix(line, "@hs:") {
 			section = strings.TrimPrefix(line, "@hs:")
+			continue
+		}
+		switch section {
+		case "net":
+			raw.network.add(line)
+			continue
+		case "io":
+			// Ten columns plus one sentinel to reject unexpected fields.
+			var cols [11]string
+			n := readColumns(line, cols[:])
+			raw.disks.add(cols[:n])
+			continue
+		case "mem":
+			var cols [2]string
+			if readColumns(line, cols[:]) == 2 {
+				key := strings.TrimSuffix(cols[0], ":")
+				switch key {
+				case "MemTotal", "MemAvailable", "MemFree", "Buffers", "Cached", "SwapTotal", "SwapFree":
+					mem[key] = number(cols[1]) * 1024
+				}
+			}
 			continue
 		}
 		f := strings.Fields(line)
@@ -114,7 +235,7 @@ func parseSample(out string, now time.Time, prev *rawSample) (Stats, *rawSample,
 		}
 		switch section {
 		case "os":
-			st.OS = line
+			st.OS = strings.Clone(line)
 		case "cpu":
 			if len(f) < 5 || f[0] != "cpu" {
 				continue
@@ -126,39 +247,27 @@ func parseSample(out string, now time.Time, prev *rawSample) (Stats, *rawSample,
 					raw.idle += c
 				}
 			}
-		case "mem":
-			if len(f) >= 2 {
-				mem[strings.TrimSuffix(f[0], ":")] = number(f[1]) * 1024
-			}
 		case "up":
 			st.Uptime = int64(decimal(f[0]))
 		case "load":
 			if len(f) >= 3 {
 				st.Load = strings.Join(f[:3], "  ")
 			}
-		case "net":
-			name, stats, ok := strings.Cut(line, ":")
-			if !ok || name == "lo" {
-				continue
-			}
-			parts := strings.Fields(stats)
-			if len(parts) >= 9 {
-				raw.rx += number(parts[0])
-				raw.tx += number(parts[8])
-			}
 		case "disk":
 			if len(f) < 6 || number(f[1]) == 0 {
 				continue
 			}
-			mount := strings.Join(f[5:], " ")
+			mount := displayName(f[5:])
 			if !strings.HasPrefix(mount, "/") || strings.HasPrefix(mount, "/snap/") || strings.Contains(mount, "/overlay2/") || (mount != "/" && !strings.HasPrefix(f[0], "/")) {
 				continue
 			}
 			st.Volumes = append(st.Volumes, Volume{mount, number(f[1]) * 1024, number(f[3]) * 1024})
 		case "ps":
-			if len(f) >= 3 && len(st.Processes) < 5 {
-				st.Processes = append(st.Processes, Process{strings.Join(f[2:], " "), decimal(f[0]), decimal(f[1])})
+			if len(f) >= 4 && len(st.Processes) < ProcessesPerPage && number(f[2]) > 0 {
+				st.Processes = append(st.Processes, Process{PID: number(f[2]), Name: displayName(f[3:]), CPU: decimal(f[0]), Memory: decimal(f[1])})
 			}
+		case "processes":
+			st.ProcessTotal = int(min(10_000_000, number(f[0])))
 		}
 	}
 	st.Memory = mem["MemTotal"]
@@ -171,19 +280,23 @@ func parseSample(out string, now time.Time, prev *rawSample) (Stats, *rawSample,
 	if raw.total <= 0 || st.Memory <= 0 {
 		return st, nil, diag.New(diag.Monitor, "服务器未返回有效的 Linux 系统数据")
 	}
+	st.DiskIO, st.Disks = raw.disks.rates(now, prev)
+	st.DiskLimited = raw.disks.limited
+	raw.network.rates(&st, now, prev)
+	st.ProcessTotal = max(st.ProcessTotal, len(st.Processes))
 	if prev != nil {
 		if ticks := raw.total - prev.total; ticks > 0 && raw.idle >= prev.idle {
 			st.CPU = 100 * (1 - min(1, float64(raw.idle-prev.idle)/float64(ticks)))
-		}
-		if sec := now.Sub(prev.time).Seconds(); sec > 0 {
-			st.RX = int64(float64(max(0, raw.rx-prev.rx)) / sec)
-			st.TX = int64(float64(max(0, raw.tx-prev.tx)) / sec)
 		}
 	}
 	return st, raw, nil
 }
 
 func (m *Manager) Sample(id string) (Stats, error) {
+	return m.SampleWith(id, MonitorRequest{})
+}
+
+func (m *Manager) SampleWith(id string, query MonitorRequest) (Stats, error) {
 	s, err := m.ready(id)
 	if err != nil {
 		return Stats{}, err
@@ -219,8 +332,12 @@ func (m *Manager) Sample(id string) (Stats, error) {
 		defer stop()
 		var out limitedOutput
 		shell.Stdout = &out
-		if err = shell.Run(probe); err != nil {
+		if err = shell.Run(query.command()); err != nil {
 			r = result{err: diag.New(diag.Monitor, "监控需要 Linux /proc 和 SSH 命令权限")}
+			return
+		}
+		if out.Len() >= 128<<10 && !bytes.HasSuffix(bytes.TrimSpace(out.Bytes()), []byte("@hs:end")) {
+			r.err = diag.New(diag.Monitor, "监控响应过大，请在自定义监控项目中减少采集项")
 			return
 		}
 		st, raw, err := parseSample(out.String(), time.Now(), s.previous)
@@ -228,6 +345,7 @@ func (m *Manager) Sample(id string) (Stats, error) {
 			s.previous = raw
 		}
 		st.Latency = latency
+		st.ProcessQuery = query.ProcessQuery
 		r = result{st, err}
 	}()
 	select {

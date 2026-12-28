@@ -57,6 +57,7 @@ type session struct {
 	idle        idleClock
 	id          string
 	profile     profiles.Profile
+	testOnly    bool
 	fingerprint string
 	owner       *Manager
 	ctx         context.Context
@@ -99,6 +100,20 @@ func (m *Manager) Open(id, profileID, secret string, cols, rows int) error {
 	if err != nil {
 		return err
 	}
+	return m.start(id, p, secret, cols, rows, false)
+}
+
+// TestLogin follows the same bounded login path as Open, including jump
+// hosts and interactive questions. It never requests a PTY or remote shell.
+func (m *Manager) TestLogin(id string, draft profiles.Draft) error {
+	p, secret, err := m.book.ResolveDraft(draft)
+	if err != nil {
+		return err
+	}
+	return m.start(id, p, secret, 0, 0, true)
+}
+
+func (m *Manager) start(id string, p profiles.Profile, secret string, cols, rows int, testOnly bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closing {
@@ -108,7 +123,7 @@ func (m *Manager) Open(id, profileID, secret string, cols, rows int) error {
 		return diag.New(diag.SSH, "会话标识无效或已使用")
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
-	s := &session{id: id, profile: p, owner: m, ctx: ctx, cancel: cancel, answer: make(chan bool, 1),
+	s := &session{id: id, profile: p, owner: m, ctx: ctx, cancel: cancel, testOnly: testOnly, answer: make(chan bool, 1),
 		streamSlots: make(chan struct{}, 12), fileSlots: make(chan struct{}, 6), chunks: make(chan []byte, 4), drained: make(chan struct{}), outstanding: make(chan struct{}, 2)}
 	m.sessions[id] = s
 	m.wg.Add(1)
@@ -191,6 +206,18 @@ func (s *session) run(secret string, cols, rows int) {
 		shuttingDown := s.owner.closing
 		s.owner.mu.Unlock()
 		if shuttingDown {
+			return
+		}
+		if s.testOnly {
+			result := Event{ID: s.id, Kind: "tested", Data: "测试成功 · SSH 身份验证通过，已断开测试连接"}
+			if err != nil {
+				code, msg := connectionProblem(err)
+				if errors.Is(err, errSecret) {
+					code, msg = diag.Secret, "请输入私钥口令后再测试"
+				}
+				result.Code, result.Data = code, msg
+			}
+			s.owner.emit(result)
 			return
 		}
 		if errors.Is(err, errSecret) {
@@ -298,8 +325,10 @@ func (s *session) checkHost(conn net.Conn, p profiles.Profile, key ssh.PublicKey
 		if !accepted {
 			return diag.New(diag.Fingerprint, "未信任主机指纹，已中止连接")
 		}
-		if err := s.owner.book.Trust(addr, old, fp); err != nil {
-			return err
+		if !s.testOnly {
+			if err := s.owner.book.Trust(addr, old, fp); err != nil {
+				return err
+			}
 		}
 	}
 	return conn.SetDeadline(time.Now().Add(20 * time.Second))
@@ -329,6 +358,9 @@ func (s *session) connect(secret string, cols, rows int) error {
 		return err
 	}
 	defer closeRoute()
+	if s.testOnly {
+		return nil
+	}
 	shell, err := s.client.NewSession()
 	if err != nil {
 		return diag.Errorf(diag.Shell, "无法建立 SSH 通道: %w", err)

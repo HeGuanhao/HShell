@@ -357,18 +357,26 @@ func (j *job) copyFile(client *sftp.Client) (err error) {
 	}
 	if dst.remote != nil {
 		// Never use the POSIX overwrite extension.
-		err = client.Rename(tmp.name, dst.name)
-		if err != nil {
-			var failure *sftp.StatusError
-			if errors.As(err, &failure) && failure.Code != 6 && failure.Code != 7 || errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
-			return fmt.Errorf("%w (%v)", ErrOutcomeUnknown, err)
+		if err = renameNew(client, tmp.name, dst.name); err != nil {
+			return err
 		}
 	} else if err = installNew(tmp.name, dst.name); err != nil {
 		return diag.Errorf(diag.Transfer, "无法保存到目标位置，未覆盖已有文件: %w", err)
 	}
 	return j.confirmed()
+}
+
+func definiteSFTPError(err error) bool {
+	var failure *sftp.StatusError
+	return errors.As(err, &failure) && failure.Code != 6 && failure.Code != 7 || errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrNotExist)
+}
+
+func renameNew(client *sftp.Client, from, to string) error {
+	err := client.Rename(from, to)
+	if err == nil || definiteSFTPError(err) {
+		return err
+	}
+	return fmt.Errorf("%w (%v)", ErrOutcomeUnknown, err)
 }
 
 func (j *job) confirmed() error {

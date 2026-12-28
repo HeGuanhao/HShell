@@ -39,6 +39,14 @@ func TestWriteLegacyBook(t *testing.T) {
 		t.Fatal(err)
 	}
 	prefs := map[string]any{"Font": 18, "Theme": 2, "Interval": 10, "Scrollback": 2000, "Left": 260, "Bottom": 240}
+	switch filepath.Base(dir) {
+	case "1.4.0":
+		prefs["IdleMinutes"] = 0
+	case "1.4.1":
+		prefs["IdleMinutes"] = 60
+	case "1.4.2":
+		prefs["IdleMinutes"] = 30
+	}
 	if err := fixtureConfig(filepath.Join(dir, "settings.json"), prefs); err != nil {
 		t.Fatal(err)
 	}

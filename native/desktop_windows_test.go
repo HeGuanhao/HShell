@@ -93,6 +93,11 @@ func (z *studio) dimensions(w, h, dpi int) {
 func (z *studio) snap(name string) {
 	z.t.Helper()
 	z.render()
+	z.snapWindow(name, z.hwnd, &z.c)
+}
+
+func (z *studio) snapWindow(name string, hwnd win.HWND, c *canvas) {
+	z.t.Helper()
 	dir := os.Getenv("HSHELL_SNAPSHOT_DIR")
 	if dir == "" {
 		return
@@ -100,10 +105,10 @@ func (z *studio) snap(name string) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		z.t.Fatal(err)
 	}
-	dc := z.c.dc
+	dc := c.dc
 	origin := gdi.NewProc("SetViewportOrgEx")
 	for _, f := range z.fields {
-		if !f.shown || !f.visible {
+		if win.GetParent(f.hwnd) != hwnd || !f.shown || !f.visible {
 			continue
 		}
 		saved := win.SaveDC(dc)
@@ -112,25 +117,25 @@ func (z *studio) snap(name string) {
 		win.SendMessage(f.hwnd, 0x317, uintptr(dc), 4|8) // WM_PRINT, PRF_CLIENT|PRF_ERASEBKGND
 		win.RestoreDC(dc, saved)
 	}
-	client := &z.c.bitmap
+	client := &c.bitmap
 	if strings.HasPrefix(name, "full-") {
 		var window, area win.RECT
-		win.GetWindowRect(z.hwnd, &window)
-		win.GetClientRect(z.hwnd, &area)
+		win.GetWindowRect(hwnd, &window)
+		win.GetClientRect(hwnd, &area)
 		dw, dh := window.Right-window.Left-area.Right, window.Bottom-window.Top-area.Bottom
-		win.SetWindowPos(z.hwnd, 0, 0, 0, z.c.w+dw, z.c.h+dh, win.SWP_NOMOVE|win.SWP_NOZORDER|win.SWP_NOACTIVATE)
+		win.SetWindowPos(hwnd, 0, 0, 0, c.w+dw, c.h+dh, win.SWP_NOMOVE|win.SWP_NOZORDER|win.SWP_NOACTIVATE)
 		var origin win.POINT
-		win.ClientToScreen(z.hwnd, &origin)
-		win.GetWindowRect(z.hwnd, &window)
+		win.ClientToScreen(hwnd, &origin)
+		win.GetWindowRect(hwnd, &window)
 		var frame bitmap
-		if !frame.create(z.c.dc, window.Right-window.Left, window.Bottom-window.Top) {
+		if !frame.create(c.dc, window.Right-window.Left, window.Bottom-window.Top) {
 			z.t.Fatal("create window frame")
 		}
 		defer frame.release()
 		// WM_PRINT with PRF_NONCLIENT targets this test HWND only and
 		// includes the native System menu, title and menu bar.
-		win.SendMessage(z.hwnd, 0x0317, uintptr(frame.dc), 0x2)
-		win.BitBlt(frame.dc, origin.X-window.Left, origin.Y-window.Top, z.c.w, z.c.h, z.c.dc, 0, 0, win.SRCCOPY)
+		win.SendMessage(hwnd, 0x0317, uintptr(frame.dc), 0x2)
+		win.BitBlt(frame.dc, origin.X-window.Left, origin.Y-window.Top, c.w, c.h, c.dc, 0, 0, win.SRCCOPY)
 		client = &frame
 	}
 	gdi.NewProc("GdiFlush").Call()

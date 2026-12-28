@@ -79,6 +79,9 @@ var (
 //go:embed assets/harbor.png
 var harborPNG []byte
 
+//go:embed assets/harbor-day.png
+var daylightPNG []byte
+
 //go:embed assets/icons.png
 var iconsPNG []byte
 
@@ -171,6 +174,7 @@ type canvas struct {
 	dpi        int
 	bitmap
 	harbor, icons                  bitmap
+	daylight                       bool
 	homeLogo, aboutLogo, smallLogo bitmap
 	glyph                          map[string]int
 	mask                           *image.Alpha
@@ -437,9 +441,17 @@ func (c *canvas) rasterSymbol(s glyphStyle, pt win.POINT) {
 		}
 	}
 }
-func (c *canvas) wallpaper(r rect) {
-	if !c.harbor.load(c.dc, harborPNG) {
-		c.fill(r, navy)
+func (c *canvas) wallpaper(r rect, day bool) {
+	if day != c.daylight {
+		c.harbor.release()
+		c.daylight = day
+	}
+	data, base := harborPNG, navy
+	if day {
+		data, base = daylightPNG, white
+	}
+	if !c.harbor.load(c.dc, data) {
+		c.fill(r, base)
 		return
 	}
 	b := c.bounds(r)

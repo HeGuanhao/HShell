@@ -22,6 +22,9 @@ type authQuestion struct {
 }
 
 type popup struct {
+	neverIdle                            bool
+	metrics                              metricDialog
+	testID                               string
 	treeDelete                           bool
 	demoSize                             int
 	parent                               *popup
@@ -73,6 +76,12 @@ func (a *desktop) dismissOrBack() {
 	if a.modal == nil {
 		return
 	}
+	if a.modal.testID != "" {
+		a.remote.Stop(a.modal.testID)
+		a.finishTest()
+		a.toast("已取消连接测试", false)
+		return
+	}
 	if a.unsavedDocument() && !a.modal.busy && !a.confirm("放弃修改", "当前文件有尚未保存的修改，确定放弃并关闭吗？") {
 		return
 	}
@@ -87,7 +96,7 @@ func (a *desktop) dismissOrBack() {
 		a.answer(false)
 		return
 	}
-	if (a.modal.kind == "appearance" || a.modal.kind == "sounds") && a.modal.parent != nil {
+	if (a.modal.kind == "appearance" || a.modal.kind == "sounds" || a.modal.kind == "idle-timeout") && a.modal.parent != nil {
 		a.display(a.modal.parent, "terminal")
 		return
 	}
@@ -200,6 +209,12 @@ func (a *desktop) respond(ok bool) {
 		return
 	}
 	q := d.question
+	if d.testID != "" {
+		reply := a.value("test-response")
+		a.testProgress()
+		a.warn(a.remote.Respond(q.id, q.q.Token, reply, ok))
+		return
+	}
 	value := ""
 	if ok {
 		value = a.value("secret")
@@ -226,6 +241,11 @@ func (a *desktop) answer(ok bool) {
 		return
 	}
 	id := d.challenge.id
+	if d.testID != "" {
+		a.testProgress()
+		a.warn(a.remote.Answer(id, ok))
+		return
+	}
 	a.discardChallenge(id)
 	a.warn(a.remote.Answer(id, ok))
 }
@@ -235,6 +255,12 @@ func (a *desktop) submitDialog(launch bool) {
 		return
 	}
 	switch d.kind {
+	case "idle-timeout":
+		a.saveIdle(d)
+	case "monitor-items":
+		a.applyMonitorItems(d)
+	case "metrics":
+		a.dismiss()
 	case "favorite", "workspace":
 		a.warn(a.saveLibraryDialog(d))
 	case "argument":
@@ -265,22 +291,14 @@ func (a *desktop) submitDialog(launch bool) {
 		}
 		a.connect(d.source, secret, d.tab)
 	case "edit":
-		p := d.source
-		p.Name = a.value("name")
-		p.Host = a.value("host")
-		p.User = a.value("user")
-		p.Port, _ = strconv.Atoi(strings.TrimSpace(a.value("port")))
-		p.KeyPath = a.value("key")
-		p.StartDir = a.value("dir")
-		p.Group = a.value("group")
-		p.Auth, p.Encoding = d.auth, d.encoding
-		secret := a.value("secret")
+		draft := a.connectionDraft(d)
+		p, secret := draft.Profile, draft.Secret
 		if p.Auth == "password" && launch && secret == "" && !(p.Remembered && d.remember) {
 			a.problem(diag.Secret, "请先输入密码，或选择仅保存")
 			a.focus("secret")
 			return
 		}
-		saved, err := a.book.Save(profiles.Draft{Profile: p, Remember: d.remember, Secret: secret})
+		saved, err := a.book.Save(draft)
 		if err != nil {
 			a.warn(err)
 			return
@@ -330,6 +348,7 @@ func (a *desktop) submitDialog(launch bool) {
 			if a.prefs.NoMonitor {
 				t.stats = nil
 				t.traffic = nil
+				t.diskTraffic = nil
 			}
 		}
 		a.dismiss()
@@ -408,6 +427,10 @@ func (a *desktop) drawDialog() {
 		width, height = 638, min(516, a.h-18)
 	case "manager":
 		width, height = 816, min(a.h-38, 498)
+	case "metrics":
+		width, height = 910, min(480, a.h-20)
+	case "monitor-items":
+		width, height = 464, 350
 	case "edit":
 		if d.auth == "key" {
 			height = 546
@@ -416,6 +439,8 @@ func (a *desktop) drawDialog() {
 		width, height = 462, 225
 	case "question":
 		width, height = 548, 296
+	case "testing":
+		width, height = 444, 216
 	case "credential":
 		width, height = 416, 221
 	case "document":
@@ -434,7 +459,9 @@ func (a *desktop) drawDialog() {
 	case "sounds":
 		width, height = 594, 500
 	case "settings":
-		width, height = 498, 416
+		width, height = 504, 472
+	case "idle-timeout":
+		width, height = 492, 298
 	case "appearance":
 		width, height = 790, 526
 	case "trust":
@@ -455,6 +482,10 @@ func (a *desktop) drawDialog() {
 		*(*uint32)(shadow.data) = 0xff0c1d34
 		win.AlphaBlend(c.dc, 0, 0, c.w, c.h, shadow.dc, 0, 0, 1, 1, win.BLENDFUNCTION{SourceConstantAlpha: 95})
 		shadow.release()
+	}
+	if d.kind == "metrics" {
+		a.drawMetrics(r, d)
+		return
 	}
 	c.box(r, white, 0xcbd7e5, 10)
 	c.fill(rect{r.x + 1, r.y + 48, w - 2, 1}, border)
@@ -479,6 +510,8 @@ func (a *desktop) drawDialog() {
 	case "document":
 		a.drawDocument(r, d)
 		return
+	case "idle-timeout":
+		a.drawIdle(body, d)
 	case "permissions":
 		a.drawPermissions(body, d)
 	case "properties":
@@ -510,8 +543,14 @@ func (a *desktop) drawDialog() {
 	case "manager":
 		a.drawManager(r)
 		return
+	case "monitor-items":
+		a.drawMonitorItems(body, d)
 	case "edit":
 		a.drawEditor(body)
+	case "testing":
+		c.text(rect{body.x, body.y, body.w, 28}, login(d.source), 14, mono, blue, left)
+		c.text(rect{body.x, body.y + 34, body.w, 23}, "正在验证 SSH 登录，完成后自动断开。", 13, normal, textColor, left)
+		c.text(rect{body.x, body.y + 58, body.w, 22}, "不会打开终端、运行命令或保存连接。", 12, normal, label, left)
 	case "forward", "favorite", "argument", "workspace":
 		a.drawAction(d, body)
 	case "question":
@@ -523,7 +562,11 @@ func (a *desktop) drawDialog() {
 		}
 		c.text(rect{body.x, body.y + 29, body.w, 22}, info, 12, normal, label, left)
 		c.text(rect{body.x, body.y + 59, body.w, 23}, q.Prompt, 14, bold, textColor, left)
-		a.lineField(rect{body.x, body.y + 93, body.w, 54}, "secret", "本次回答", "", "输入后按 Enter 继续", true)
+		key := "secret"
+		if d.testID != "" {
+			key = "test-response"
+		}
+		a.lineField(rect{body.x, body.y + 93, body.w, 54}, key, "本次回答", "", "输入后按 Enter 继续", true)
 	case "credential":
 		c.text(rect{body.x, body.y, body.w, 23}, login(d.source), 14, mono, blue, left)
 		a.secretField(rect{body.x, body.y + 31, body.w, 57}, "仅用于本次连接")
@@ -563,6 +606,21 @@ func (a *desktop) drawDialog() {
 	c.fill(foot, rail)
 	c.fill(rect{foot.x, foot.y, foot.w, 1}, border)
 	x, y := r.right()-22, foot.y+11
+	if d.kind == "monitor-items" {
+		a.link("monitor-all", rect{r.x + 16, y, 112, 33}, "恢复全部项目", "", blue, func() {
+			for i := range d.metrics.checked {
+				d.metrics.checked[i] = true
+			}
+			a.invalidate()
+		})
+		a.button("cancel", rect{x - 173, y, 78, 33}, "取消", "", false, a.dismiss)
+		a.button("apply", rect{x - 84, y, 84, 33}, "应用", "", true, func() { a.applyMonitorItems(d) })
+		return
+	}
+	if d.kind == "testing" {
+		a.button("cancel", rect{x - 98, y, 98, 33}, "取消测试", "", false, a.dismissOrBack)
+		return
+	}
 	if d.kind == "appearance" {
 		a.appearanceFooter(x, y, r.x+22)
 		return
@@ -628,6 +686,18 @@ func (a *desktop) drawDialog() {
 		}
 		a.button("sound-defaults", rect{r.x + 20, y, 100, 33}, "恢复默认", "", false, func() { d.prefs.Sound = defaultSounds(); a.invalidate() })
 	}
+	if d.kind == "idle-timeout" {
+		caption = "应用"
+		if d.parent != nil {
+			caption = "确定"
+		}
+		a.link("default-idle", rect{r.x + 15, y, 146, 33}, "恢复默认 30 分钟", "RotateCcw", blue, func() {
+			d.neverIdle = false
+			d.prefs.IdleMinutes = defaultIdleMinutes
+			a.set("minutes", strconv.Itoa(defaultIdleMinutes))
+			a.invalidate()
+		})
+	}
 	if d.kind == "settings" {
 		a.link("settings-sounds", rect{r.x + 134, y, 133, 33}, "声音与通知…", "Volume2", blue, a.soundDialog)
 		caption = "应用"
@@ -653,10 +723,14 @@ func (a *desktop) drawDialog() {
 			caption = "更新指纹并连接"
 			size = 138
 		}
+		if d.testID != "" {
+			caption, size = "仅本次信任并测试", 154
+		}
 	}
 	if d.kind != "shortcuts" && d.kind != "notices" && d.kind != "history" {
 		offset := x - size - 89
 		if d.kind == "edit" {
+			a.button("test-connection", rect{r.x + 109, y, 112, 33}, "测试连接", "PlugZap", false, a.testConnection)
 			a.button("save", rect{x - size - 90, y, 80, 33}, "仅保存", "", false, func() { a.submitDialog(false) })
 			offset = r.x + 21
 		}
@@ -857,7 +931,11 @@ func (a *desktop) drawTrust(r rect) {
 		c.text(rect{x, y, w, 28}, v.Previous, 13, mono, label, left)
 		y += 37
 	} else {
-		c.text(rect{x, y, w, 25}, "请通过可信渠道核对主机指纹，确认后将保存到本机。", 12, normal, label, left)
+		note := "请通过可信渠道核对主机指纹，确认后将保存到本机。"
+		if d.testID != "" {
+			note = "请通过可信渠道核对指纹。本次测试不会保存指纹。"
+		}
+		c.text(rect{x, y, w, 25}, note, 12, normal, label, left)
 		y += 34
 	}
 	c.text(rect{x, y, w, 23}, "当前指纹", 12, normal, dim, left)

@@ -1,10 +1,48 @@
 package remote
 
 import (
+	"testing"
+
 	"github.com/HeGuanhao/HShell/internal/profiles"
 	"github.com/HeGuanhao/HShell/internal/testssh"
-	"testing"
 )
+
+func TestLoginWithoutSaving(t *testing.T) {
+	f := setup(t, false)
+	p, err := f.m.book.Save(profiles.Draft{Profile: f.p, Remember: true, Secret: f.server.Password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := profiles.Draft{Profile: p, Remember: true}
+	in.Profile.Host = "192.0.2.1"
+	if _, _, err := f.m.book.ResolveDraft(in); err == nil {
+		t.Fatal("saved credential rebound to edited host")
+	}
+	in.Profile = p
+	in.Profile.User = "other"
+	if _, _, err := f.m.book.ResolveDraft(in); err == nil {
+		t.Fatal("saved credential reused on a different login")
+	}
+	in.Profile = p
+	in.Profile.Name = "draft only"
+	for _, accept := range []bool{false, true} {
+		if err = f.m.TestLogin("test", in); err != nil {
+			t.Fatal(err)
+		}
+		check := f.wait("host").Data.(HostCheck)
+		if check.Fingerprint != f.server.Fingerprint {
+			t.Fatal("wrong fingerprint")
+		}
+		if err = f.m.Answer("test", accept); err != nil {
+			t.Fatal(err)
+		}
+		e := f.wait("tested")
+		if (e.Code == "") != accept || f.m.Count() != 0 || f.m.book.Fingerprint(p.Address()) != "" ||
+			f.m.book.List()[0] != p || len(f.server.Sizes) != 0 || f.server.SFTPOpens.Load() != 0 {
+			t.Fatal("probe persisted state or opened a shell", e)
+		}
+	}
+}
 
 func TestJumpAndInteractiveAuthentication(t *testing.T) {
 	f := setup(t, false)
@@ -30,33 +68,46 @@ func TestJumpAndInteractiveAuthentication(t *testing.T) {
 	if err != nil || p.Remembered {
 		t.Fatal(p, err)
 	}
+	checkRoute := func(id string) {
+		t.Helper()
+		for _, server := range []*testssh.Server{hop, f.server} {
+			check := f.wait("host").Data.(HostCheck)
+			if check.Fingerprint != server.Fingerprint {
+				t.Fatal("wrong hop", check)
+			}
+			if err = f.m.Answer(id, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, v := range []string{f.server.Password, "008144"} {
+			q := f.wait("question").Data.(Question)
+			if q.Address != p.Address() || q.Prompt == "" {
+				t.Fatal(q)
+			}
+			if f.m.Respond(id, "obsolete", v, true) == nil {
+				t.Fatal("stale answer accepted")
+			}
+			if err = f.m.Respond(id, q.Token, v, true); err != nil {
+				t.Fatal(err)
+			}
+			if f.m.Respond(id, q.Token, v, true) == nil {
+				t.Fatal("duplicate answer accepted")
+			}
+		}
+	}
+	if err = f.m.TestLogin("probe", profiles.Draft{Profile: p}); err != nil {
+		t.Fatal(err)
+	}
+	checkRoute("probe")
+	if result := f.wait("tested"); result.Code != "" || f.m.Count() != 0 || len(f.server.Sizes) != 0 || f.server.SFTPOpens.Load() != 0 ||
+		f.m.book.Fingerprint(jump.Address()) != "" || f.m.book.Fingerprint(p.Address()) != "" {
+		t.Fatal("login test opened a shell or persisted a hop", result)
+	}
+	// A real login still requires explicit trust at both hops.
 	if err = f.m.Open("via", p.ID, "", 80, 22); err != nil {
 		t.Fatal(err)
 	}
-	for _, server := range []*testssh.Server{hop, f.server} {
-		check := f.wait("host").Data.(HostCheck)
-		if check.Fingerprint != server.Fingerprint {
-			t.Fatal("wrong hop", check)
-		}
-		if err = f.m.Answer("via", true); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, v := range []string{f.server.Password, "008144"} {
-		q := f.wait("question").Data.(Question)
-		if q.Address != p.Address() || q.Prompt == "" {
-			t.Fatal(q)
-		}
-		if f.m.Respond("via", "obsolete", v, true) == nil {
-			t.Fatal("stale answer accepted")
-		}
-		if err = f.m.Respond("via", q.Token, v, true); err != nil {
-			t.Fatal(err)
-		}
-		if f.m.Respond("via", q.Token, v, true) == nil {
-			t.Fatal("duplicate answer accepted")
-		}
-	}
+	checkRoute("via")
 	f.wait("ready")
 	if f.m.get("via").fingerprint != f.server.Fingerprint {
 		t.Fatal("checkpoint pinned jump instead of target")

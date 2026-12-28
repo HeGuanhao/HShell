@@ -41,7 +41,11 @@ func (a *desktop) field(key string, r rect, initial, placeholder string, fg, bg 
 		if key == "notices" {
 			flags = win.WS_CHILD | win.WS_TABSTOP | win.WS_VSCROLL | win.ES_MULTILINE | win.ES_AUTOVSCROLL | win.ES_READONLY
 		}
-		hwnd := win.CreateWindowEx(0, wide("EDIT"), wide(initial), flags, 0, 0, 0, 0, a.hwnd, 0, a.inst, nil)
+		parent := a.hwnd
+		if a.renderingPanel != nil {
+			parent = a.renderingPanel.hwnd
+		}
+		hwnd := win.CreateWindowEx(0, wide("EDIT"), wide(initial), flags, 0, 0, 0, 0, parent, 0, a.inst, nil)
 		if hwnd == 0 {
 			return
 		}
@@ -50,7 +54,7 @@ func (a *desktop) field(key string, r rect, initial, placeholder string, fg, bg 
 		ok, _, _ := subclass.Call(uintptr(hwnd), editCallback, 1, 0)
 		f.custom = ok != 0
 		limit := uintptr(4096)
-		if key == "command" || key == "secret" || key == "notices" {
+		if key == "command" || key == "secret" || key == "test-response" || key == "notices" {
 			limit = 65536
 		}
 		if key == "document" || key == "notices" {
@@ -156,7 +160,7 @@ func (a *desktop) value(key string) string {
 	b := make([]uint16, n+1)
 	sendWide.Call(uintptr(f.hwnd), win.WM_GETTEXT, uintptr(len(b)), uintptr(unsafe.Pointer(&b[0])))
 	value := readWide(b)
-	if key == "secret" {
+	if key == "secret" || key == "test-response" {
 		clear(b)
 	}
 	return value
@@ -227,7 +231,7 @@ func (a *desktop) changed(hwnd win.HWND) {
 		}
 	case "query":
 		if t := a.active; t != nil && t.finding {
-			t.search.set(a.value("query"), t.search.fuzzy)
+			t.search.set(a.value("query"))
 			a.invalidate()
 		}
 	}
@@ -235,7 +239,7 @@ func (a *desktop) changed(hwnd win.HWND) {
 func (a *desktop) clearModalFields() {
 	for k, f := range a.fields {
 		if isDialogField(k) {
-			if k == "secret" {
+			if k == "secret" || k == "test-response" {
 				a.set(k, "")
 			}
 			delete(a.fields, k)
@@ -450,15 +454,16 @@ func (a *desktop) chooseFiles(title, suggest string, save, multi bool) []string 
 	}
 	return items[1:]
 }
-func (a *desktop) drop(h win.HDROP) {
+func (a *desktop) drop(h win.HDROP) { a.dropPanel(h, &a.c, a.loc.files) }
+func (a *desktop) dropPanel(h win.HDROP, c *canvas, files rect) {
 	defer win.DragFinish(h)
 	if a.modal != nil || a.active == nil || !a.active.online() || a.files.tasks || a.prefs.Folded {
 		return
 	}
 	var where win.POINT
 	ok, _, _ := windows.NewLazySystemDLL("shell32.dll").NewProc("DragQueryPoint").Call(uintptr(h), uintptr(unsafe.Pointer(&where)))
-	if ok == 0 || !a.loc.files.in(a.c.logical(where.X), a.c.logical(where.Y)) {
-		a.toast("请将文件拖到下方文件面板", false)
+	if ok == 0 || !files.in(c.logical(where.X), c.logical(where.Y)) {
+		a.toast("请将文件或文件夹拖到文件面板", false)
 		return
 	}
 	n := win.DragQueryFile(h, 0xffffffff, nil, 0)

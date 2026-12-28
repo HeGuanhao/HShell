@@ -1025,9 +1025,10 @@ func (p *sshFxpWritePacket) UnmarshalBinary(b []byte) error {
 }
 
 type sshFxpMkdirPacket struct {
-	ID    uint32
-	Flags uint32 // ignored
-	Path  string
+	ID          uint32
+	Flags       uint32
+	Permissions uint32
+	Path        string
 }
 
 func (p *sshFxpMkdirPacket) id() uint32 { return p.ID }
@@ -1042,6 +1043,9 @@ func (p *sshFxpMkdirPacket) MarshalBinary() ([]byte, error) {
 	b = marshalUint32(b, p.ID)
 	b = marshalString(b, p.Path)
 	b = marshalUint32(b, p.Flags)
+	if p.Flags&sshFileXferAttrPermissions != 0 {
+		b = marshalUint32(b, p.Permissions)
+	}
 
 	return b, nil
 }

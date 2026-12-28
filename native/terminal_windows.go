@@ -33,6 +33,7 @@ var schemes = []palette{
 	{0x050608, 0xf7f9ff, 0x101114, 0xc6cedc, 0x383d48, 0xffdc71, 0x34476a, "曜石黑", false, &blackRoles},
 	{0xfff6e5, 0x392f24, 0xf4e9d4, 0x6f5d4c, 0xe1d0b4, 0x9b5017, 0xf5d599, "暖纸", true, &paperRoles},
 	{0xeaf6f1, 0x17392e, 0xddeee8, 0x416759, 0xb9d6ca, 0x006858, 0xa8dfcd, "薄荷", true, &mintRoles},
+	{0xf7edc8, 0x362f20, 0xede1b8, 0x635435, 0xcabc8f, 0x85500d, 0xe3c579, "米黄纸", true, &riceRoles},
 }
 var ansiColors = [16]ink{0x34475e, 0xff7e85, 0x6ce1b4, 0xf8d580, 0x71b4ff, 0xcba0ff, 0x66d8ed, 0xd7e4f4, 0x758ba4, 0xff979c, 0x93f3c6, 0xffe797, 0x97ccff, 0xe2baff, 0x9aeeff, 0xffffff}
 var lightANSI = [16]ink{0x223044, 0xb42338, 0x047a48, 0x9d5f0a, 0x175dc5, 0x874199, 0x10768b, 0xc6ccd8, 0x52617d, 0xcc333b, 0x008956, 0x8d6b13, 0x176cbe, 0xa54cb5, 0x087e9a, 0xeeeeee}
@@ -469,13 +470,17 @@ func (a *desktop) drawCommandBar(r rect) {
 	box := rect{r.x + 12, r.bottom() - 43, r.w - 24, 34}
 	a.loc.command = box
 	c.box(box, p.bar, p.edge, 6)
+	accent := sky
+	if p.light {
+		accent = p.cursor
+	}
 	if t.state == "closed" {
 		c.symbol(rect{box.x + 10, box.y + 9, 16, 16}, "Unplug", red)
 		c.text(rect{box.x + 35, box.y, box.w - 235, 34}, t.msg, 12, normal, p.sub, left)
-		a.link("edit-session", rect{box.right() - 198, box.y + 2, 91, 30}, "编辑连接", "SquarePen", sky, func() { a.reconnect(t, true) })
+		a.link("edit-session", rect{box.right() - 198, box.y + 2, 91, 30}, "编辑连接", "SquarePen", accent, func() { a.reconnect(t, true) })
 		a.button("retry", rect{box.right() - 104, box.y + 3, 99, 28}, "重新连接", "PlugZap", true, func() { a.reconnect(t, false) })
 	} else {
-		c.symbol(rect{box.x + 10, box.y + 9, 17, 17}, "Terminal", sky)
+		c.symbol(rect{box.x + 10, box.y + 9, 17, 17}, "Terminal", accent)
 		x := box.right() - 8
 		for _, v := range []struct {
 			icon, tip string
@@ -492,7 +497,7 @@ func (a *desktop) drawCommandBar(r rect) {
 		x -= 75
 		c.text(rect{x, box.y, 70, 34}, fmt.Sprintf("%d × %d", t.term.Width(), t.term.Height()), 12, mono, p.sub, center)
 		x -= 27
-		a.tool("send", rect{x, box.y + 4, 26, 26}, "CornerDownLeft", "发送命令 · Enter", sky, a.sendCommand)
+		a.tool("send", rect{x, box.y + 4, 26, 26}, "CornerDownLeft", "发送命令 · Enter", accent, a.sendCommand)
 		fieldHeight := 19
 		if a.prefs.Face != 0 || a.prefs.Weight != 0 {
 			fieldHeight = clamp(c.logical(c.live.get(c, commandFont).height)+2, 19, 30)

@@ -25,7 +25,7 @@ import (
 
 const (
 	appName        = "HShell"
-	version        = "1.4.2"
+	version        = "1.5.0"
 	appClass       = "HShell.Desktop.1"
 	appMutex       = "Local\\HShell.3d9045c6-8ba2-4517-9bf3-098439fa80d3"
 	wmWork         = 0x8000 + 40
@@ -53,6 +53,9 @@ type zone struct {
 	tab                *sessionTab
 }
 type desktop struct {
+	floatMonitor, floatFiles, renderingPanel      *floatingPanel
+	panelClassReady                               bool
+	gripX, gripY                                  int
 	confirmRisk                                   func(title, message string) bool
 	lastCode                                      diag.Code
 	sounds                                        notificationSounds
@@ -133,6 +136,10 @@ func systemCursor(id uintptr) win.HCURSOR {
 }
 
 func (a *desktop) unregister() {
+	if a.panelClassReady {
+		user.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(wide(panelClass))), uintptr(a.inst))
+		a.panelClassReady = false
+	}
 	user.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(wide(appClass))), uintptr(a.inst))
 	a.icons.close()
 }
@@ -350,6 +357,7 @@ func (a *desktop) shutdown() {
 		return
 	}
 	close(a.done)
+	a.disposePanels()
 	a.sounds.player.clear()
 	a.wakeMu.Lock()
 	if a.wake != 0 {
@@ -445,6 +453,9 @@ func (a *desktop) confirm(title, question string) bool {
 func (a *desktop) visibility(visible bool) {
 	a.mouseLeave()
 	a.hidden = !visible
+	if !visible {
+		a.hidePanels(true)
+	}
 	if !visible {
 		// The image surfaces are cheap to rebuild when the user restores the window.
 		if !a.painting {
@@ -632,6 +643,9 @@ func dispatchWindow(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 	case win.WM_MOUSELEAVE:
 		a.mouseLeave()
 	case win.WM_ACTIVATE, win.WM_CANCELMODE:
+		if a.floatFiles != nil && msg == win.WM_ACTIVATE && uint16(w) != 0 {
+			a.fileFocus = false
+		}
 		if msg == win.WM_CANCELMODE || uint16(w) == 0 {
 			a.mouseLeave()
 		}
@@ -746,6 +760,7 @@ func (a *desktop) render() {
 	}
 	a.nextChallenge()
 	a.drawFrame()
+	a.renderPanels()
 	if a.modal != nil {
 		clear(a.areas)
 		a.areas = a.areas[:0]

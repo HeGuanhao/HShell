@@ -262,6 +262,38 @@ func (s *Store) Save(in Draft) (Profile, error) {
 func (s *Store) Resolve(id, secret string) (Profile, string, error) {
 	return s.resolve(id, secret, false)
 }
+
+// ResolveDraft never saves an edit. A remembered credential is usable only
+// for the exact original login (including the jump route and key file).
+func (s *Store) ResolveDraft(in Draft) (Profile, string, error) {
+	p, err := normalize(in.Profile)
+	if err != nil {
+		return Profile{}, "", err
+	}
+	if p.Auth == "agent" || p.Auth == "interactive" {
+		in.Secret, in.Remember = "", false
+	}
+	if len(in.Secret) > 65536 {
+		return Profile{}, "", diag.New(diag.Secret, "密码或口令过长")
+	}
+	row := saved{Profile: p}
+	if p.ID != "" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		i := s.index(p.ID)
+		if i < 0 {
+			return Profile{}, "", ErrMissing
+		}
+		old := s.data.Profiles[i]
+		if in.Remember && in.Secret == "" && len(old.Protected) > 0 {
+			if !sameLogin(old.Profile, p) {
+				return Profile{}, "", diag.New(diag.Secret, "登录目标已改变，请重新填写密码或口令后再测试")
+			}
+			row.Protected = old.Protected
+		}
+	}
+	return resolveCredential(row, in.Secret, false)
+}
 func (s *Store) ResolveHop(id string) (Profile, string, error) { return s.resolve(id, "", true) }
 func (s *Store) resolve(id, secret string, allowPrompt bool) (Profile, string, error) {
 	s.mu.Lock()
@@ -270,7 +302,9 @@ func (s *Store) resolve(id, secret string, allowPrompt bool) (Profile, string, e
 	if i < 0 {
 		return Profile{}, "", ErrMissing
 	}
-	row := s.data.Profiles[i]
+	return resolveCredential(s.data.Profiles[i], secret, allowPrompt)
+}
+func resolveCredential(row saved, secret string, allowPrompt bool) (Profile, string, error) {
 	if secret == "" && len(row.Protected) > 0 {
 		b, err := unprotect(row.Protected)
 		if err != nil {

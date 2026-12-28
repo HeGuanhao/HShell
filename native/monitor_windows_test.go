@@ -1,0 +1,126 @@
+package main
+
+import (
+	"testing"
+
+	"github.com/HeGuanhao/HShell/internal/remote"
+)
+
+func TestHomeLighting(t *testing.T) {
+	z := newStudio(t)
+	z.prefs.comfortable()
+	z.prefs.StatusColors = true
+	original := z.prefs
+	z.render()
+	if z.prefs != original {
+		t.Fatal("visiting the home page changed existing colors")
+	}
+	z.set("quick", "demo@192.0.2.18")
+	for _, dims := range [][3]int{{860, 530, 96}, {1080, 710, 120}, {1320, 800, 144}, {860, 560, 192}} {
+		z.dimensions(dims[0], dims[1], dims[2])
+		for _, night := range []bool{false, true} {
+			button, theme := "home-day", dayTheme
+			if night {
+				button, theme = "home-night", nightTheme
+			}
+			z.click(button, false)
+			want := original
+			want.DarkPanels, want.Theme = night, theme
+			if z.prefs != want || z.c.daylight == night || z.value("quick") != "demo@192.0.2.18" {
+				t.Fatal("lighting changed an unrelated preference or edited the connection field", dims, night, z.prefs)
+			}
+			for _, area := range z.areas {
+				if area.id == button && (area.rect.cut(z.loc.term) != area.rect || area.rect.cut(z.loc.files).h != 0) {
+					t.Fatal("preset not accessible", dims)
+				}
+			}
+		}
+	}
+	z.savePrefs()
+	got, err := readPrefs(z.root)
+	if err != nil || got != z.prefs {
+		t.Fatal("lighting did not persist", err)
+	}
+}
+
+func TestPanelChoicesAndMonitor(t *testing.T) {
+	z := newStudio(t)
+	_, tab := z.launch()
+	z.dimensions(1100, 760, 96)
+	z.command(cmdPanelsDark)
+	z.render()
+	if !z.checked(cmdPanelsDark) || z.prefs.Theme != 0 || z.fields["filter"].bg != darkPanels.base {
+		t.Fatal("panel menu affected terminal or missed native EDIT")
+	}
+	z.command(cmdAppearance)
+	z.click("panels-light", false)
+	z.click("scheme-8", false)
+	z.click("cancel", false)
+	if z.prefs.Theme != 0 || !z.prefs.DarkPanels {
+		t.Fatal("cancel did not discard both draft selections")
+	}
+	z.command(cmdAppearance)
+	z.click("scheme-8", false)
+	z.snap("panel-choices")
+	z.click("apply", false)
+	z.savePrefs()
+	got, err := readPrefs(z.root)
+	if err != nil || !got.DarkPanels || schemes[got.Theme].name != "米黄纸" {
+		t.Fatal("panel preferences lost", err)
+	}
+	z.command(cmdPanelsLight)
+	z.render()
+	if !z.checked(cmdPanelsLight) || z.prefs.Theme != 8 || z.fields["filter"].bg != white {
+		t.Fatal("panel choice changed terminal preferences")
+	}
+	for range 2 {
+		z.sample()
+		z.wait("disk poll", func() bool { return !tab.sampling })
+	}
+	if tab.stats == nil || !tab.stats.DiskIO.Ready || len(tab.diskTraffic) == 0 {
+		t.Fatal("disk chart was not populated", tab.sampleError)
+	}
+	for i := range 1000 {
+		tab.diskTraffic = pushRate(tab.diskTraffic, rate{int64(i), 0})
+	}
+	if len(tab.diskTraffic) != monitorPoints || cap(tab.diskTraffic) != monitorPoints || tab.diskTraffic[0].rx != 970 {
+		t.Fatal("disk history must stop growing")
+	}
+	tab.stats.ProcessTotal = 127
+	z.monitorScroll = 10000
+	z.render()
+	for _, test := range []struct {
+		id   string
+		want remote.ProcessQuery
+	}{
+		{"process-next", remote.ProcessQuery{Page: 1}},
+		{"process-memory", remote.ProcessQuery{Order: remote.MemoryHighest}},
+		{"process-memory", remote.ProcessQuery{Order: remote.MemoryLowest}},
+		{"process-memory", remote.ProcessQuery{Order: remote.ProcessUnsorted}},
+		{"process-cpu", remote.ProcessQuery{}},
+		{"process-cpu", remote.ProcessQuery{Order: remote.CPULowest}},
+		{"process-cpu", remote.ProcessQuery{Order: remote.ProcessUnsorted}},
+	} {
+		z.click(test.id, false)
+		if tab.processQuery != test.want {
+			t.Fatal(test, tab.processQuery)
+		}
+	}
+	z.click("process-next", false)
+	z.sample()
+	z.wait("process table shrank", func() bool { return !tab.sampling })
+	if tab.processQuery.Page != 0 {
+		t.Fatal("out-of-range process page")
+	}
+	z.sample()
+	z.wait("process page", func() bool { return !tab.sampling })
+	if tab.stats.ProcessQuery != tab.processQuery {
+		t.Fatal("stale ordering")
+	}
+	z.command(cmdSettings)
+	z.modal.prefs.NoMonitor = true
+	z.click("apply", false)
+	if tab.diskTraffic != nil || tab.traffic != nil || tab.stats != nil || z.canSample() {
+		t.Fatal("monitoring stayed active after disabling")
+	}
+}

@@ -1,8 +1,76 @@
 # HShell 验证记录
 
+## v1.5.0 全局超时、监控、独立窗口和文件夹
+
+[实测结果与边界](validation-1.5.0.md)包含默认 30 分钟的等待结果、不同标签的到期行为、面板资源、回环 SSH 负载和单次采样开销。以下命令在 Windows x64 的干净源码目录中执行。使用测试账户的独立 PowerShell 窗口，旧版配置由脚本在测试目录生成。预览测试使用示例会话和临时配置，部分交互测试会操作系统剪贴板。
+
+```powershell
+$env:HSHELL_UI_TEST = '1'
+$env:HSHELL_SILENT_AUDIO_TEST = '1'
+# 指向本机 POSIX shell。缺少时 Windows 会跳过两项脚本测试。
+$env:HSHELL_TEST_SH = 'C:\Program Files\Git\bin\bash.exe'
+.\build.ps1 -DesktopTests
+$env:HSHELL_PAYLOAD_DIR = (Resolve-Path 'build\obj\app').Path
+go test -mod=readonly -p 1 -count=1 -v -run '^TestReleaseProcessIcons$' ./native
+go mod verify
+go vet -mod=readonly -p 1 ./...
+.\tools\check-upgrade.ps1
+
+$remote = '^Test(Folder.*|Monitor.*|DeviceCounters|Disk.*|ProcessPagingAndSorting|StackedDiskAndDisabledProbes|LoginWithoutSaving|JumpAndInteractiveAuthentication|Idle.*|ResumeAcrossRestartAndVerifyBytes)$'
+$ui = '^Test(AdaptiveInterval|DevicePagingAndDPI|UnavailableMetricsLast|MonitorDetails|FloatingPanels|HomeLighting|PanelChoicesAndMonitor|GlobalTimeoutLabels|CustomIdle|IdleSessionMenu|ConnectionButton|FolderPanel|LiveTerminalSearch|SearchAcrossSoftWrap|FileMenuAndOrdering)$'
+go test -mod=readonly -count=1 -v -run $remote ./internal/remote
+go test -mod=readonly -count=1 -v -run $ui ./native
+
+# 可选，Go 竞态检测需要兼容的 x64 C 编译器。外部链接只用于测试。
+$env:CGO_ENABLED = '1'
+go test -race -ldflags=-linkmode=external -p 1 -mod=readonly -count=1 -run $remote ./internal/remote
+go test -race -ldflags=-linkmode=external -p 1 -mod=readonly -count=1 -run $ui ./native
+$env:CGO_ENABLED = '0'
+
+# 一分钟全局设置、触发输入和永不自动断开，约需两分钟
+$env:HSHELL_GLOBAL_IDLE_TEST = '1'
+go test -p 1 -count=1 -v -timeout 4m -run '^TestGlobalIdleWallClock$' ./native
+$env:HSHELL_REAL_IDLE_TEST = '1'
+go test -p 1 -count=1 -v -timeout 35m -run '^TestDefaultIdleWallClock$' ./native
+
+# 计数器解析与连续采样对照
+$env:GOMAXPROCS = '1'
+$env:GOGC = '45'
+$env:GOMEMLIMIT = '96MiB'
+go test -mod=readonly -p 1 -run '^TestMonitorDeviceBounds$' -bench '^BenchmarkMonitorCounters$' -count=3 -benchtime=450ms -benchmem ./internal/remote
+$env:HSHELL_MONITOR_LOAD = '1'
+go test -mod=readonly -p 1 -count=1 -v -run '^TestMonitorFootprint$' ./native
+
+# 两个独立窗口和收起恢复。8 小时或 24 小时另调秒数和超时。
+$env:HSHELL_TEST_FLOATING = '1'
+$env:HSHELL_SOAK_SECONDS = '900'
+go test -mod=readonly -p 1 -count=1 -timeout 20m -v -run '^TestSoak$' ./native
+
+$env:GOMAXPROCS = '2'
+$env:GOGC = '70'
+$env:GOMEMLIMIT = '225MiB'
+foreach ($n in 1,10,30,31,50) {
+    $env:HSHELL_MATRIX = "$n"
+    go test -mod=readonly -p 1 -count=1 -timeout 5m -v -run '^TestWindowsMatrix$' ./native
+}
+$env:HSHELL_CYCLES = '500'
+$env:HSHELL_BATCHES = '200'
+go test -mod=readonly -p 1 -count=1 -timeout 8m -v -run '^Test(SessionChurn|ContinuousOutput)$' ./native
+$env:HSHELL_CYCLES = '1500'
+go test -mod=readonly -p 1 -count=1 -timeout 8m -v -run '^TestSessionChurn$' ./native
+```
+
+测试结束后关闭测试 PowerShell，以免把负载测试的环境变量带入正常构建。采样对照时在另一个干净目录检出 `67e0e71`，仅同步 `native/monitor_load_windows_test.go` 和 `internal/testssh/server.go`，两个目录分别用 Go 1.26.12 执行 `go tool go-winres make --arch amd64 --out native/rsrc`，保持两个版本的资源生成步骤、窗口尺寸、计时方式和回环响应一致。计数器微基准是 v1.5.0 新增的用例。
+
+多会话对照也使用上述两份源码，同一会话数先后跑两个版本，第二轮交换顺序。另有一轮为核对系统计时波动，仅在两边的测试副本中用 Go `-overlay` 替换 [matrix_windows_test.go](../native/matrix_windows_test.go) 的持续输出负载。把 125 和 250 毫秒的定时器分别改为 127 和 254 毫秒，把前台循环条件改成 `len(echo) < 40`。每个输出标签仍发送 80 批，产品代码保持一致。
+
+[分项诊断](validation-1.5.0.md#连续采样和绘制分项检查)使用 Go `-overlay` 作用于测试文件，不修改产品代码。长采样只将 `TestMonitorFootprint` 的 3 组增加到 60 组。界面单项使用同样的 1364 × 821 测试窗口，保持一个回环会话，先预热 30 轮。以每轮 3 次 `render` 对照 `settings → render → dismiss → manager → render → dismiss → render`，各跑 1,000 轮。每 250 轮清空测试消息队列、执行 `debug.FreeOSMemory` 后读取进程指标。不要把这类手动回收加入产品。
+
+发布前另在一次性 Windows 测试环境按下文的安装说明核验 MSI。正式签名后再验证本地清单，在新版成为最新公开 Release 后才把 `HSHELL_VERIFY_RELEASE` 设成 `1.5.0` 运行公开渠道检查。
+
 ## v1.4.2 粘贴、删除确认与安装
 
-本版数据见 [v1.4.2 验证结果](validation-1.4.2.md)。[v1.4.1 验证结果](validation-1.4.1.md) 记录了并发传输、断线续传和性能测试。[v1.4.0 验证结果](validation-1.4.0.md) 记录了引入 MSI 和旧版导入时的测试。复现旧版构建或更新行为时请检出对应标签。
+该版本数据见 [v1.4.2 验证结果](validation-1.4.2.md)。[v1.4.1 验证结果](validation-1.4.1.md) 记录了并发传输、断线续传和性能测试。[v1.4.0 验证结果](validation-1.4.0.md) 记录了引入 MSI 和旧版导入时的测试。复现旧版构建或更新行为时请检出对应标签。
 
 在 Windows x64 上按 [构建说明](../README.md#开发者构建) 准备工具。在测试账户打开独立的 PowerShell 窗口，以下命令从仓库根目录运行。DPAPI 测试要在同一账户下生成和读取模拟凭据。
 
@@ -178,7 +246,7 @@ go test -v -count=3 -timeout=3m -run '^TestSFTPLargeDirectoryAndFreshNavigation$
 $env:HSHELL_SOAK_SECONDS = '2400'
 go test -v -count=1 -timeout=45m -run '^TestSoak$' ./native
 
-# 当前分支的旧版数据迁移复测见上方 v1.4.2 章节。
+# 当前分支的旧版数据迁移复测见上方 v1.5.0 章节。
 ```
 
 如需 **8 小时或 24 小时** 驻留测试，分别设置 `HSHELL_SOAK_SECONDS` 为 `28800` 或 `86400`，使用上面的 `TestSoak`，将测试超时分别改为 `-timeout=9h` 或 `-timeout=25h`。如要在新旧两版各运行一次，可用 `.\tools\measure.ps1 -SoakSeconds 28800` 或 `86400`，总时长约为两倍加上多终端测量时间。脚本不会注册计划任务，不会启动已安装的 HShell。

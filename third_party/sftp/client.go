@@ -991,6 +991,9 @@ func (c *Client) Remove(path string) error {
 	return errF
 }
 
+// RemoveFileOnly sends REMOVE without a fallback to RMDIR.
+func (c *Client) RemoveFileOnly(path string) error { return c.removeFile(path) }
+
 func (c *Client) removeFile(path string) error {
 	id := c.nextID()
 	typ, data, err := c.sendPacket(context.Background(), nil, &sshFxpRemovePacket{
@@ -1129,8 +1132,19 @@ func (c *Client) Getwd() (string, error) {
 // directory with the specified path already exists, or if the directory's
 // parent folder does not exist (the method cannot create complete paths).
 func (c *Client) Mkdir(path string) error {
+	return c.mkdir(path, 0, 0)
+}
+
+// MkdirMode requests permissions in the create packet, avoiding a subsequent
+// path-based chmod on a potentially replaced directory.
+func (c *Client) MkdirMode(path string, perm os.FileMode) error {
+	return c.mkdir(path, sshFileXferAttrPermissions, toChmodPerm(perm))
+}
+
+func (c *Client) mkdir(path string, flags, mode uint32) error {
 	id := c.nextID()
 	typ, data, err := c.sendPacket(context.Background(), nil, &sshFxpMkdirPacket{
+		Flags: flags, Permissions: mode,
 		ID:   id,
 		Path: path,
 	})

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strconv"
 	"unsafe"
 
@@ -87,6 +88,15 @@ const (
 	cmdParallel
 	cmdDeleteTree
 	cmdDirectories
+	cmdPanelColors
+	cmdPanelsLight
+	cmdPanelsDark
+	cmdMonitorItems
+	cmdFloatMonitor
+	cmdFloatFiles
+	cmdIdleCustom
+	cmdUploadFolder
+	cmdGlobalTimeout
 )
 
 const cmdSoundBase = 2600
@@ -109,17 +119,17 @@ type group struct {
 }
 
 var groups = []group{
-	{"连接(&C)", []entry{{cmdNew, "新建连接…\tCtrl+Shift+N"}, {cmdManager, "连接管理…\tCtrl+Shift+O"}, {cmdEdit, "编辑当前连接…"}, {}, {cmdSettings, "偏好设置…"}, {}, {cmdHide, "收进系统托盘"}, {cmdQuit, "退出 HShell\tAlt+F4"}}},
-	{"会话(&S)", []entry{{cmdClone, "在新标签打开相同连接"}, {cmdDisconnect, "断开连接"}, {cmdReconnect, "重连"}, {cmdReconnectAll, "重连所有…"}, {cmdIdle, "空闲断开"}, {}, {cmdNext, "下一个标签\tCtrl+Tab"}, {cmdPrevious, "上一个标签\tCtrl+Shift+Tab"}, {cmdCloseTab, "关闭当前标签\tCtrl+Shift+W"}}},
+	{"连接(&C)", []entry{{cmdNew, "新建连接…\tCtrl+Shift+N"}, {cmdManager, "连接管理…\tCtrl+Shift+O"}, {cmdEdit, "编辑当前连接…"}, {}, {cmdSettings, "偏好设置…"}, {cmdGlobalTimeout, "全局会话超时…"}, {}, {cmdHide, "收进系统托盘"}, {cmdQuit, "退出 HShell\tAlt+F4"}}},
+	{"会话(&S)", []entry{{cmdClone, "在新标签打开相同连接"}, {cmdDisconnect, "断开连接"}, {cmdReconnect, "重连"}, {cmdReconnectAll, "重连所有…"}, {cmdIdle, "全局会话超时"}, {}, {cmdNext, "下一个标签\tCtrl+Tab"}, {cmdPrevious, "上一个标签\tCtrl+Shift+Tab"}, {cmdCloseTab, "关闭当前标签\tCtrl+Shift+W"}}},
 	{"编辑(&E)", []entry{{cmdCopy, "复制选区\tCtrl+Shift+C"}, {cmdPasteSelected, "粘贴选区\t右键"}, {cmdSelectionToCommand, "将选区放入命令栏"}, {cmdPaste, "粘贴剪贴板\tCtrl+V"}, {cmdSelectScreen, "选择当前屏幕"}, {cmdCopyOnSelect, "拖选即复制"}, {}, {cmdFind, "查找终端内容…\tCtrl+Shift+F"}, {cmdFocus, "聚焦命令栏\tCtrl+Shift+L"}, {cmdClear, "清除滚动历史"}}},
-	{"视图(&V)", []entry{{cmdSidebar, "监控侧栏"}, {cmdFiles, "文件面板"}, {cmdNumbers, "显示行号"}, {cmdBottom, "回到最新输出"}, {}, {cmdOnePane, "单窗口"}, {cmdTwoPane, "左右分屏"}, {cmdFourPane, "四分屏"}, {}, {cmdZoomIn, "放大终端字号\tCtrl++"}, {cmdZoomOut, "缩小终端字号\tCtrl+-"}, {cmdZoomReset, "还原终端字号\tCtrl+0"}}},
+	{"视图(&V)", []entry{{cmdSidebar, "监控侧栏"}, {cmdFiles, "文件面板"}, {cmdMonitorItems, "自定义监控项目…"}, {cmdFloatMonitor, "独立监控窗口"}, {cmdFloatFiles, "独立文件窗口"}, {}, {cmdNumbers, "显示行号"}, {cmdBottom, "回到最新输出"}, {}, {cmdOnePane, "单窗口"}, {cmdTwoPane, "左右分屏"}, {cmdFourPane, "四分屏"}, {}, {cmdZoomIn, "放大终端字号\tCtrl++"}, {cmdZoomOut, "缩小终端字号\tCtrl+-"}, {cmdZoomReset, "还原终端字号\tCtrl+0"}}},
 	{"外观(&A)", []entry{
-		{cmdAppearance, "字体、背景与预览…"}, {cmdComfortable, "舒适阅读预设…"}, {},
+		{cmdAppearance, "字体、背景与预览…"}, {cmdPanelColors, "监控与文件面板"}, {cmdComfortable, "舒适阅读预设…"}, {},
 		{cmdCommandColors, "命令与参数着色"}, {cmdStatusColors, "日志状态着色"}, {cmdColorKeywords, "当前标签关键字高亮…"},
 	}},
 	{"文件(&F)", []entry{
 		{cmdPreviewFile, "预览文件\tF3"}, {cmdEditFile, "编辑文件…\tF4"}, {cmdFileProperties, "属性…"}, {},
-		{cmdUpload, "上传文件…"}, {cmdDownload, "下载所选文件…"}, {cmdArchive, "打包传输为 ZIP…"}, {cmdTransfers, "传输队列"}, {cmdParallel, "并发传输数"}, {},
+		{cmdUpload, "上传文件…"}, {cmdUploadFolder, "上传文件夹…"}, {cmdDownload, "下载文件或文件夹…"}, {cmdArchive, "打包传输为 ZIP…"}, {cmdTransfers, "传输队列"}, {cmdParallel, "并发传输数"}, {},
 		{cmdNewFile, "新建文件…"}, {cmdMakeDir, "新建文件夹…"}, {cmdRenameFile, "重命名…\tF2"}, {cmdFileMode, "文件权限…"}, {cmdDeleteFile, "永久删除文件或空目录\tDel"}, {}, {cmdDeleteTree, "在服务器上永久删除整个目录（含内容）"}, {},
 		{cmdRefresh, "刷新远程目录\tF5"}, {cmdDirectories, "常用目录与最近浏览…"}, {cmdCopyPath, "复制当前目录路径"}, {cmdFileSort, "排序方式…"}, {cmdTree, "目录树"}, {cmdHidden, "显示隐藏文件"},
 	}},
@@ -160,8 +170,8 @@ func (a *desktop) installMenu() {
 			return
 		}
 		for _, item := range g.items {
-			if options := limitOptions(item.id); len(options) > 0 {
-				if !a.appendLimits(sub, item, options) {
+			if options := submenuOptions(item.id); len(options) > 0 {
+				if !a.appendOptions(sub, item, options) {
 					return
 				}
 				continue
@@ -180,9 +190,36 @@ func (a *desktop) installMenu() {
 	}
 	installed = true // Windows destroys the menu with its owner window.
 	a.menuHandle = menu
+	a.refreshIdleLabels()
 	if sys := win.GetSystemMenu(a.hwnd, false); sys != 0 {
 		appendNative(sys, menuSeparator, 0, "")
 		appendNative(sys, 0, sysAbout, "关于 HShell")
+	}
+}
+
+// Update only the text, retaining the native submenu and its command IDs.
+func (a *desktop) refreshIdleLabels() {
+	if a.menuHandle == 0 || a.closing {
+		return
+	}
+	value := "永不自动断开"
+	if a.prefs.IdleMinutes > 0 {
+		value = strconv.Itoa(a.prefs.IdleMinutes) + " 分钟"
+	}
+	for i, g := range groups {
+		for k, v := range g.items {
+			if v.id != cmdIdle && v.id != cmdGlobalTimeout {
+				continue
+			}
+			label := "全局会话超时 · " + value
+			if v.id == cmdGlobalTimeout {
+				label += "…"
+			}
+			menu := win.GetSubMenu(a.menuHandle, int32(i))
+			m := win.MENUITEMINFO{FMask: win.MIIM_STRING, DwTypeData: wide(label)}
+			m.CbSize = uint32(unsafe.Sizeof(m))
+			win.SetMenuItemInfo(menu, uint32(k), true, &m)
+		}
 	}
 }
 
@@ -261,7 +298,7 @@ func (a *desktop) canRun(id int) bool {
 	case cmdFileProperties, cmdRenameFile:
 		_, ok := a.currentFile()
 		return path && ok && !a.files.tasks && !a.prefs.Folded
-	case cmdUpload, cmdMakeDir, cmdNewFile, cmdFileSort, cmdCopyPath, cmdDirectories:
+	case cmdUpload, cmdUploadFolder, cmdMakeDir, cmdNewFile, cmdFileSort, cmdCopyPath, cmdDirectories:
 		return path
 	case cmdDeleteTree:
 		e, ok := a.selectedTarget()
@@ -271,7 +308,7 @@ func (a *desktop) canRun(id int) bool {
 		return ok && (id != cmdDeleteFile || !t.deleting)
 	case cmdDownload:
 		e, ok := a.currentFile()
-		return path && (len(a.files.multi) > 1 || ok && e.Kind != "dir" && e.Kind != "special")
+		return path && (len(a.files.multi) > 1 || ok && e.Kind != "special")
 	case cmdRefresh:
 		return t.online() && !a.files.loading
 	case cmdHide:
@@ -295,6 +332,16 @@ func (a *desktop) checked(id int) bool {
 		return a.prefs.Sound.Muted
 	case cmdRecording:
 		return a.recording != nil && !a.recording.closed
+	case cmdIdleCustom:
+		return !slices.Contains(idleMinutes, a.prefs.IdleMinutes)
+	case cmdFloatMonitor:
+		return a.floatMonitor != nil
+	case cmdFloatFiles:
+		return a.floatFiles != nil
+	case cmdPanelsLight:
+		return !a.prefs.DarkPanels
+	case cmdPanelsDark:
+		return a.prefs.DarkPanels
 	case cmdCommandColors:
 		return a.prefs.CommandColors
 	case cmdStatusColors:
@@ -331,8 +378,8 @@ func (a *desktop) refreshMenu(sub win.HMENU, index int) {
 	}
 	a.mouseLeave()
 	for pos, item := range groups[index].items {
-		if options := limitOptions(item.id); len(options) > 0 {
-			a.refreshLimits(win.GetSubMenu(sub, int32(pos)), options)
+		if options := submenuOptions(item.id); len(options) > 0 {
+			a.refreshOptions(win.GetSubMenu(sub, int32(pos)), options)
 			continue
 		}
 		if item.id == 0 {
@@ -373,6 +420,10 @@ func (a *desktop) clearScrollback() {
 	a.invalidate()
 }
 func (a *desktop) toggleSidebar() {
+	if a.floatMonitor != nil {
+		a.toggleFloating(true)
+		return
+	}
 	a.prefs.NoSidebar = !a.prefs.NoSidebar
 	a.prefsChanged()
 	a.queueSample(50)
@@ -408,6 +459,16 @@ func (a *desktop) command(id int) {
 		a.soundDialog()
 	case cmdAppearance, cmdComfortable:
 		a.appearanceDialog(id == cmdComfortable)
+	case cmdIdleCustom, cmdGlobalTimeout:
+		a.idleDialog()
+	case cmdMonitorItems:
+		a.monitorItems()
+	case cmdFloatMonitor, cmdFloatFiles:
+		a.toggleFloating(id == cmdFloatMonitor)
+	case cmdPanelsLight, cmdPanelsDark:
+		p := a.prefs.appearance
+		p.DarkPanels = id == cmdPanelsDark
+		a.applyAppearance(p)
 	case cmdCommandColors, cmdStatusColors:
 		p := a.prefs.appearance
 		if id == cmdCommandColors {
@@ -505,6 +566,8 @@ func (a *desktop) command(id int) {
 		a.zoom(-1)
 	case cmdZoomReset:
 		a.zoom(0)
+	case cmdUploadFolder:
+		a.uploadFolder()
 	case cmdUpload:
 		a.upload(nil)
 	case cmdDownload:

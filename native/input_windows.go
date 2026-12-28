@@ -49,7 +49,7 @@ func (a *desktop) focusCycle(key string, back bool) {
 		}
 		return
 	}
-	list := []string{"quick", "query", "command", "filter", "path", "lookup", "name", "host", "port", "user", "key", "secret", "group", "dir", "filename"}
+	list := []string{"quick", "query", "command", "filter", "path", "lookup", "name", "host", "port", "user", "key", "secret", "test-response", "group", "dir", "filename", "minutes"}
 	idx := slices.Index(list, key)
 	for range len(list) {
 		if back {
@@ -131,6 +131,12 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 		return true
 	}
 	t := a.active
+	if a.floatMonitor != nil && hwnd == a.floatMonitor.hwnd {
+		return false
+	}
+	if p := a.floatFiles; p != nil && hwnd == p.hwnd && (!a.fileFocus || p.tab != t || !t.online()) {
+		return false
+	}
 	if t != nil && t.finding && !a.fileFocus && k == win.VK_F3 && !ctrl && !alt {
 		if shift {
 			a.find(-1)
@@ -313,7 +319,11 @@ func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
 			}
 			idx = clamp(idx, 0, len(f.shown)-1)
 			a.selectFileRow(idx, ctrl && shift, shift)
-			rows := max(1, (a.loc.table.h-28)/29)
+			table := a.loc.table
+			if a.floatFiles != nil {
+				table = a.floatFiles.loc.table
+			}
+			rows := max(1, (table.h-28)/29)
 			f.scroll = clamp(f.scroll, idx-rows+1, idx)
 			a.invalidate()
 		default:
@@ -456,6 +466,13 @@ func (a *desktop) pointer(msg uint32, x, y int) {
 	if msg == win.WM_MOUSEMOVE {
 		if a.drag != "" {
 			switch a.drag {
+			case "panel-monitor", "panel-files":
+				if abs(x-a.gripX)+abs(y-a.gripY) >= 6 {
+					monitor := a.drag == "panel-monitor"
+					a.drag, a.down = "", ""
+					win.ReleaseCapture()
+					a.floatPanel(monitor, true)
+				}
 			case "splitLeft":
 				a.prefs.Left = clamp(x, 204, a.w*36/100)
 				a.prefsChanged()
@@ -484,6 +501,8 @@ func (a *desktop) pointer(msg uint32, x, y int) {
 		}
 		cursor := uintptr(32512)
 		switch {
+		case id == "drag-monitor" || id == "drag-files":
+			cursor = 32646
 		case id == "splitLeft":
 			cursor = 32644
 		case id == "splitBottom":
@@ -552,6 +571,9 @@ func (a *desktop) pointer(msg uint32, x, y int) {
 		if drag != "" {
 			a.stopSelectionScroll()
 			win.ReleaseCapture()
+			if (drag == "panel-monitor" || drag == "panel-files") && down == id && z != nil && z.click != nil {
+				z.click()
+			}
 			if drag == "selection" && t != nil && t.term != nil {
 				if t.selection && t.picked == "" {
 					a.finishSelection(a.dragSelection.mode != "character")
@@ -576,6 +598,15 @@ func (a *desktop) pointer(msg uint32, x, y int) {
 			a.files.clearPicked()
 			a.invalidate()
 		}
+	}
+	if id == "drag-monitor" || id == "detach-monitor" || id == "drag-files" || id == "detach-files" || id == "file-tab" || id == "task-tab" {
+		a.gripX, a.gripY = x, y
+		a.drag = "panel-files"
+		if id == "drag-monitor" || id == "detach-monitor" {
+			a.drag = "panel-monitor"
+		}
+		win.SetCapture(a.hwnd)
+		return
 	}
 	if id == "splitLeft" || id == "splitBottom" {
 		a.drag = id
@@ -636,14 +667,17 @@ func (a *desktop) wheel(x, y, delta int) {
 	if overMenu {
 		return
 	}
-	a.wheelDelta += delta
-	steps := a.wheelDelta / 120
-	a.wheelDelta %= 120
+	a.handleWheel(a.loc, x, y, delta, &a.wheelDelta, true)
+}
+func (a *desktop) handleWheel(loc layout, x, y, delta int, remainder *int, main bool) {
+	*remainder += delta
+	steps := *remainder / 120
+	*remainder %= 120
 	if steps == 0 {
 		return
 	}
 	if d := a.modal; d != nil {
-		if d.kind == "manager" {
+		if d.kind == "manager" || d.kind == "metrics" {
 			d.top = max(0, d.top-steps*3)
 			a.invalidate()
 		}
@@ -651,17 +685,17 @@ func (a *desktop) wheel(x, y, delta int) {
 	}
 	f, t := &a.files, a.active
 	switch {
-	case a.loc.left.in(x, y):
+	case loc.left.in(x, y):
 		a.monitorScroll = max(0, a.monitorScroll-steps*42)
-	case a.loc.table.in(x, y):
+	case loc.table.in(x, y):
 		f.scroll = max(0, f.scroll-3*steps)
-	case a.loc.tree.in(x, y):
+	case loc.tree.in(x, y):
 		f.treeScroll = max(0, f.treeScroll-3*steps)
-	case a.loc.transfers.in(x, y):
+	case loc.transfers.in(x, y):
 		f.tasksScroll = max(0, f.tasksScroll-2*steps)
-	case y < 43 && len(a.tabs) > 0:
+	case main && y < 43 && len(a.tabs) > 0:
 		a.cycleTab(steps > 0)
-	case a.loc.term.in(x, y) && y < a.loc.term.bottom()-44 && t != nil && t.term != nil:
+	case loc.term.in(x, y) && y < loc.term.bottom()-44 && t != nil && t.term != nil:
 		switch {
 		case keyDown(win.VK_CONTROL):
 			a.zoom(steps)

@@ -10,3 +10,5 @@ func installNew(from, to string) error {
 	}
 	return os.Remove(from)
 }
+
+func reparse(info os.FileInfo) bool { return info.Mode()&os.ModeSymlink != 0 }

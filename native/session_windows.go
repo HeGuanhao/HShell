@@ -24,10 +24,12 @@ import (
 
 type preferences struct {
 	appearance
+	HiddenMetrics                                    [metricCount]bool
 	IdleMinutes                                      int
 	TransferLimit                                    int
 	Sound                                            soundPrefs
 	ManualCopy, LineNumbers                          bool
+	FixedInterval                                    bool
 	Scrollback, Interval, Left, Bottom               int
 	NoMonitor, NoSidebar, Folded, ShowHidden, NoTree bool
 }
@@ -57,7 +59,7 @@ func readPrefs(root string) (preferences, error) {
 		p.Interval = 4
 	}
 	p.appearance.normalize()
-	if !slices.Contains(idleMinutes, p.IdleMinutes) {
+	if p.IdleMinutes < 0 || p.IdleMinutes > maxIdleMinutes {
 		p.IdleMinutes = defaultIdleMinutes
 	}
 	if p.TransferLimit < 1 || p.TransferLimit > remote.MaxParallelTransfers {
@@ -186,13 +188,29 @@ type sessionTab struct {
 	finding            bool
 	search             terminalSearch
 	stats              *remote.Stats
+	processQuery       remote.ProcessQuery
 	traffic            []rate
+	diskTraffic        []rate
 	sampling           bool
+	sampleCost         time.Duration
 	sampleError        string
 	resizing           bool
 	lastCols, lastRows int
 }
 type rate struct{ rx, tx int64 }
+
+const monitorPoints = 30
+
+func pushRate(history []rate, r rate) []rate {
+	if history == nil {
+		history = make([]rate, 0, monitorPoints)
+	}
+	if len(history) == monitorPoints {
+		copy(history, history[1:])
+		history = history[:monitorPoints-1]
+	}
+	return append(history, r)
+}
 
 func (t *sessionTab) online() bool { return t != nil && t.state == "online" }
 func (t *sessionTab) close() {
@@ -210,7 +228,9 @@ func (t *sessionTab) close() {
 	t.draft = ""
 	t.recentDirs = nil
 	t.traffic = nil
+	t.diskTraffic = nil
 	t.stats = nil
+	t.sampleCost = 0
 }
 func (t *sessionTab) mouseOn() bool { return t.online() && len(t.mouseModes) > 0 }
 func newSession(p profiles.Profile, cols, rows, scroll int) *sessionTab {
@@ -430,6 +450,10 @@ func (a *desktop) closeTab(t *sessionTab, ask bool) {
 	a.invalidate()
 }
 func (a *desktop) receive(e remote.Event) {
+	if d := a.modal; d != nil && d.testID != "" && e.ID == d.testID {
+		a.testEvent(e)
+		return
+	}
 	if e.Kind == "transfer" {
 		a.transfer(e.ID, e.Data.(remote.Transfer))
 		return
@@ -547,6 +571,29 @@ func (a *desktop) feed(t *sessionTab, b []byte) {
 		a.scheduleOutput()
 	}
 }
+
+// Four seconds was the legacy default. Keep explicit custom intervals,
+// including a fixed four seconds. Only automatic mode backs off under load.
+func (p preferences) adaptiveMonitor() bool { return p.Interval == 4 && !p.FixedInterval }
+func (p preferences) sampleInterval(t *sessionTab) int {
+	if t != nil && t.sampleError != "" {
+		return max(30, p.Interval)
+	}
+	if !p.adaptiveMonitor() || t == nil || t.stats == nil {
+		return p.Interval
+	}
+	s := t.stats
+	devices := len(s.Disks) + len(s.Interfaces)
+	switch {
+	case t.sampleCost >= 3*time.Second || devices >= 128 || s.DiskLimited || s.NetworkLimited || s.ProcessTotal >= 8000:
+		return 15
+	case t.sampleCost >= time.Second || devices >= 64 || s.ProcessTotal >= 2000:
+		return 10
+	default:
+		return p.Interval
+	}
+}
+
 func (a *desktop) canSample() bool {
 	return !a.hidden && !a.prefs.NoMonitor && !a.prefs.NoSidebar && a.active.online() && !a.closing
 }
@@ -562,30 +609,48 @@ func (a *desktop) sample() {
 		return
 	}
 	t.sampling = true
+	query := a.monitorRequest(t)
 	go func() {
-		values, err := a.remote.Sample(t.id)
+		start := time.Now()
+		values, err := a.remote.SampleWith(t.id, query)
+		cost := time.Since(start)
 		a.post(func() {
 			t.sampling = false
 			if a.active != t || !a.canSample() {
 				return
 			}
-			delay := a.prefs.Interval
+			if a.monitorRequest(t) != query {
+				// Coalesce sort/page changes that raced an in-flight poll.
+				a.queueSample(100)
+				return
+			}
 			if err != nil {
 				if t.sampleError == "" {
 					a.lastCode = diag.Of(err, diag.Monitor)
 				}
 				t.sampleError = diag.Of(err, diag.Monitor).Text(err.Error())
-				delay = max(delay, 30)
 			} else {
 				t.stats = &values
+				t.sampleCost = cost
 				t.sampleError = ""
-				if len(t.traffic) >= 30 {
-					copy(t.traffic, t.traffic[1:])
-					t.traffic = t.traffic[:29]
+				if !query.SkipNetwork && values.NetworkReady {
+					t.traffic = pushRate(t.traffic, rate{values.RX, values.TX})
+				} else {
+					t.traffic = t.traffic[:0]
 				}
-				t.traffic = append(t.traffic, rate{values.RX, values.TX})
+				if io := values.DiskIO; !query.SkipIO && io.Ready {
+					t.diskTraffic = pushRate(t.diskTraffic, rate{io.Read, io.Write})
+				} else {
+					t.diskTraffic = t.diskTraffic[:0]
+				}
+				if last := max(0, values.ProcessTotal-1) / remote.ProcessesPerPage; query.Page > last {
+					t.processQuery.Page = last
+					a.queueSample(150)
+					a.invalidate()
+					return
+				}
 			}
-			a.queueSample(delay * 1000)
+			a.queueSample(a.prefs.sampleInterval(t) * 1000)
 			a.invalidate()
 		})
 	}()

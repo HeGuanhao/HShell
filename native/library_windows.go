@@ -61,7 +61,7 @@ func (a *desktop) drawManager(r rect) {
 		a.tool(id+"-delete", rect{x + 727, y + 12, 30, 30}, "Trash2", "删除记录", red, func() { a.deleteProfile(p) })
 		y += 53
 	}
-	a.scrollMark(rect{box.x, box.y, box.w + 17, box.h}, len(matches), count, d.top)
+	a.scrollMark(rect{box.x, box.y, box.w + 17, box.h}, len(matches), count, d.top, lightPanels.thumb)
 	c.fill(rect{r.x + 1, r.bottom() - 42, r.w - 2, 1}, border)
 	c.text(rect{x, r.bottom() - 41, w, 40}, fmt.Sprintf("%d 条连接记录   ·   双击记录即可连接     Enter 连接首条结果", len(a.profiles)), 12, normal, dim, left)
 }
@@ -81,18 +81,35 @@ func (a *desktop) drawSettings(r rect) {
 	}
 	y += 68
 	combo(x, y, "history", "每个会话保留的滚动行数", " 行", []int{500, 1000, 2000, 3000, 5000}, &p.Scrollback)
-	combo(x+w+16, y, "interval", "监控间隔", " 秒", []int{3, 4, 5, 10, 15, 30, 60}, &p.Interval)
+	intervals := [...]int{4, 3, 4, 5, 10, 15, 30, 60}
+	options := make([]string, len(intervals))
+	for i, v := range intervals {
+		options[i] = strconv.Itoa(v) + " 秒"
+	}
+	options[0] = "自动（4 / 10 / 15 秒）"
+	value := strconv.Itoa(p.Interval) + " 秒"
+	if p.adaptiveMonitor() {
+		value = options[0]
+	}
+	a.selectBox(rect{x + w + 16, y, w, 56}, "interval", "监控间隔", value, options, func(i int) { p.Interval = intervals[i]; p.FixedInterval = i != 0 })
 	y += 70
 	a.check("disable-monitor", rect{x, y, w, 25}, "关闭 Linux 系统监控", &p.NoMonitor)
 	a.check("show-line-numbers", rect{x + w + 16, y, w, 25}, "显示终端行号", &p.LineNumbers)
 	y += 35
 	a.check("manual-copy", rect{x, y, r.w, 25}, "拖选时保留原剪贴板，双击和三击仍自动复制", &p.ManualCopy)
 	y += 36
+	idle := "永不自动断开"
+	if p.IdleMinutes > 0 {
+		idle = strconv.Itoa(p.IdleMinutes) + " 分钟无输入后断开"
+	}
+	c.text(rect{x, y, 113, 34}, "全局会话超时", 13, bold, textColor, left)
+	a.button("idle-settings", rect{x + 120, y, r.w - 120, 34}, idle+"…", "Clock3", false, a.idleDialog)
+	y += 52
 	c.box(rect{x, y, r.w, 70}, pale, pale, 5)
 	for i, line := range []string{
-		"只在内存中保留当前数据和最近 30 个网络采样点。",
+		"仅在内存中保留当前数据和最近 30 个网络、磁盘 I/O 采样点。",
 		"隐藏监控栏、最小化或收进托盘后暂停采样，文件传输仍会继续。",
-		"滚动行数越少，持续输出时的内存占用越低。",
+		"自动间隔会在采样变慢、设备或进程较多时延长，负载下降后恢复。",
 	} {
 		c.text(rect{x + 10, y + 5 + i*20, r.w - 20, 20}, line, 12, normal, label, left)
 	}

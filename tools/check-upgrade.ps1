@@ -12,6 +12,9 @@ $cases = [ordered]@{
     '1.3.0' = 'f926747ced8f4c1b3c9ddf559ff9d02d246160b1'
     '1.3.1' = '4186a80a81f94087ab9a5301d6a7a75519d3fe7c'
     '1.3.2' = 'd43d3f7df50085377266d9cd9d8bb17769d7f4ec'
+    '1.4.0' = 'b870a30dbaa84667e9f71cdcf4aff9f3b06d468b'
+    '1.4.1' = '95e4328b90ffff666169bd3b32457e3e4202cfeb'
+    '1.4.2' = '67e0e71b81a3016d23c405d27278323a2b4f37a9'
 }
 $oldCases,$oldOutput,$oldWorkspace = $env:HSHELL_LEGACY_CASES,$env:HSHELL_LEGACY_OUTPUT,$env:HSHELL_LEGACY_WORKSPACE
 if ($SourceRoot) { $SourceRoot=(Resolve-Path -LiteralPath $SourceRoot).Path }

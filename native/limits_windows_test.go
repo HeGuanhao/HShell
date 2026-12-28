@@ -22,13 +22,13 @@ func TestIdlePreferences(t *testing.T) {
 		t.Fatal("missing defaults for legacy settings", err)
 	}
 	p := defaultPrefs()
-	for _, n := range append([]int{-10, 999999}, idleMinutes...) {
+	for _, n := range append([]int{-10, 999999, 37, 1440, maxIdleMinutes, maxIdleMinutes + 1}, idleMinutes...) {
 		p.IdleMinutes = n
 		if err := profiles.WriteConfig(config, p); err != nil {
 			t.Fatal(err)
 		}
 		want := n
-		if want < 0 || want > 240 {
+		if want < 0 || want > maxIdleMinutes {
 			want = 30
 		}
 		if got, err := readPrefs(root); err != nil || got.IdleMinutes != want {
@@ -39,11 +39,14 @@ func TestIdlePreferences(t *testing.T) {
 
 func TestIdleSessionMenu(t *testing.T) {
 	z := newStudio(t)
-	options := limitOptions(cmdIdle)
+	options := submenuOptions(cmdIdle)
 	if len(options) < 3 {
 		t.Fatal("missing choices")
 	}
 	for _, opt := range options {
+		if opt.id == cmdIdleCustom {
+			continue
+		}
 		win.SendMessage(z.hwnd, win.WM_COMMAND, uintptr(opt.id), 0)
 		if !z.checked(opt.id) {
 			t.Fatal(opt.title)
@@ -59,7 +62,7 @@ func TestIdleSessionMenu(t *testing.T) {
 	if !strings.Contains(tab.msg, "HS3017") || !strings.Contains(tab.msg, "空闲") {
 		t.Fatal(tab.msg)
 	}
-	z.command(options[len(options)-1].id)
+	z.command(cmdIdleBase + len(idleMinutes) - 1)
 	z.reconnect(tab, false)
 	z.wait("reconnect after idle", func() bool { return z.active.online() && z.active != tab })
 }
@@ -126,7 +129,7 @@ func TestTransferLimitPreferences(t *testing.T) {
 
 func TestTransferLimitsAndEstimate(t *testing.T) {
 	z := newStudio(t)
-	options := limitOptions(cmdParallel)
+	options := submenuOptions(cmdParallel)
 	if z.prefs.TransferLimit != 10 || len(options) != 20 || !z.checked(options[9].id) {
 		t.Fatal("default limit or number of choices")
 	}

@@ -21,6 +21,20 @@ func TestSoak(t *testing.T) {
 	z := newStudio(t)
 	z.loadTestAppearance()
 	_, tab := z.launch()
+	// Long soak tests exercise the user's "never" preference. The default
+	// 30-minute deadline has its own wall-clock test.
+	if seconds >= 30*60 {
+		z.command(cmdIdleBase + len(idleMinutes) - 1)
+	}
+	floating := os.Getenv("HSHELL_TEST_FLOATING") == "1"
+	if floating {
+		z.command(cmdFloatMonitor)
+		z.command(cmdFloatFiles)
+		z.render()
+		if z.floatFiles == nil || z.floatMonitor == nil {
+			t.Fatal("missing floating panels")
+		}
+	}
 	z.queueSample(1)
 	check := uint32(min(60000, seconds*1000/4))
 	const checkpoint = 901
@@ -53,8 +67,11 @@ func TestSoak(t *testing.T) {
 			if fp.gdi > base.gdi+6 || fp.handles > base.handles+30 || fp.goroutines > base.goroutines+12 || fp.heap > base.heap+14 {
 				t.Fatalf("unexpected resource growth: %s", fp)
 			}
-			if !tab.online() || tab.stats == nil || len(tab.traffic) > 30 || z.remote.Count() != 1 {
+			if !tab.online() || tab.stats == nil || len(tab.traffic) > monitorPoints || len(tab.diskTraffic) > monitorPoints || z.remote.Count() != 1 {
 				t.Fatalf("session lost: %s %s", tab.msg, tab.sampleError)
+			}
+			if floating && (z.floatMonitor == nil || z.floatFiles == nil || (z.floatMonitor.c.dc == 0) != hidden || (z.floatFiles.c.dc == 0) != hidden) {
+				t.Fatal("incorrect floating surface lifecycle")
 			}
 			if elapsed >= time.Duration(seconds)*time.Second {
 				if samples < 2 {

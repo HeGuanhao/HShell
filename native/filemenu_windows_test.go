@@ -115,6 +115,21 @@ func TestFileMenuAndOrdering(t *testing.T) {
 	}
 	z.set("filter", "")
 	expect("app-10.log", "App-1.log", "app-2.log")
+	z.click("sort修改时间", false)
+	if tab.fileSort != serverOrder || tab.fileDesc || !slices.Equal(z.files.shown, []int{0, 1, 2, 3}) || z.files.selected != "app-2.log" {
+		t.Fatal("third click did not restore the original server order", z.files.shown)
+	}
+	z.click("sort文件名", false)
+	expect("App-1.log", "app-2.log", "app-10.log")
+	z.set("filter", "app")
+	for _, opt := range z.sortChoices() {
+		if strings.HasPrefix(opt.title, "取消排序") {
+			opt.do()
+		}
+	}
+	if !slices.Equal(z.files.shown, []int{0, 1, 3}) || tab.fileSort != serverOrder {
+		t.Fatal("filter should survive resetting the sort", z.files.shown)
+	}
 }
 
 func TestRemoteDocumentAndFileDialogs(t *testing.T) {

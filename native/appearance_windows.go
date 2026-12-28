@@ -8,6 +8,7 @@ type appearance struct {
 	Font, Theme                      int
 	Face, Weight, CJKWeight, Spacing int
 	CommandColors, StatusColors      bool
+	DarkPanels                       bool
 }
 
 func defaultAppearance() appearance { return appearance{Font: 15} }
@@ -41,7 +42,7 @@ func (p *appearance) comfortable() {
 }
 
 func (a *desktop) appearanceDialog(comfort bool) {
-	d := &popup{kind: "appearance", title: "终端外观", icon: "Monitor", prefs: a.prefs}
+	d := &popup{kind: "appearance", title: "终端与面板外观", icon: "Monitor", prefs: a.prefs}
 	if parent := a.modal; parent != nil && parent.kind == "settings" {
 		d.parent = parent
 		d.prefs = parent.prefs
@@ -107,14 +108,14 @@ func (a *desktop) drawAppearance(r rect) {
 	a.selectBox(rect{x, y, col, 56}, "appearance-size", "字号", sizes[p.Font-11], sizes[:], func(i int) { p.Font = i + 11 })
 	x += col + 12
 	a.selectBox(rect{x, y, col, 56}, "appearance-spacing", "行距", space[p.Spacing], space, func(i int) { p.Spacing = i })
-	x, y = r.x, y+66
-	c.text(rect{x, y, 100, 20}, "背景配色", 12, normal, label, left)
-	c.text(rect{x + 102, y, r.w - 102, 20}, "新增字体仅在 HShell 内使用，中文沿用系统字体", 12, normal, label, right)
-	y += 25
+	x, y = r.x, y+62
+	cell := (r.w + 12) / 4
+	c.text(rect{x, y, 100, 20}, "终端配色", 12, normal, label, left)
+	c.text(rect{x + cell*3, y, cell - 12, 20}, "监控与文件面板", 12, normal, label, left)
+	y += 23
 	for i, theme := range schemes {
 		id := "scheme-" + strconv.Itoa(i)
-		cell := (r.w + 12) / 4
-		box := rect{x + cell*(i%4), y + (i/4)*48, cell - 12, 38}
+		box := rect{x + cell*(i%3), y + (i/3)*41, cell - 12, 32}
 		if i == p.Theme || a.hot == id {
 			outline := ink(0x99c3fa)
 			if i == p.Theme {
@@ -131,15 +132,40 @@ func (a *desktop) drawAppearance(r rect) {
 		c.text(rect{box.x + 12, box.y, 70, box.h}, theme.name, 13, bold, theme.fg, left)
 		colors := theme.tints
 		for j, role := range [...]paintRole{executable, good, warning, failure} {
-			c.dot(box.right()-79+j*12, box.y+19, 4, colors[role])
+			c.dot(box.right()-79+j*12, box.y+16, 4, colors[role])
 		}
 		if i == p.Theme {
-			c.dot(box.right()-17, box.y+19, 9, blue)
-			c.symbol(rect{box.right() - 24, box.y + 12, 14, 14}, "Check", white)
+			c.dot(box.right()-17, box.y+16, 9, blue)
+			c.symbol(rect{box.right() - 24, box.y + 9, 14, 14}, "Check", white)
 		}
 		a.area(id, box, theme.name, func() { p.Theme = i; a.invalidate() })
 	}
-	y += 98
+	for i, ui := range [...]*panelPalette{&lightPanels, &darkPanels} {
+		dark := i == 1
+		id, name := "panels-light", "浅色"
+		if dark {
+			id, name = "panels-dark", "深色"
+		}
+		box := rect{x + cell*3, y + i*61, cell - 12, 53}
+		if p.DarkPanels == dark || a.hot == id {
+			edge := ink(0x99c3fa)
+			if p.DarkPanels == dark {
+				edge = blue
+			}
+			c.box(box.grow(3), edge, edge, 8)
+			c.box(box.grow(1), white, white, 6)
+		}
+		c.box(box, ui.rail, ui.border, 6)
+		c.symbol(rect{box.x + 12, box.y + 10, 15, 15}, "Activity", ui.blue)
+		c.symbol(rect{box.x + 12, box.y + 29, 15, 15}, "Folder", ui.amber)
+		c.text(rect{box.x + 38, box.y, 58, 53}, name, 13, bold, ui.text, left)
+		if p.DarkPanels == dark {
+			c.dot(box.right()-17, box.y+26, 9, blue)
+			c.symbol(rect{box.right() - 24, box.y + 19, 14, 14}, "Check", white)
+		}
+		a.area(id, box, name+"监控与文件面板", func() { p.DarkPanels = dark; a.invalidate() })
+	}
+	y += 121
 	a.check("appearance-commands", rect{x, y, 154, 26}, "命令与参数着色", &p.CommandColors)
 	a.check("appearance-status", rect{x + 157, y, 153, 26}, "日志状态着色", &p.StatusColors)
 	note := "仅在本地显示，保留远端 ANSI 颜色"
@@ -149,8 +175,8 @@ func (a *desktop) drawAppearance(r rect) {
 		fg = red
 	}
 	c.text(rect{x + 310, y, r.w - 310, 26}, note, 12, normal, fg, right)
-	y += 34
-	preview := rect{x, y, r.w, r.bottom() - y - 11}
+	y += 30
+	preview := rect{x, y, r.w, r.bottom() - y - 8}
 	a.appearancePreview(preview, p)
 }
 
@@ -169,8 +195,9 @@ func (a *desktop) appearancePreview(box rect, p *appearance) {
 	// The regular terminal reserves 44 px for its command bar. Clip to the
 	// preview instead, using the exact same GDI runs, grid and coloring.
 	clip := c.clip(box.pad(2, 2))
-	content.y = box.y + max(4, (box.h-4*h)/2) - 10
-	content.h = 4*h + 56
+	rows := clamp((box.h-6)/h, 1, 4)
+	content.y = box.y + max(3, (box.h-rows*h)/2) - 10
+	content.h = rows*h + 56
 	a.drawGrid(d.demo, theme, content, *p, &c.sample, 0)
 	c.restore(clip)
 }

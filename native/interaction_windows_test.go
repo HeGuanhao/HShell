@@ -217,12 +217,22 @@ func TestLiveTerminalSearch(t *testing.T) {
 	if s.visible != 0 {
 		t.Fatal("exact search treated as fuzzy")
 	}
-	z.click("fuzzy", false)
-	z.render()
-	if !s.fuzzy || s.visible != 1 || s.marks[s.width] != 1 || s.marks[s.width+1] != 0 {
-		t.Fatal("fuzzy matching should only highlight matched letters")
+	for _, area := range z.areas {
+		if area.id == "fuzzy" {
+			t.Fatal("obsolete search mode is still interactive")
+		}
 	}
-	z.click("fuzzy", false)
+	z.feed(tab, []byte("\r\ninput output IO io"))
+	z.set("query", "io")
+	z.render()
+	if s.visible != 2 {
+		t.Fatal("io should match only adjacent letters, regardless of case", s.visible)
+	}
+	z.find(1)
+	z.render()
+	if s.total != 2 || s.current.to.X != s.current.from.X+1 {
+		t.Fatal("full history and viewport matching disagree", s.total, s.current)
+	}
 	z.set("query", "historic-id")
 	z.render()
 	if s.visible != 0 || tab.term.ScrollOffset() != 0 {
@@ -258,7 +268,7 @@ func TestSearchAcrossSoftWrap(t *testing.T) {
 	tab := newSession(blank(), 10, 5, 100)
 	defer tab.close()
 	tab.term.Write([]byte("12345678abCD\r\nab\r\ncd"))
-	tab.search.set("ABcd", false)
+	tab.search.set("ABcd")
 	m := tab.visibleMatches(tab.term.PaintView(), nil)
 	if len(m) != 50 || m[8] != 1 || m[9] != 1 || m[10] != 1 || m[11] != 1 || tab.search.visible != 1 {
 		t.Fatalf("soft wraps vs hard breaks: %v", m)
@@ -281,7 +291,7 @@ func TestNativeApplicationMenu(t *testing.T) {
 			if v.id == 0 {
 				continue
 			}
-			if options := limitOptions(v.id); len(options) > 0 {
+			if options := submenuOptions(v.id); len(options) > 0 {
 				child := win.GetSubMenu(sub, int32(j))
 				if child == 0 || win.GetMenuItemCount(child) != int32(len(options)) {
 					t.Fatal("missing choices", v.title)
@@ -351,7 +361,7 @@ type pendingDouble struct{ closed, installed bool }
 
 func (p *pendingDouble) Close()          { p.closed = true }
 func (p *pendingDouble) Install() error  { p.installed = true; return nil }
-func (p *pendingDouble) Version() string { return "1.5.0" }
+func (p *pendingDouble) Version() string { return "1.6.0" }
 
 func TestStartupVersion(t *testing.T) {
 	z := newStudio(t)
@@ -362,7 +372,7 @@ func TestStartupVersion(t *testing.T) {
 	for len(changes) < 10 {
 		changes = append(changes, "新增｜测试日志分页")
 	}
-	sample := &update.Manifest{Version: "1.5.0", Changes: changes, Size: 7696384}
+	sample := &update.Manifest{Version: "1.6.0", Changes: changes, Size: 7696384}
 	z.updates.lookup = func(ctx context.Context, ver string) (*update.Manifest, error) {
 		if ver != version || ctx.Err() != nil {
 			return nil, update.ErrNetwork
@@ -554,7 +564,7 @@ func TestCloseDuringUpdateCheck(t *testing.T) {
 	z.updates.lookup = func(ctx context.Context, current string) (*update.Manifest, error) {
 		select {
 		case <-result:
-			return &update.Manifest{Version: "1.5.0", Size: 1024, Changes: releaseEntries[0].Changes}, nil
+			return &update.Manifest{Version: "1.6.0", Size: 1024, Changes: releaseEntries[0].Changes}, nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}

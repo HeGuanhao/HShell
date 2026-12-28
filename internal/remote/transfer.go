@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 )
 
 type Transfer struct {
+	Folder         bool      `json:"folder,omitempty"`
 	BytesPerSecond int64     `json:"-"`
 	Code           diag.Code `json:"code,omitempty"`
 	source         Entry
@@ -43,14 +45,15 @@ func (j *job) overlaps(paths []string) bool {
 
 type job struct {
 	Transfer
-	sampleTime   time.Time
-	sampleOffset int64
-	s            *session
-	ctx          context.Context
-	last         time.Time
-	cancel       context.CancelCauseFunc
-	record       *checkpoint
-	discard      bool
+	sampleTime      time.Time
+	sampleOffset    int64
+	s               *session
+	ctx             context.Context
+	last            time.Time
+	cancel          context.CancelCauseFunc
+	record          *checkpoint
+	discard         bool
+	folderRemainder string
 }
 
 func (m *Manager) Upload(id, dir, local string) error {
@@ -60,6 +63,11 @@ func (m *Manager) Upload(id, dir, local string) error {
 	name := filepath.Base(local)
 	if !validName(name) || !filepath.IsAbs(local) {
 		return diag.New(diag.FilePath, "请选择有效的本地文件")
+	}
+	// Picker batches run off the UI thread. Keep missing-file errors in the
+	// normal queue (the source may not be accessible until a worker runs).
+	if info, err := os.Lstat(filepath.Clean(local)); err == nil && info.IsDir() {
+		return m.UploadFolder(id, dir, local)
 	}
 	return m.enqueue(id, Transfer{Direction: "upload", Name: name, Remote: path.Join(dir, name), Local: local})
 }
@@ -114,6 +122,7 @@ func (m *Manager) Download(id, remote, local string) error {
 const (
 	MaxFileBatch             = 256
 	maxTransferQueue         = 384
+	maxFolderTransfers       = 2 // directory plans are larger than ordinary file jobs
 	DefaultParallelTransfers = 10
 	MaxParallelTransfers     = 20
 )
@@ -125,13 +134,13 @@ var (
 )
 
 type transferPool struct {
-	mu      sync.Mutex
-	all     map[string]*job
-	order   []*session
-	waiting map[*session][]*job
-	workers int
-	limit   int
-	changes map[*session][]string
+	mu                                  sync.Mutex
+	all                                 map[string]*job
+	order                               []*session
+	waiting                             map[*session][]*job
+	workers, activeFolders, folderCount int
+	limit                               int
+	changes                             map[*session][]string
 }
 
 func (m *Manager) enqueue(id string, t Transfer) error {
@@ -153,7 +162,7 @@ func (m *Manager) Discard(id string, t Transfer) error {
 }
 
 func (t Transfer) CanResume() bool {
-	return t.Direction != "archive" && (t.State == "paused" || t.State == "failed" || t.State == "unknown")
+	return !t.Folder && t.Direction != "archive" && (t.State == "paused" || t.State == "failed" || t.State == "unknown")
 }
 
 func (m *Manager) Matches(id string, t Transfer) bool {
@@ -216,7 +225,8 @@ func (m *Manager) SetTransferLimit(n int) {
 }
 func (m *Manager) startWorkersLocked() {
 	q := &m.queue
-	for len(q.order) > 0 && q.workers < min(q.limit, len(q.all)) {
+	available := len(q.all) - max(0, q.folderCount-maxFolderTransfers)
+	for len(q.order) > 0 && q.workers < min(q.limit, available) {
 		q.workers++
 		go m.worker()
 	}
@@ -251,7 +261,8 @@ func (m *Manager) reserveJob(j *job) error {
 		if other.s == s {
 			inTab++
 		}
-		if j.Direction != "upload" && other.Direction != "upload" && sameLocal(j.Local, other.Local) ||
+		if (j.Folder || other.Folder) && folderConflict(j, other) ||
+			j.Direction != "upload" && other.Direction != "upload" && sameLocal(j.Local, other.Local) ||
 			j.Direction == "upload" && other.Direction == "upload" && j.owner.sameLogin(other.owner) && j.Remote == other.Remote {
 			return diag.New(diag.Busy, "同一目标已有传输任务")
 		}
@@ -260,6 +271,9 @@ func (m *Manager) reserveJob(j *job) error {
 		return diag.New(diag.Limit, "当前标签的传输队列已满，请稍后再试")
 	}
 	q.all[j.ID] = j
+	if j.Folder {
+		q.folderCount++
+	}
 	m.wg.Add(1)
 	return nil
 }
@@ -273,18 +287,39 @@ func (q *transferPool) take() *job {
 		q.workers--
 		return nil
 	}
-	s := q.order[0]
-	q.order = slices.Delete(q.order, 0, 1)
-	jobs := q.waiting[s]
-	j := jobs[0]
-	jobs[0] = nil
-	if len(jobs) > 1 {
-		q.waiting[s] = jobs[1:]
-		q.order = append(q.order, s)
-	} else {
-		delete(q.waiting, s)
+	// Two trees can keep their bounded traversal lists resident. Let later
+	// single files pass a tree waiting for a slot; keep rotating tabs.
+	for range len(q.order) {
+		s := q.order[0]
+		q.order = slices.Delete(q.order, 0, 1)
+		jobs := q.waiting[s]
+		idx := 0
+		if q.activeFolders >= maxFolderTransfers {
+			idx = slices.IndexFunc(jobs, func(j *job) bool { return !j.Folder })
+			if idx < 0 {
+				q.order = append(q.order, s)
+				continue
+			}
+		}
+		j := jobs[idx]
+		if j.Folder {
+			q.activeFolders++
+		}
+		if len(jobs) > 1 {
+			if idx == 0 {
+				jobs[0] = nil
+				q.waiting[s] = jobs[1:]
+			} else {
+				q.waiting[s] = slices.Delete(jobs, idx, idx+1)
+			}
+			q.order = append(q.order, s)
+		} else {
+			delete(q.waiting, s)
+		}
+		return j
 	}
-	return j
+	q.workers--
+	return nil
 }
 
 func (m *Manager) worker() {
@@ -299,6 +334,11 @@ func (m *Manager) worker() {
 			link.close()
 		}
 		j.execute(&link)
+		if j.Folder {
+			m.queue.mu.Lock()
+			m.queue.activeFolders--
+			m.queue.mu.Unlock()
+		}
 	}
 }
 
@@ -309,7 +349,7 @@ func (m *Manager) interrupt(id, jobID string, cause error) {
 	q := &m.queue
 	q.mu.Lock()
 	j := q.all[jobID]
-	if j == nil || j.s.id != id || j.discard || cause == errPause && j.Direction == "archive" {
+	if j == nil || j.s.id != id || j.discard || cause == errPause && (j.Direction == "archive" || j.Folder) {
 		q.mu.Unlock()
 		return
 	}
@@ -376,7 +416,9 @@ func (j *job) execute(link *transferLink) {
 		if err != nil {
 			return
 		}
-		if j.Direction == "archive" {
+		if j.Folder {
+			err = j.copyFolder(fc.Client)
+		} else if j.Direction == "archive" {
 			err = j.archive(fc.Client)
 		} else {
 			err = j.copyFile(fc.Client)
@@ -415,8 +457,14 @@ func (j *job) finish(err error) {
 	default:
 		j.State, j.Message, j.Code = "failed", friendly(err), diag.Of(err, diag.Transfer)
 	}
+	if j.folderRemainder != "" {
+		j.Message += " · 请核对临时目录 " + j.folderRemainder
+	}
 	m.queue.mu.Lock()
 	delete(m.queue.all, j.ID)
+	if j.Folder {
+		m.queue.folderCount--
+	}
 	m.queue.mu.Unlock()
 	s.send("transfer", j.Transfer)
 }

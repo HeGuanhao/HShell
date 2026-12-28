@@ -334,7 +334,8 @@ func TestFilesAndMonitoring(t *testing.T) {
 	// Rate assertions below require a non-zero measurement window.
 	time.Sleep(20 * time.Millisecond)
 	stats, err := f.m.Sample("tab")
-	if err != nil || stats.CPU != 25 || len(stats.Volumes) != 2 || stats.Memory != 8<<30 || stats.TX <= 0 {
+	if err != nil || stats.CPU != 25 || len(stats.Volumes) != 2 || stats.Memory != 8<<30 || stats.TX <= 0 ||
+		!stats.DiskIO.Ready || stats.DiskIO.Read <= 0 || stats.DiskIO.Write <= 0 || stats.DiskIO.IOPS <= 0 {
 		t.Fatal(err, stats)
 	}
 	l, err := f.m.List("tab", "")

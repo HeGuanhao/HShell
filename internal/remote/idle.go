@@ -63,7 +63,7 @@ func (s *session) armIdleLocked(d time.Duration) {
 			s.armIdleLocked(remaining)
 			return
 		}
-		s.cancel(diag.New(diag.Idle, "会话已因长时间无输入自动断开，可重连或在“会话”菜单调整空闲时间"))
+		s.cancel(diag.New(diag.Idle, "会话因空闲超时已断开，可重连或在“连接”菜单调整全局会话超时"))
 	})
 	i.timer = timer
 }

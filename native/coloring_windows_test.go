@@ -145,7 +145,7 @@ func TestVisibleMarksFollowHeldWideWrap(t *testing.T) {
 	defer tab.close()
 	var a desktop
 	tab.finding = true
-	tab.search.set("ab中文", false)
+	tab.search.set("ab中文")
 	if err := tab.setKeywords("ab中文"); err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +259,7 @@ func TestLocalColorPrecedence(t *testing.T) {
 	}
 	tab.keywords = nil
 	tab.finding = true
-	tab.search.set("ERROR", false)
+	tab.search.set("ERROR")
 	if !bytes.Equal(capture(false), capture(true)) {
 		t.Fatal("search lost priority")
 	}

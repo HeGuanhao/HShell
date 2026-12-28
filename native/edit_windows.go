@@ -117,14 +117,21 @@ func dispatchEdit(hwnd win.HWND, msg uint32, w, l, id, ref uintptr) uintptr {
 		if key == "quick" {
 			size = 14
 		}
-		previous := win.SelectObject(dc, win.HGDIOBJ(a.c.font(size, normal)))
+		c := &a.c
+		if p := a.floatFiles; p != nil && a.renderingPanel != p && (key == "path" || key == "filter") {
+			c = &p.c
+		}
+		previous := win.SelectObject(dc, win.HGDIOBJ(c.font(size, normal)))
 		oldMode := win.SetBkMode(dc, win.TRANSPARENT)
 		shade := ink(0x96abc5)
-		if f.bg == white || (key == "command" || key == "query") && schemes[a.prefs.Theme].light {
+		if f.bg == white {
 			shade = 0x788da7
 		}
+		if key == "command" || key == "query" {
+			shade = schemes[a.prefs.Theme].sub
+		}
 		old := win.SetTextColor(dc, bgr(shade))
-		bounds.Left += a.c.px(2)
+		bounds.Left += c.px(2)
 		win.DrawTextEx(dc, wide(f.cue), -1, &bounds, win.DT_SINGLELINE|win.DT_VCENTER|win.DT_END_ELLIPSIS|win.DT_NOPREFIX, nil)
 		win.SetTextColor(dc, old)
 		win.SetBkMode(dc, oldMode)

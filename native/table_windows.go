@@ -100,11 +100,12 @@ func compareNames(a, b string) int {
 }
 
 func (a *desktop) drawTable(r rect) {
+	ui := a.panelColors()
 	c, f := &a.c, &a.files
 	level := c.clip(r)
 	defer c.restore(level)
-	c.fill(rect{r.x, r.y, r.w, 28}, panel)
-	c.fill(rect{r.x, r.y + 27, r.w, 1}, border)
+	c.fill(rect{r.x, r.y, r.w, 28}, ui.panel)
+	c.fill(rect{r.x, r.y + 27, r.w, 1}, ui.border)
 	widths := []int{0, 93, 87, 156, 116, 115}
 	if r.w < 880 {
 		widths = []int{0, 73, 68, 132, 93, 0}
@@ -129,27 +130,30 @@ func (a *desktop) drawTable(r rect) {
 			continue
 		}
 		box := rect{x, r.y, w, 27}
-		tint := label
+		tint := ui.label
 		if i == f.sort {
-			tint = blue
-			c.fill(box, pale)
+			tint = ui.blue
+			c.fill(box, ui.pale)
 		}
 		c.text(box.pad(11, 0), name, 12, normal, tint, left)
-		c.fill(rect{box.right() - 1, r.y + 7, 1, 13}, border)
+		c.fill(rect{box.right() - 1, r.y + 7, 1, 13}, ui.border)
 		if i == f.sort {
 			icon := "ChevronUp"
 			if f.desc {
 				icon = "ChevronDown"
 			}
-			c.symbol(rect{x + c.measure(name, 12, normal) + 15, r.y + 7, 13, 13}, icon, blue)
+			c.symbol(rect{x + c.measure(name, 12, normal) + 15, r.y + 7, 13, 13}, icon, ui.blue)
 		}
 		if a.active.online() {
-			desc := f.sort == i && !f.desc
-			dir := "升序"
-			if desc {
-				dir = "降序"
+			column, desc, tip := i, false, "按"+name+"升序排列"
+			if f.sort == i {
+				if f.desc {
+					column, tip = serverOrder, "取消排序 · 恢复服务器返回顺序"
+				} else {
+					desc, tip = true, "按"+name+"降序排列"
+				}
 			}
-			a.area("sort"+name, box, "按"+name+dir+"排列", func() { a.sortFiles(i, desc) }).menu = func() { a.menu(a.sortChoices()...) }
+			a.area("sort"+name, box, tip, func() { a.sortFiles(column, desc) }).menu = func() { a.menu(a.sortChoices()...) }
 		}
 		x += w
 	}
@@ -174,7 +178,7 @@ func (a *desktop) drawTable(r rect) {
 		case a.value("filter") != "":
 			msg = "未找到匹配文件"
 		}
-		c.text(body.pad(10, 0), msg, 13, normal, dim, center)
+		c.text(body.pad(10, 0), msg, 13, normal, ui.dim, center)
 		return
 	}
 	count := max(1, body.h/29)
@@ -185,20 +189,20 @@ func (a *desktop) drawTable(r rect) {
 		row := rect{r.x, y, r.w, 29}
 		id := "entry-" + e.Name
 		if f.selected == e.Name || f.multi[i] {
-			c.fill(row, 0xe0eeff)
+			c.fill(row, ui.selected)
 		} else if a.hot == id {
-			c.fill(row, 0xf3f8ff)
+			c.fill(row, ui.hover)
 		}
-		c.fill(rect{r.x, y + 28, r.w, 1}, 0xf0f3f8)
+		c.fill(rect{r.x, y + 28, r.w, 1}, ui.line)
 		kind := fileType(e)
-		tint := dim
+		tint := ui.dim
 		size := pretty(e.Size)
 		if e.Kind == "dir" {
-			tint = amber
+			tint = ui.amber
 			size = "—"
 		}
 		c.symbol(rect{r.x + 11, y + 6, 17, 17}, fileSymbol(e), tint)
-		c.text(rect{r.x + 35, y, widths[0] - 40, 28}, e.Name, 12, normal, textColor, left)
+		c.text(rect{r.x + 35, y, widths[0] - 40, 28}, e.Name, 12, normal, ui.text, left)
 		x = r.x + widths[0]
 		for j, s := range []string{size, kind, when(e.Modified), e.Mode, e.Owner} {
 			w := widths[j+1]
@@ -209,7 +213,7 @@ func (a *desktop) drawTable(r rect) {
 			if j == 3 {
 				style = mono
 			}
-			c.text(rect{x + 10, y, w - 12, 28}, s, 12, style, label, left)
+			c.text(rect{x + 10, y, w - 12, 28}, s, 12, style, ui.label, left)
 			x += w
 		}
 		tip := e.Name + " · " + kind + " · " + e.Mode + " · " + e.Owner
@@ -237,7 +241,7 @@ func (a *desktop) drawTable(r rect) {
 			}
 		}
 	}
-	a.scrollMark(body, len(f.shown), count, f.scroll)
+	a.scrollMark(body, len(f.shown), count, f.scroll, ui.thumb)
 }
 func transferEstimate(j remote.Transfer) string {
 	if j.State != "running" || j.Step != "" || j.BytesPerSecond <= 0 || j.Total <= j.Completed {
@@ -258,6 +262,7 @@ func transferEstimate(j remote.Transfer) string {
 	return pretty(j.BytesPerSecond) + "/s · 约剩 " + eta
 }
 func (a *desktop) drawTransfers(r rect) {
+	ui := a.panelColors()
 	f, c := &a.files, &a.c
 	a.loc.transfers = r
 	level := c.clip(r)
@@ -275,8 +280,8 @@ func (a *desktop) drawTransfers(r rect) {
 	if running+queued > 0 {
 		title = fmt.Sprintf("传输中 %d　排队 %d　并发上限 %d", running, queued, a.prefs.TransferLimit)
 	}
-	c.text(rect{r.x + 15, r.y, r.w - 180, 35}, title, 12, normal, label, left)
-	a.link("clear-jobs", rect{r.right() - 131, r.y + 2, 127, 29}, "清除已结束", "Brush", label, func() {
+	c.text(rect{r.x + 15, r.y, r.w - 180, 35}, title, 12, normal, ui.label, left)
+	a.panelLink("clear-jobs", rect{r.right() - 131, r.y + 2, 127, 29}, "清除已结束", "Brush", ui.label, func() {
 		out := a.transfers[:0]
 		for _, j := range a.transfers {
 			if j.busy() || j.Persisted {
@@ -288,7 +293,7 @@ func (a *desktop) drawTransfers(r rect) {
 		a.invalidate()
 	})
 	if len(a.transfers) == 0 {
-		c.text(r, "暂无传输任务", 13, normal, dim, center)
+		c.text(r, "暂无传输任务", 13, normal, ui.dim, center)
 		return
 	}
 	body := rect{r.x, r.y + 35, r.w, r.h - 35}
@@ -298,26 +303,32 @@ func (a *desktop) drawTransfers(r rect) {
 		j := a.transfers[i]
 		y := body.y + (i-f.tasksScroll)*53
 		row := rect{r.x, y, r.w, 53}
-		c.fill(rect{r.x, y, r.w, 1}, faint)
-		icon, color := "ArrowDown", blue
+		c.fill(rect{r.x, y, r.w, 1}, ui.faint)
+		icon, color := "ArrowDown", ui.blue
 		if j.Direction == "upload" {
-			icon, color = "ArrowUp", green
+			icon, color = "ArrowUp", ui.green
 		}
 		if j.Direction == "archive" {
 			icon = "FileArchive"
 		}
+		if j.Folder {
+			icon = "FolderUp"
+			if j.Direction == "download" {
+				icon = "FolderDown"
+			}
+		}
 		c.symbol(rect{r.x + 15, y + 17, 18, 18}, icon, color)
 		w := r.w * 34 / 100
-		c.text(rect{r.x + 45, y + 3, w - 53, 23}, j.Name, 13, bold, textColor, left)
-		c.text(rect{r.x + 45, y + 26, w - 53, 21}, j.host+" · "+j.Remote, 11, normal, dim, left)
+		c.text(rect{r.x + 45, y + 3, w - 53, 23}, j.Name, 13, bold, ui.text, left)
+		c.text(rect{r.x + 45, y + 26, w - 53, 21}, j.host+" · "+j.Remote, 11, normal, ui.dim, left)
 		length := r.w * 23 / 100
 		amount := pretty(j.Completed) + " / " + pretty(j.Total)
 		if j.Direction == "archive" {
 			amount = "已打包 " + pretty(j.Completed)
 		}
-		c.text(rect{r.x + w, y + 5, length, 23}, amount, 12, normal, label, left)
+		c.text(rect{r.x + w, y + 5, length, 23}, amount, 12, normal, ui.label, left)
 		bar := rect{r.x + w, y + 33, length, 5}
-		c.fill(bar, faint)
+		c.fill(bar, ui.faint)
 		done := clamp(int(float64(j.Completed)*float64(length)/float64(max(1, j.Total))), 0, length)
 		var status string
 		switch j.State {
@@ -327,7 +338,7 @@ func (a *desktop) drawTransfers(r rect) {
 				status += " · " + j.Message
 			}
 			done = length
-			color = green
+			color = ui.green
 		case "running":
 			status = "传输中"
 			if j.Direction == "archive" {
@@ -340,27 +351,33 @@ func (a *desktop) drawTransfers(r rect) {
 			status = "排队中"
 		case "paused":
 			status = "已暂停"
-			color = label
+			color = ui.label
 		case "unknown":
 			status = "提交待核对"
-			color = red
+			color = ui.red
 		case "failed", "cleanup":
 			status = j.Message
-			color = red
+			color = ui.red
 		case "cancelled":
 			status = "已取消"
-			color = dim
+			if j.Folder && j.Message != "" {
+				status = j.Message
+			}
+			color = ui.dim
 		}
 		if j.Step != "" {
 			status = j.Step
 		}
 		c.fill(rect{bar.x, bar.y, done, bar.h}, color)
 		tip := status
+		if j.Folder {
+			tip += " · 文件夹任务不支持断点续传"
+		}
 		box := rect{bar.right() + 18, y, r.right() - bar.right() - 116, 52}
 		if estimate := transferEstimate(j.Transfer); estimate != "" {
 			tip += " · " + estimate
 			box.y, box.h = y+3, 23
-			c.text(rect{box.x, y + 26, box.w, 21}, estimate, 11, normal, label, left)
+			c.text(rect{box.x, y + 26, box.w, 21}, estimate, 11, normal, ui.label, left)
 		}
 		c.text(box, status, 12, normal, color, left)
 		if j.Message != "" && tip != j.Message {
@@ -369,17 +386,17 @@ func (a *desktop) drawTransfers(r rect) {
 		a.area("job-"+j.ID, row.cut(r), tip+" · "+j.Local+" ↔ "+j.Remote, nil)
 		action := rect{r.right() - 90, y + 12, 46, 28}
 		cancel := rect{r.right() - 41, y + 12, 28, 28}
-		if j.busy() && j.Step != "等待清理" && j.Step != "安全提交" {
-			if j.Direction != "archive" {
-				a.link("pause-"+j.ID, action, "暂停", "", blue, func() { go a.remote.Pause(j.tab, j.ID) })
+		if j.busy() && j.Step != "等待清理" && j.Step != "安全提交" && j.Step != "提交完整文件夹" {
+			if j.Direction != "archive" && !j.Folder {
+				a.panelLink("pause-"+j.ID, action, "暂停", "", ui.blue, func() { go a.remote.Pause(j.tab, j.ID) })
 			}
-			a.tool("cancel-"+j.ID, cancel, "X", "取消传输并清理断点", red, func() {
+			a.panelTool("cancel-"+j.ID, cancel, "X", "取消传输并清理断点", ui.red, func() {
 				if !j.Persisted || a.confirm("取消传输", "取消「"+j.Name+"」并清理断点？若想稍后继续，请选择暂停。") {
 					go a.remote.Cancel(j.tab, j.ID)
 				}
 			})
 		} else if j.State == "cleanup" && j.Persisted {
-			a.link("discard-"+j.ID, action, "清理", "", red, func() { a.retryTransfer(j, true) })
+			a.panelLink("discard-"+j.ID, action, "清理", "", ui.red, func() { a.retryTransfer(j, true) })
 		} else if j.CanResume() {
 			title := "继续"
 			if j.State == "failed" {
@@ -388,11 +405,11 @@ func (a *desktop) drawTransfers(r rect) {
 			if j.State == "unknown" {
 				title = "核验"
 			}
-			a.link("resume-"+j.ID, action, title, "", blue, func() { a.retryTransfer(j, false) })
+			a.panelLink("resume-"+j.ID, action, title, "", ui.blue, func() { a.retryTransfer(j, false) })
 			if j.Persisted {
-				a.tool("discard-"+j.ID, cancel, "Trash2", "取消并清理临时文件", red, func() { a.retryTransfer(j, true) })
+				a.panelTool("discard-"+j.ID, cancel, "Trash2", "取消并清理临时文件", ui.red, func() { a.retryTransfer(j, true) })
 			}
 		}
 	}
-	a.scrollMark(body, len(a.transfers), visible, f.tasksScroll)
+	a.scrollMark(body, len(a.transfers), visible, f.tasksScroll, ui.thumb)
 }

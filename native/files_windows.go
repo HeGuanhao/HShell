@@ -80,6 +80,9 @@ func (a *desktop) transfer(session string, next remote.Transfer) {
 				title = next.Message + " · "
 			}
 		}
+		if next.Folder && next.Message != "" {
+			title += next.Message + " · "
+		}
 		a.toast(title+next.Name, false)
 	case "failed", "unknown", "cleanup":
 		a.lastCode = next.Code
@@ -449,6 +452,9 @@ func filteredRows(ctx context.Context, entries []remote.Entry, shown []int, quer
 			found = i
 		}
 	}
+	if column == serverOrder {
+		return shown, found
+	}
 	// Sort the filtered indices, never the source snapshot or the tree cache.
 	keys := make([]string, 0)
 	if column == 2 {
@@ -490,9 +496,15 @@ func filteredRows(ctx context.Context, entries []remote.Entry, shown []int, quer
 	})
 	return shown, found
 }
+
+const serverOrder = -1
+
 func (a *desktop) sortFiles(column int, desc bool) {
-	if column < 0 || column >= len(fileColumns) {
+	if column < serverOrder || column >= len(fileColumns) {
 		return
+	}
+	if column == serverOrder {
+		desc = false
 	}
 	a.files.sort, a.files.desc = column, desc
 	if t := a.active; t != nil {
@@ -531,8 +543,48 @@ func (a *desktop) openFile(e remote.Entry) {
 	}
 	a.download(e)
 }
+func (a *desktop) uploadFolder() { a.pickFolder(true, remote.Entry{}, a.chooseFolder) }
+
+func (a *desktop) pickFolder(upload bool, e remote.Entry, pick func(string) string) {
+	t, f := a.active, &a.files
+	dir, request := f.list.Path, f.request
+	if !t.online() || dir == "" || f.loading || a.modal != nil || a.closing {
+		return
+	}
+	title := "选择要上传到 " + dir + " 的文件夹（跳过链接，不合并同名目录）"
+	if !upload {
+		if !e.SafeTarget(dir) || e.Kind != "dir" {
+			a.problem(diag.FilePath, "请选择有效的普通目录")
+			return
+		}
+		title = "选择「" + e.Name + "」的保存位置（跳过链接，不合并同名目录）"
+	}
+	local := pick(title)
+	if local == "" {
+		return
+	}
+	now, ok := a.currentFile()
+	if a.active != t || !t.online() || a.modal != nil || a.closing || f.loading || f.list.Path != dir || f.request != request ||
+		!upload && (!ok || now != e || f.filtering) {
+		a.problem(diag.Stale, "会话、目录或所选项目已变化，未提交传输")
+		return
+	}
+	go func() {
+		var err error
+		if upload {
+			err = a.remote.UploadFolder(t.id, dir, local)
+		} else {
+			err = a.remote.DownloadFolder(t.id, dir, e, local)
+		}
+		if err != nil {
+			a.post(func() { a.warn(err) })
+		}
+	}()
+}
+
 func (a *desktop) upload(files []string) {
 	t, dir := a.active, a.files.list.Path
+	request := a.files.request
 	if !t.online() || dir == "" || a.files.loading {
 		return
 	}
@@ -544,6 +596,10 @@ func (a *desktop) upload(files []string) {
 	}
 	if len(files) > remote.MaxFileBatch {
 		a.problem(diag.Limit, fmt.Sprintf("请分批上传，每批最多 %d 个文件", remote.MaxFileBatch))
+		return
+	}
+	if a.active != t || !t.online() || a.modal != nil || a.closing || a.files.loading || a.files.list.Path != dir || a.files.request != request {
+		a.problem(diag.Stale, "会话或目录已变化，未提交上传")
 		return
 	}
 	a.planUploads(t, dir, files, a.confirm)
@@ -631,7 +687,7 @@ func (a *desktop) submitBatch(count int, submit func(int) error) {
 	}
 	if first != nil {
 		a.post(func() {
-			a.problem(diag.Of(first, diag.Transfer), fmt.Sprintf("已提交 %d 个文件，%d 个未加入队列。%s", count-failed, failed, first))
+			a.problem(diag.Of(first, diag.Transfer), fmt.Sprintf("已提交 %d 项，%d 项未加入队列。%s", count-failed, failed, first))
 		})
 	}
 }
@@ -650,7 +706,11 @@ func suggestedName(p string) string {
 }
 func (a *desktop) download(e remote.Entry) {
 	t := a.active
-	if !t.online() || e.Kind == "special" || e.Kind == "dir" || e.Name == "" {
+	if e.Kind == "dir" {
+		a.pickFolder(false, e, a.chooseFolder)
+		return
+	}
+	if !t.online() || e.Kind == "special" || e.Name == "" {
 		return
 	}
 	remotePath := path.Join(a.files.list.Path, e.Name)
@@ -761,11 +821,15 @@ func (a *desktop) submitDelete(d *popup) {
 }
 
 func (a *desktop) drawFiles(r rect) {
+	ui := a.panelColors()
 	c, f, t := &a.c, &a.files, a.active
-	c.fill(r, white)
+	c.fill(r, ui.base)
 	y := r.y + 4
-	c.fill(rect{r.x, y, r.w, 32}, rail)
-	c.fill(rect{r.x, y + 32, r.w, 1}, border)
+	if a.floatFiles == nil {
+		a.area("drag-files", rect{r.x, y, r.w - 68, 32}, "拖出为独立文件窗口", nil)
+	}
+	c.fill(rect{r.x, y, r.w, 32}, ui.rail)
+	c.fill(rect{r.x, y + 32, r.w, 1}, ui.border)
 	for i, key := range []string{"文件", "传输列表"} {
 		icon, id := "FolderOpen", "file-tab"
 		if i > 0 {
@@ -774,17 +838,17 @@ func (a *desktop) drawFiles(r rect) {
 				key += " (" + strconv.Itoa(count) + ")"
 			}
 		}
-		tint := label
+		tint := ui.label
 		x, w := r.x+12, 65
 		if i == 1 {
 			x += 75
 			w = 119
 		}
 		if f.tasks == (i == 1) {
-			tint = blue
-			c.fill(rect{x, y + 31, min(w, c.measure(key, 13, normal)+36), 2}, blue)
+			tint = ui.blue
+			c.fill(rect{x, y + 31, min(w, c.measure(key, 13, normal)+36), 2}, ui.blue)
 		}
-		a.link(id, rect{x, y, w, 30}, key, icon, tint, func() {
+		a.panelLink(id, rect{x, y, w, 30}, key, icon, tint, func() {
 			f.tasks = i == 1
 			if a.prefs.Folded {
 				a.foldFiles()
@@ -796,7 +860,12 @@ func (a *desktop) drawFiles(r rect) {
 	if a.prefs.Folded {
 		arrow = "ChevronUp"
 	}
-	a.tool("fold", rect{r.right() - 36, y + 2, 28, 28}, arrow, "展开或收起文件区", label, a.foldFiles)
+	end := r.right() - 36
+	if a.floatFiles == nil {
+		a.panelTool("fold", rect{end, y + 2, 28, 28}, arrow, "展开或收起文件区", ui.label, a.foldFiles)
+		end -= 30
+	}
+	a.detachButton(false, rect{end, y + 2, 28, 28})
 	if a.prefs.Folded {
 		return
 	}
@@ -805,27 +874,27 @@ func (a *desktop) drawFiles(r rect) {
 		return
 	}
 	if t.online() {
-		q := rect{r.right() - 214, y + 4, 169, 24}
+		q := rect{end - 178, y + 4, 169, 24}
 		if room := q.x - r.x - 224; room >= 118 && len(f.multi) > 1 {
-			c.text(rect{r.x + 213, y, room, 31}, fmt.Sprintf("已选 %d 个文件 · Enter 下载 · Esc 取消", len(f.multi)), 12, normal, blue, left)
+			c.text(rect{r.x + 213, y, room, 31}, fmt.Sprintf("已选 %d 个文件 · Enter 下载 · Esc 取消", len(f.multi)), 12, normal, ui.blue, left)
 		}
-		c.box(q, white, border, 5)
-		c.symbol(rect{q.x + 7, q.y + 5, 14, 14}, "Search", dim)
-		a.field("filter", rect{q.x + 27, q.y + 3, q.w - 34, 18}, "", "筛选当前目录", textColor, white, normal, 12, false)
+		c.box(q, ui.base, ui.border, 5)
+		c.symbol(rect{q.x + 7, q.y + 5, 14, 14}, "Search", ui.dim)
+		a.field("filter", rect{q.x + 27, q.y + 3, q.w - 34, 18}, "", "筛选当前目录", ui.text, ui.base, normal, 12, false)
 	}
 	y += 33
-	c.fill(rect{r.x, y + 39, r.w, 1}, border)
+	c.fill(rect{r.x, y + 39, r.w, 1}, ui.border)
 	x := r.x + 9
 	usable := t.online() && f.list.Path != "" && !f.loading
 	fieldTool := func(id, icon, title string, enabled bool, fn func()) {
 		if !enabled {
 			fn = nil
 		}
-		tint := label
+		tint := ui.label
 		if id == "tree" && !a.prefs.NoTree || id == "hidden" && a.prefs.ShowHidden {
-			tint = blue
+			tint = ui.blue
 		}
-		a.tool(id, rect{x, y + 6, 27, 27}, icon, title, tint, fn)
+		a.panelTool(id, rect{x, y + 6, 27, 27}, icon, title, tint, fn)
 		x += 29
 	}
 	fieldTool("tree", "FolderTree", "显示或隐藏目录树", true, func() { a.prefs.NoTree = !a.prefs.NoTree; a.prefsChanged() })
@@ -842,7 +911,7 @@ func (a *desktop) drawFiles(r rect) {
 	fieldTool("up", "ArrowUp", "上级目录", usable && f.list.Path != "/", a.fileUp)
 	fieldTool("homeDir", "House", "主目录", t.online(), func() { a.loadFiles(".", "go") })
 	wideTools := r.w >= 800
-	pr := rect{x + 4, y + 6, r.right() - x - 333, 27}
+	pr := rect{x + 4, y + 6, r.right() - x - 362, 27}
 	if wideTools {
 		pr.w -= 58
 	}
@@ -850,34 +919,43 @@ func (a *desktop) drawFiles(r rect) {
 	if compact {
 		pr.w += 72
 	}
-	c.box(pr, white, border, 5)
+	c.box(pr, ui.base, ui.border, 5)
 	if t.online() && (f.editingPath || f.list.Path == "") {
-		a.field("path", pr.pad(9, 4), f.list.Path, "输入远程路径后按 Enter", label, white, normal, 12, false)
+		a.field("path", pr.pad(9, 4), f.list.Path, "输入远程路径后按 Enter", ui.label, ui.base, normal, 12, false)
 	} else if t.online() {
 		a.drawPath(pr, f.list.Path)
 	} else {
-		c.text(pr.pad(9, 0), "远程路径", 12, normal, hint, left)
+		c.text(pr.pad(9, 0), "远程路径", 12, normal, ui.hint, left)
 	}
 	x = pr.right() + 6
 	fieldTool("refresh", "RefreshCw", "刷新目录 · F5", t.online() && !f.loading, a.reloadFiles)
 	x += 5
-	c.fill(rect{x, y + 11, 1, 18}, border)
+	c.fill(rect{x, y + 11, 1, 18}, ui.border)
 	x += 7
 	selected, has := a.currentFile()
 	for i, icon := range []string{"Upload", "Download"} {
 		title := []string{"上传", "下载"}[i]
+		if i == 1 {
+			fieldTool("upload-folder", "FolderUp", "上传文件夹（含子目录及空文件夹）", usable, a.uploadFolder)
+			if has && selected.Kind == "dir" {
+				icon = "FolderDown"
+				if compact {
+					title = "下载文件夹"
+				}
+			}
+		}
 		var fn func()
 		if usable && i == 0 {
 			fn = func() { a.upload(nil) }
 		} else if usable && len(f.multi) > 1 {
 			fn = a.downloadGroup
-		} else if usable && has && selected.Kind != "dir" && selected.Kind != "special" {
+		} else if usable && has && selected.Kind != "special" {
 			fn = func() { a.download(selected) }
 		}
 		if compact {
 			fieldTool(icon, icon, title, fn != nil, fn)
 		} else {
-			a.link(icon, rect{x, y + 5, 61, 29}, title, icon, label, fn)
+			a.panelLink(icon, rect{x, y + 5, 61, 29}, title, icon, ui.label, fn)
 			x += 65
 		}
 	}
@@ -890,7 +968,7 @@ func (a *desktop) drawFiles(r rect) {
 	if _, ok := a.selectedTarget(); ok && !t.deleting {
 		remove = a.requestDeleteFile
 	}
-	a.tool("delete-file", rect{x, y + 6, 27, 27}, "Trash2", "永久删除所选文件或空目录 · Del · 仅一级目录需确认", red, remove)
+	a.panelTool("delete-file", rect{x, y + 6, 27, 27}, "Trash2", "永久删除所选文件或空目录 · Del · 仅一级目录需确认", ui.red, remove)
 	x += 29
 	eye := "EyeOff"
 	if a.prefs.ShowHidden {
@@ -926,25 +1004,26 @@ func (a *desktop) editPath() {
 	a.invalidate()
 }
 func (a *desktop) drawPath(r rect, dir string) {
+	ui := a.panelColors()
 	c := &a.c
 	a.area("change-path", r, "编辑远程路径 · Ctrl+L", a.editPath)
 	if a.hot == "change-path" {
-		c.symbol(rect{r.right() - 23, r.y + 6, 14, 14}, "SquarePen", dim)
+		c.symbol(rect{r.right() - 23, r.y + 6, 14, 14}, "SquarePen", ui.dim)
 	}
 	// Fit the leaf and as many parent folders as the available width allows.
 	type part struct {
-		dir, label string
-		width      int
+		dir, name string
+		width     int
 	}
 	var trail []part
 	room := r.w - 34
 	for p := dir; p != ""; p = path.Dir(p) {
-		label := path.Base(p)
-		width := c.measure(label, 12, normal) + 15
+		name := path.Base(p)
+		width := c.measure(name, 12, normal) + 15
 		if width > room && len(trail) > 0 {
 			break
 		}
-		trail = append(trail, part{p, label, min(width, room)})
+		trail = append(trail, part{p, name, min(width, room)})
 		room -= width + 14
 		if p == "/" || room < 22 {
 			break
@@ -955,20 +1034,20 @@ func (a *desktop) drawPath(r rect, dir string) {
 		comp := trail[i]
 		link := rect{x, r.y + 3, comp.width, r.h - 6}
 		id := "crumb" + comp.dir
-		tint := label
+		tint := ui.label
 		if i == 0 {
-			tint = textColor
+			tint = ui.text
 		} else {
 			if a.hot == id {
-				c.box(link, pale, pale, 3)
-				tint = blue
+				c.box(link, ui.pale, ui.pale, 3)
+				tint = ui.blue
 			}
 			a.area(id, link, comp.dir, func() { a.loadFiles(comp.dir, "go") })
 		}
-		c.text(link.pad(5, 0), comp.label, 12, normal, tint, center)
+		c.text(link.pad(5, 0), comp.name, 12, normal, tint, center)
 		x += link.w
 		if i > 0 {
-			c.symbol(rect{x, r.y + 7, 13, 13}, "ChevronRight", hint)
+			c.symbol(rect{x, r.y + 7, 13, 13}, "ChevronRight", ui.hint)
 			x += 14
 		}
 	}
@@ -1017,9 +1096,10 @@ func (f *fileView) treeRows(showHidden bool) []treeRow {
 }
 
 func (a *desktop) drawTree(r rect) {
+	ui := a.panelColors()
 	c, f := &a.c, &a.files
-	c.fill(r, rail)
-	c.fill(rect{r.right() - 1, r.y, 1, r.h}, border)
+	c.fill(r, ui.rail)
+	c.fill(rect{r.right() - 1, r.y, 1, r.h}, ui.border)
 	level := c.clip(r)
 	defer c.restore(level)
 	visible := max(1, r.h/27)
@@ -1033,7 +1113,7 @@ func (a *desktop) drawTree(r rect) {
 		id := "folder" + p
 		active := p == f.list.Path
 		if active || id == a.hot {
-			c.fill(node, pale)
+			c.fill(node, ui.pale)
 		}
 		x := r.x + 5 + min(row.depth*14, max(0, r.w-75))
 		if a.active.online() {
@@ -1042,24 +1122,24 @@ func (a *desktop) drawTree(r rect) {
 				if row.open {
 					arrow = "ChevronDown"
 				}
-				a.tool("expand"+p, rect{x - 2, y + 3, 21, 21}.cut(r), arrow, "展开或收起 "+p, dim, func() { a.expand(p) })
+				a.panelTool("expand"+p, rect{x - 2, y + 3, 21, 21}.cut(r), arrow, "展开或收起 "+p, ui.dim, func() { a.expand(p) })
 			}
 			a.area(id, rect{x + 18, y, max(1, r.right()-x-18), 27}.cut(r), p, func() { a.loadFiles(p, "go") })
 		}
-		icon, tint := "Folder", label
+		icon, tint := "Folder", ui.label
 		if active {
-			icon, tint = "FolderOpen", blue
+			icon, tint = "FolderOpen", ui.blue
 		}
-		c.symbol(rect{x + 18, y + 6, 16, 16}, icon, amber)
+		c.symbol(rect{x + 18, y + 6, 16, 16}, icon, ui.amber)
 		c.text(rect{x + 39, y, r.right() - x - 43, 27}, row.name, 12, normal, tint, left)
 	}
-	a.scrollMark(r, len(rows), visible, f.treeScroll)
+	a.scrollMark(r, len(rows), visible, f.treeScroll, ui.thumb)
 }
 
-func (a *desktop) scrollMark(r rect, count, visible, offset int) {
+func (a *desktop) scrollMark(r rect, count, visible, offset int, thumb ink) {
 	if count <= visible || r.h < 20 {
 		return
 	}
 	h := max(15, r.h*visible/count)
-	a.c.box(rect{r.right() - 5, r.y + (r.h-h)*offset/(count-visible), 4, h}, 0xb8c8db, 0xb8c8db, 2)
+	a.c.box(rect{r.right() - 5, r.y + (r.h-h)*offset/(count-visible), 4, h}, thumb, thumb, 2)
 }

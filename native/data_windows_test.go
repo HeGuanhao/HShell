@@ -44,7 +44,7 @@ func TestLegacyReleases(t *testing.T) {
 	if cases == "" {
 		t.Skip("run tools/check-upgrade.ps1 with the original profile writers")
 	}
-	for _, version := range []string{"1.0.0", "1.1.0", "1.1.1", "1.2.0", "1.2.1", "1.3.0", "1.3.1", "1.3.2"} {
+	for _, version := range []string{"1.0.0", "1.1.0", "1.1.1", "1.2.0", "1.2.1", "1.3.0", "1.3.1", "1.3.2", "1.4.0", "1.4.1", "1.4.2"} {
 		t.Run(version, func(t *testing.T) {
 			src := filepath.Join(cases, version)
 			prev := dataFiles(t, src)
@@ -74,7 +74,17 @@ func TestLegacyReleases(t *testing.T) {
 			if a.prefsError != nil || a.prefs.Font != 18 || a.prefs.Scrollback != 2000 || a.prefs.Interval != 10 {
 				t.Fatal("lost preferences", a.prefsError)
 			}
-			if strings.HasPrefix(version, "1.3.") {
+			idle := 30
+			switch version {
+			case "1.4.0":
+				idle = 0
+			case "1.4.1":
+				idle = 60
+			}
+			if a.prefs.IdleMinutes != idle || a.prefs.adaptiveMonitor() {
+				t.Fatal("changed legacy idle setting or custom monitoring interval")
+			}
+			if strings.HasPrefix(version, "1.3.") || strings.HasPrefix(version, "1.4.") {
 				lib, err := a.readLibrary()
 				if err != nil || len(lib.Spaces) != 1 || len(lib.Commands) != 1 || lib.Commands[0].Body != "pwd" || len(lib.Spaces[0].Profiles) != 1 || lib.Spaces[0].Profiles[0] != p.ID || k.JumpID != p.ID {
 					t.Fatal("jump host or workspace lost", err)
