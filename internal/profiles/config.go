@@ -11,7 +11,7 @@ import (
 	"github.com/HeGuanhao/HShell/internal/diag"
 )
 
-// Only the format version and an opaque user-bound Windows DPAPI blob are
+// Only the format version and an opaque platform-protected blob are
 // visible on disk. The encrypted prefix binds each blob to its file type.
 type envelope struct {
 	Version   int    `json:"version"`
@@ -48,7 +48,7 @@ func ReadConfig(file string, dst any) (legacy bool, err error) {
 		}
 		plain, e := unprotect(env.Protected)
 		if e != nil {
-			return false, diag.Errorf(diag.Decrypt, "无法用当前 Windows 账户解密配置，已保留原文件 %s", file)
+			return false, diag.Errorf(diag.Decrypt, "当前账户无法解密配置，已保留原文件 %s", file)
 		}
 		defer clear(plain)
 		data, ok := bytes.CutPrefix(plain, prefix(file))
@@ -75,7 +75,7 @@ func WriteConfig(file string, data any) error {
 	defer clear(plain)
 	blob, err := protect(plain)
 	if err != nil {
-		return diag.Errorf(diag.Protect, "Windows 无法加密配置: %w", err)
+		return diag.Errorf(diag.Protect, "无法加密配置: %w", err)
 	}
 	b, err := json.Marshal(envelope{Version: 2, Protected: blob})
 	if err != nil {

@@ -1,0 +1,42 @@
+window {
+  font-family: "Noto Sans CJK SC", "WenQuanYi Micro Hei", "Cantarell", sans-serif;
+  font-size: 14px;
+}
+window button, window entry, window combobox { min-height: 28px; }
+window button { padding: 2px 9px; border-radius: 6px; }
+window button.flat { padding: 2px 6px; }
+button.suggested-action {
+  background-image: none; background-color: #196de0; color: white;
+  border-color: #0e62d2; box-shadow: none; text-shadow: none;
+}
+button.suggested-action:hover { background-color: #105fc9; }
+button.suggested-action:disabled { background-color: #8599b3; }
+notebook > header { padding: 2px; }
+notebook > header tab { min-height: 31px; padding: 0 12px; }
+notebook > header tab button { padding: 0 2px; min-height: 20px; min-width: 22px; }
+.library, .monitor { background-color: mix(@theme_bg_color, @theme_base_color, 0.6); }
+.library button.flat:hover { background-color: alpha(#4193e6, 0.14); }
+.heading { font-weight: bold; font-size: 14px; }
+.muted, .status, .group { font-size: 13px; color: mix(@theme_fg_color, @theme_bg_color, 0.27); }
+.group { font-weight: bold; margin: 10px 7px 4px; }
+.online { color: #12ae87; }
+progressbar trough, progressbar progress { min-height: 6px; border: none; border-radius: 4px; }
+progressbar progress { background: #2884ef; }
+.home {
+  background-color: #f7fbff; background-image: url("coast.svg");
+  background-size: 100% 100%; background-position: center; background-repeat: no-repeat;
+}
+.home label { color: #173257; }
+.home label.muted { color: #506784; }
+.home button.suggested-action label { color: white; }
+.home button.recent { background: alpha(white,0.65); border: 1px solid alpha(#428bdf,0.14); box-shadow: none; text-shadow: none; }
+.home button.recent:hover { background: white; }
+.brand { font-size: 35px; font-weight: 800; letter-spacing: -1px; }
+.night .home { background-image: linear-gradient(to right, #142136, alpha(#132945,0.53)), url("coast.svg"); }
+.night .home label { color: #dfecff; }
+.night .home .recent { background: alpha(#12243a,0.6); }
+.night .home .recent:hover { background: #143e71; }
+.files treeview { font-size: 13px; }
+.files button.flat { padding: 1px 3px; min-width: 26px; }
+.files treeview.view { -GtkTreeView-vertical-separator: 7; }
+vte-terminal { padding: 10px; }

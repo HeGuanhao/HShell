@@ -1,0 +1,21 @@
+#!/usr/bin/python3 -I
+"""Start the installed or unpacked HShell Linux desktop."""
+from pathlib import Path
+import os
+import sys
+
+base = Path(__file__).resolve().parent
+if sys.argv[1:] == ["--version"]:
+    os.execl(base / "hshell-core", "hshell-core", "--version")
+if sys.argv[1:]:
+    sys.exit("用法  hshell [--version]")
+os.umask(0o077)
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(base))
+
+try:
+    from desktop import HShell
+except (ImportError, ValueError) as exc:
+    sys.exit(f"请安装 Python 3、PyGObject、GTK 3 与 VTE 2.91。\n{exc}")
+
+sys.exit(HShell().run(sys.argv))

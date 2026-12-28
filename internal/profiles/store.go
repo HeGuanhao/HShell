@@ -148,7 +148,7 @@ func Load(path string) (*Store, error) {
 
 // Older clients must never silently ignore a jump host and dial a target
 // directly. Keep the v1 schema for users who only store legacy login types.
-// The outer Windows DPAPI envelope is unchanged.
+// The outer encrypted envelope is unchanged.
 func bookVersion(rows []saved) int {
 	for _, p := range rows {
 		if p.JumpID != "" || p.Auth == "interactive" || p.Auth == "agent" {
@@ -239,7 +239,7 @@ func (s *Store) Save(in Draft) (Profile, error) {
 		row.Protected, err = protect(input)
 		clear(input)
 		if err != nil {
-			return Profile{}, diag.Errorf(diag.Protect, "Windows 无法加密凭据: %w", err)
+			return Profile{}, diag.Errorf(diag.Protect, "无法加密凭据: %w", err)
 		}
 	}
 	row.Remembered = len(row.Protected) > 0
@@ -308,7 +308,7 @@ func resolveCredential(row saved, secret string, allowPrompt bool) (Profile, str
 	if secret == "" && len(row.Protected) > 0 {
 		b, err := unprotect(row.Protected)
 		if err != nil {
-			return Profile{}, "", diag.New(diag.Decrypt, "无法用当前 Windows 账户解密，请编辑记录并重新输入密码或口令")
+			return Profile{}, "", diag.New(diag.Decrypt, "当前账户无法解密，请编辑记录并重新输入密码或口令")
 		}
 		secret = string(b)
 		clear(b)

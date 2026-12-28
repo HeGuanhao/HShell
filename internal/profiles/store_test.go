@@ -61,8 +61,8 @@ func TestBookRestartEditDelete(t *testing.T) {
 }
 
 func TestProtectedLogin(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows DPAPI")
+	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
+		t.Skip("requires a supported configuration backend")
 	}
 	b := newBook(t)
 	in := draft()

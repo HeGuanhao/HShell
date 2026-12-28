@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=HShell
+Name[zh_CN]=HShell 远程终端
+Comment=SSH terminal, SFTP and Linux server monitor
+Comment[zh_CN]=多标签 SSH 终端、SFTP 文件管理和服务器监控
+Exec=hshell
+Icon=hshell
+Terminal=false
+Categories=Network;RemoteAccess;
+StartupNotify=true
+StartupWMClass=hshell
+Keywords=SSH;SFTP;terminal;monitor;
