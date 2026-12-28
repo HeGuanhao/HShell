@@ -118,19 +118,21 @@ Remove-Item Env:HSHELL_REAL_IDLE_TEST, Env:HSHELL_UI_TEST
 **安装测试会实际注册、升级及卸载程序。** 仅在没有现有 HShell 安装、进程和同名快捷方式的测试账户中运行。以下第二个包仅用于模拟未来升级，不能发布。
 
 ```powershell
-.\installer\build.ps1 -Exe .\build\obj\app\HShell.exe -Version '1.4.3' -OutputDirectory .\build\upgrade-qa
+.\installer\build.ps1 -Exe .\build\obj\app\HShell.exe -Version '1.5.1' -OutputDirectory .\build\upgrade-qa
 .\installer\test-msi.ps1 -UpgradePackage .\build\upgrade-qa\HShell-x64.msi
 ```
 
 **服务器端删除测试**在一次性 Linux 测试环境执行 `python3 -I -S tools/testdata/test_delete_tree.py`。它会在临时目录中创建并删除测试文件。仅在独立的纯内存虚拟机中，具备 BusyBox 和挂载权限时，设置 `HSHELL_RAMFS_MOUNTS=1` 增测绑定挂载保护。常规 Go 测试只通过本机模拟的 SSH 服务检查协议，不执行被测的终端命令。
 
-**发布校验**需要维护者用项目密钥签过的本地更新清单。可选的 `HSHELL_RELEASE_JSON` 指向 GitHub API 返回的单条公开 Release JSON。第二组命令仅在 v1.4.2 为最新版本期间运行，会访问 GitHub 和下载 MSI，不启动安装。
+**安装预演**另用 `-PreviousPackage` 指向经校验的 v1.4.2 正式 MSI，检查连接数据、手工桌面图标和原有开始菜单选项。再测试本版修复、未选桌面、勾选登录启动、异常同名文件、模拟下版升级和卸载。只允许在独立测试账户执行。
+
+**发布校验**需要维护者用项目密钥签过的本地更新清单。可选的 `HSHELL_RELEASE_JSON` 指向 GitHub API 返回的单条公开 Release JSON。第二组命令仅在 v1.5.0 为最新版本期间运行，会访问 GitHub 和下载 MSI，不启动安装。
 
 ```powershell
 $env:HSHELL_RELEASE_DIR = (Resolve-Path 'build\release').Path
 go test -count=1 -v -run '^TestPublisherArtifacts$' ./internal/update
 Remove-Item Env:HSHELL_RELEASE_DIR
-$env:HSHELL_VERIFY_RELEASE = '1.4.2'
+$env:HSHELL_VERIFY_RELEASE = '1.5.0'
 go test -count=1 -timeout 5m -v -run '^TestPublicRelease$' ./internal/update
 Remove-Item Env:HSHELL_VERIFY_RELEASE
 ```

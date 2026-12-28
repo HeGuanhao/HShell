@@ -4,13 +4,13 @@ Windows 10 / 11 x64 轻量 SSH 终端，由 HeGuanhao 开发。一个窗口内�
 
 **[下载 Windows x64 安装包](https://github.com/HeGuanhao/HShell/releases/latest/download/HShell-x64.msi)**　·　[版本和校验值](https://github.com/HeGuanhao/HShell/releases/latest)　·　[错误码速查](internal/diag/README.md)　·　[版本日志](internal/update/CHANGELOG.md)　·　[测试结果](docs/validation-1.5.0.md)
 
-下载链接始终指向最新正式版本。下文演示 v1.5.0 源码中的功能，可在「关于 HShell」核对本机版本。
+下载链接始终指向最新正式版本。**v1.4.0 及以上安装版**可在「帮助 → 检查更新」里直接升级。**v1.3.2 及更早的独立 EXE** 请先从托盘退出，手动安装 MSI 一次，再按提示导入连接。升级时请勿先卸载。
 
 ## 安装与旧版迁移
 
 1. 下载并双击 `HShell-x64.msi`。v1.4.0 起，正式版只提供 MSI。使用旧版单文件程序的用户请先保存工作，从系统托盘退出旧版，**手动安装一次**。原来的 EXE 更新器无法安装 MSI。
 2. 选择当前账户可写的本地文件夹。选 `D:\Programs` 后，路径框会显示 `D:\Programs\HShell\`。如果已经选到 HShell，向导不会再套一层。默认位置为 `%LOCALAPPDATA%\Programs\HShell\`。
-3. 首次安装仅勾选**创建桌面快捷方式**。开始菜单快捷方式、登录 Windows 时自动启动均可自行开启。安装范围为当前用户。
+3. 首次安装默认只勾选**创建桌面快捷方式**。升级沿用原有选择，已有同名快捷方式会指向新版，不用取消勾选。若同一版本的图标丢失，可重开同版 MSI，选「修复安装」。开始菜单和登录自启不会自动开启。
 4. 如果首次启动发现 `%LOCALAPPDATA%\HShell` 中的旧数据，使用原 Windows 账户选择是否导入。**旧版原件始终保留**，新版独立保存后续改动。
 
 | 首次启动的选择 | 结果 |
@@ -323,4 +323,4 @@ https://github.com/user-attachments/assets/1b1cf206-4af8-40f3-8f71-89d8d62349cf
 
 每次发布前在 [CHANGELOG.md](internal/update/CHANGELOG.md) 顶部添加 `## v主版本.次版本.修订号`。先写一条 `- 概览｜用户会看到的简短摘要`，再用新增、优化、修复、安全或升级分类写明具体变化和影响。摘要最多 40 个字符，每项最多 60 个字符，合计最多 24 条。构建时会检查最新一节和版本号，发布说明与程序包摘要一起签名。GitHub 发布页也应采用同一节的内容。
 
-维护者可以在不同的 Windows 电脑签发更新。换机时，请按[发布密钥迁移说明](docs/publishing.md)导入加密备份，或在构建时通过 `-ReleaseKey` 直接指定备份。已配置的电脑继续使用 `.\build.ps1 -DesktopTests -SignUpdate`。普通构建不需要私钥。每次发布只上传 `HShell-x64.msi`，将 `msi-marker.txt` 中完整的 HTML 注释附在正式 Release 正文末尾。
+维护者在任意电脑上登录 GitHub 后，可通过 [Actions → Windows 正式版](https://github.com/HeGuanhao/HShell/actions/workflows/release.yml) 先预演再发布。两次操作使用同一份安装包。详见[签发与故障恢复](docs/publishing.md)。本地普通构建不需要私钥。
