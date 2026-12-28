@@ -20,6 +20,9 @@ node_modules/
 *.part
 *.pfx
 *.dpapi
+*.hshellkey
+*.hshellpass
+*.hshellpass.txt
 *.hshell.previous
 *.hshell.receipt
 *.key
