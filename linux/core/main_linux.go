@@ -25,6 +25,7 @@ type request struct {
 	Serial, Cols, Rows, Number, Port                   int
 	Accept                                             bool
 	Input                                              []byte
+	Members                                            []string
 	Draft                                              profiles.Draft
 	Entry                                              remote.Entry
 }
@@ -80,7 +81,7 @@ func (b *bridge) run(reader io.Reader) error {
 		b.m.Shutdown()
 		b.wg.Wait()
 	}()
-	b.write(map[string]any{"kind": "init", "version": update.History()[0].Version, "data": b.book.List()})
+	b.write(map[string]any{"kind": "init", "version": update.History()[0].Version, "data": b.book.List(), "groups": b.book.Groups()})
 	in := bufio.NewScanner(reader)
 	in.Buffer(nil, 2<<20)
 	for in.Scan() {
@@ -118,6 +119,15 @@ func (b *bridge) control(r request) bool {
 	switch r.Op {
 	case "profiles":
 		data = b.book.List()
+	case "save-group", "delete-group":
+		if r.Op == "delete-group" {
+			err = b.book.DeleteGroup(r.Ref)
+		} else {
+			err = b.book.SaveGroup(r.Ref, r.Name, r.Members)
+		}
+		if err == nil {
+			data = map[string]any{"profiles": b.book.List(), "groups": b.book.Groups()}
+		}
 	case "save":
 		data, err = b.book.Save(r.Draft)
 	case "delete":

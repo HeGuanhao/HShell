@@ -48,6 +48,7 @@ type saved struct {
 type disk struct {
 	Version  int               `json:"version"`
 	Profiles []saved           `json:"profiles"`
+	Groups   []string          `json:"groups,omitempty"`
 	Hosts    map[string]string `json:"hosts"`
 }
 
@@ -132,6 +133,9 @@ func Load(path string) (*Store, error) {
 		if err = validateRoutes(d.Profiles); err != nil {
 			return nil, err
 		}
+		if err = d.collectGroups(); err != nil {
+			return nil, diag.Errorf(diag.Format, "分组信息无效，已保留原文件 %s", path)
+		}
 		if legacy || d.Version != bookVersion(d.Profiles) {
 			d.Version = bookVersion(d.Profiles)
 			if err = WriteConfig(path, d); err != nil {
@@ -215,6 +219,9 @@ func (s *Store) Save(in Draft) (Profile, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if p.Group != "" && !slices.Contains(s.data.Groups, p.Group) {
+		return Profile{}, errGroupMissing
+	}
 	row := saved{Profile: p}
 	row.LastUsed = 0
 	i := s.index(p.ID)

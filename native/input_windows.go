@@ -49,7 +49,7 @@ func (a *desktop) focusCycle(key string, back bool) {
 		}
 		return
 	}
-	list := []string{"quick", "query", "command", "filter", "path", "lookup", "name", "host", "port", "user", "key", "secret", "test-response", "group", "dir", "filename", "minutes"}
+	list := []string{"quick", "query", "command", "filter", "path", "lookup", "name", "host", "port", "user", "key", "secret", "test-response", "dir", "filename", "minutes"}
 	idx := slices.Index(list, key)
 	for range len(list) {
 		if back {
@@ -699,7 +699,10 @@ func (a *desktop) handleWheel(loc layout, x, y, delta int, remainder *int, main 
 		return
 	}
 	if d := a.modal; d != nil {
-		if d.kind == "manager" || d.kind == "open-tab" {
+		if d.kind == "manager" && loc.groupList.in(x, y) {
+			d.groupTop = max(0, d.groupTop-steps*3)
+			a.invalidate()
+		} else if d.kind == "manager" || d.kind == "open-tab" || d.kind == "group-edit" {
 			d.top = max(0, d.top-steps*3)
 			a.invalidate()
 		}

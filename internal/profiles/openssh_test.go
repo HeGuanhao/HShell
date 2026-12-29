@@ -19,6 +19,9 @@ func TestOpenSSHSafeImportExport(t *testing.T) {
 	if err = s.Import(plan); err != nil {
 		t.Fatal(err)
 	}
+	if groups := s.Groups(); len(groups) != 1 || groups[0] != "OpenSSH" {
+		t.Fatal("missing imported group", groups)
+	}
 	var data disk
 	if legacy, err := ReadConfig(s.path, &data); err != nil || legacy || data.Version != 2 {
 		t.Fatal("jump route not downgrade protected", err)

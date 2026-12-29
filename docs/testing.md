@@ -12,6 +12,16 @@ go test -trimpath -ldflags='-s -w -H=windowsgui' -mod=readonly -p 1 -count=1 -v 
 
 `TestReentrantPeekMessage` 使用跨线程通知在隐藏窗口取消息期间触发回调，让 Go 调用栈增长，验证取回的窗口、消息号和参数仍然正确。
 
+## 连接分组与浮窗
+
+分组存储测试使用临时加密连接簿，覆盖旧版组名、空组重启、重名校验、变更成员、删除分组保留连接及写入失败回滚。Windows 在隐藏窗口验证筛选、多选、滚动、150% 缩放、可选下拉框和浮窗收回。Linux 的 `linux/test_ui.py` 使用打包后的 GTK 客户端创建和删除分组，并用保留的连接登录回环服务器。
+
+```powershell
+$env:HSHELL_UI_TEST = '1'
+$env:HSHELL_SILENT_AUDIO_TEST = '1'
+go test -mod=readonly -count=1 -v -run '^Test(ConnectionGroup.*|GroupRollbackAndLegacy|OpenSSHSafeImportExport|FloatingPanelTerminals|FloatingPanels|ConnectionButton)$' ./internal/profiles ./native
+```
+
 ## Windows 监控明细和输入
 
 使用隐藏测试窗口、本机回环 SSH 和示例数据。验证长刷新间隔下的首次读数、同时打开两张设备表时的终端和文件操作、跨标签和断线时的显示，以及持续输出时的消息调度。测试不需要真实服务器。

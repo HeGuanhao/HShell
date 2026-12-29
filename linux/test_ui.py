@@ -73,10 +73,24 @@ def test(app, server):
     shot("night", app.win)
     app.theme()
 
+    def new_group(d):
+        entry = next(w for w in d.get_content_area().get_children() if isinstance(w, Gtk.Entry))
+        entry.set_text("本机测试")
+        d.response(Gtk.ResponseType.OK)
+
+    in_dialog("新建分组", new_group)
+    connections.edit_group(app)
+    assert app.groups == ["本机测试"] and app.current_group() == "本机测试" and not app.profiles
+
     def fill(d):
         grid = next(w for w in d.get_content_area().get_children() if isinstance(w, Gtk.Grid))
-        for i, field in ((0, "开发环境 · Linux"), (1, "本机测试"), (10, "/home/demo")):
+        for i, field in ((0, "开发环境 · Linux"), (10, "/home/demo")):
             grid.get_child_at(1, i).set_text(field)
+        group = grid.get_child_at(1, 1)
+        assert isinstance(group, Gtk.ComboBoxText) and not group.get_has_entry()
+        assert group.get_active_text() == "未分组"
+        group.set_active(1)
+        assert group.get_active_text() == "本机测试"
         assert grid.get_child_at(1, 3).get_text() == "demo"
         shot("connections", d)
         password = grid.get_child_at(1, 6)
@@ -91,9 +105,43 @@ def test(app, server):
     app.target.set_text("")
     wait(lambda: app.profiles, "connection list")
     saved, = app.profiles
-    assert saved["remembered"] and "secret" not in saved and not app.tabs
+    assert saved["group"] == "本机测试" and saved["remembered"] and "secret" not in saved and not app.tabs
     assert server["secret"].encode() not in (root / "config/hshell/connections.json").read_bytes()
     assert (root / "data/hshell/profile.key").stat().st_mode & 0o077 == 0
+
+    other = rpc(app.core, "save", draft={"profile": dict(name="备用连接", user="demo",
+                host="backup.example.invalid", port=22, auth="password", encoding="utf-8")})
+    app.refresh_profiles()
+    wait(lambda: len(app.profiles) == 2, "second ungrouped profile")
+    assert app.current_group() == "本机测试" and len(app.library.get_children()) == 1
+
+    def change_group(d):
+        widgets = d.get_content_area().get_children()
+        next(w for w in widgets if isinstance(w, Gtk.Entry)).set_text("研发组")
+        tree = next(w for w in widgets if isinstance(w, Gtk.ScrolledWindow)).get_child()
+        rows = tree.get_model()
+        assert len(rows) == 2 and sum(bool(row[0]) for row in rows) == 1
+        index = next(i for i, row in enumerate(rows) if row[4] == other["id"])
+        tree.get_column(0).get_cells()[0].emit("toggled", str(index))
+        assert all(row[0] for row in rows)
+        shot("groups", d)
+        d.response(Gtk.ResponseType.OK)
+
+    in_dialog("管理分组", change_group)
+    app.manage_group.clicked()
+    assert app.groups == ["研发组"] and all(p["group"] == "研发组" for p in app.profiles)
+    assert len(app.library.get_children()) == 2
+    connections.question = lambda *_: True
+    in_dialog("管理分组", lambda d: d.response(2))
+    app.manage_group.clicked()
+    assert app.groups == [] and app.current_group() == "" and len(app.profiles) == 2
+    assert all(not row["group"] for row in app.profiles)
+    rpc(app.core, "delete", ref=other["id"])
+    app.refresh_profiles()
+    wait(lambda: len(app.profiles) == 1, "retain ungrouped login")
+    saved, = app.profiles
+    assert saved["remembered"] and not saved["group"]
+    print("Group creation, selection, multi-profile move and deletion passed", flush=True)
     checks = []
 
     def trust(parent, title, details, *args):

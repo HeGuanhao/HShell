@@ -203,6 +203,9 @@ func (z *studio) launch() (*testssh.Server, *sessionTab) {
 	}
 	z.t.Cleanup(s.Close)
 	z.snap("home")
+	if err := z.book.SaveGroup("", "本机测试", nil); err != nil {
+		z.t.Fatal(err)
+	}
 	z.click("new", false)
 	z.set("name", "开发服务器")
 	z.set("host", "127.0.0.1")

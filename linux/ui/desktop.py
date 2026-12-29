@@ -2,7 +2,7 @@
 from widgets import Gdk, GLib, Gtk, add, alert, box, button, clear, image, label, prompt, question, scroll, styled
 from gi.repository import GdkPixbuf
 from bridge import BASE, Core
-from connections import address, edit_profile, parse_target
+from connections import address, edit_group, edit_profile, group_label, parse_target, size_group_combo
 from monitor import Monitor
 from session import Session
 
@@ -16,6 +16,7 @@ class HShell(Gtk.Application):
         self.core = None
         self.tabs = {}
         self.profiles = []
+        self.groups = []
         self.version = ""
         self.timer = self.notice_timer = 0
         self.closing = self.dark = False
@@ -62,7 +63,17 @@ class HShell(Gtk.Application):
         self.side.add_named(library, "profiles")
         row = add(library, box(gap=4, margin=10))
         add(row, label("我的连接", "heading"), True)
+        add(row, button("", lambda: edit_group(self), "folder-new-symbolic", "新建分组"))
         add(row, button("", lambda: edit_profile(self), "list-add-symbolic", "新建连接"))
+        grouping = add(library, box(gap=4))
+        grouping.set_margin_start(10)
+        grouping.set_margin_end(10)
+        self.group_filter = add(grouping, Gtk.ComboBoxText(), True)
+        size_group_combo(self.group_filter)
+        self.manage_group = add(grouping, button("", lambda: edit_group(self, self.current_group()),
+                                                  "document-edit-symbolic", "管理分组"))
+        self.manage_group.set_sensitive(False)
+        self.group_filter.connect("changed", self.group_changed)
         self.search = add(library, Gtk.SearchEntry(placeholder_text="筛选名称、主机或分组", margin_start=10, margin_end=10))
         self.search.connect("search-changed", self.fill_library)
         self.library = box(True, 2, 7)
@@ -126,6 +137,27 @@ class HShell(Gtk.Application):
                 self.fill_library()
         self.core.send("profiles", refreshed)
 
+    def set_groups(self, names, active=None):
+        self.group_filter.remove_all()
+        self.groups = names
+        self.group_filter.append_text("全部连接")
+        self.group_filter.append_text("未分组")
+        for name in names:
+            self.group_filter.append_text(group_label(name))
+        self.group_filter.set_active(names.index(active) + 2 if active in names else 1 if active == "" else 0)
+
+    def current_group(self):
+        index = self.group_filter.get_active()
+        if index >= 2:
+            return self.groups[index - 2]
+        return "" if index == 1 else None
+
+    def group_changed(self, widget):
+        if widget.get_active() >= 0:
+            self.manage_group.set_sensitive(bool(self.current_group()))
+            self.search.set_text("")
+            self.fill_library()
+
     def fill_library(self, *_):
         query = self.search.get_text().casefold().strip()
         clear(self.library)
@@ -141,13 +173,15 @@ class HShell(Gtk.Application):
         if not recent:
             add(self.recent, label("连接成功后，常用主机会显示在这里。", "muted"))
         self.recent.show_all()
-        last_group = None
-        for row in sorted(self.profiles, key=lambda p: (p["group"].casefold(), p["name"].casefold())):
-            if query and query not in " ".join([address(row), row["name"], row["group"]]).casefold():
+        active, last_group = self.current_group(), None
+        for row in sorted(self.profiles, key=lambda p: (p["group"].casefold(), p["group"], p["name"].casefold())):
+            if active is not None and row["group"] != active:
                 continue
-            if row["group"] != last_group:
+            if query and query not in " ".join([address(row), row["name"], group_label(row["group"])]).casefold():
+                continue
+            if active is None and row["group"] != last_group:
                 last_group = row["group"]
-                add(self.library, label(last_group or "未分组", "group", True))
+                add(self.library, label(group_label(last_group), "group", True))
             item = add(self.library, box(gap=2))
             link = add(item, button("", lambda p=row: self.open_profile(p), tip=address(row)), True)
             block = box(True, 4)
@@ -166,7 +200,12 @@ class HShell(Gtk.Application):
             menu.show_all()
             more.set_popup(menu)
         if not self.library.get_children():
-            add(self.library, label("没有匹配的连接" if query else "还没有保存的连接", "group"))
+            message = "没有匹配的连接" if query else "还没有保存的连接"
+            if active is not None and not query:
+                message = "组内暂无连接" if active else "没有未分组的连接"
+            add(self.library, label(message, "group"))
+            if active:
+                add(self.library, button("管理分组", lambda: edit_group(self, active), "folder-symbolic"))
         self.library.show_all()
 
     def delete_profile(self, profile):
@@ -313,6 +352,7 @@ class HShell(Gtk.Application):
         kind = event["kind"]
         if kind == "init":
             self.profiles, self.version = event["data"], event["version"]
+            self.set_groups(event["groups"])
             self.build.set_text(f"Linux x86_64    ·    v{self.version}")
             self.tools.set_sensitive(True)
             self.home.set_sensitive(True)

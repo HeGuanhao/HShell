@@ -38,7 +38,11 @@ type popup struct {
 	remember, showSecret, verified, busy bool
 	top                                  int
 	prefs                                preferences
-	fromBook                             bool
+	groupNames                           []string
+	groupFilter                          string
+	onlyGroup                            bool
+	groupTop                             int
+	selectedProfiles                     map[string]bool
 	challenge                            challenge
 	old, dir                             string
 	entry                                remote.Entry
@@ -107,8 +111,8 @@ func (a *desktop) dismissOrBack() {
 		a.shortcuts()
 		return
 	}
-	if a.modal.fromBook {
-		a.manager()
+	if parent := a.modal.parent; parent != nil && parent.kind == "manager" {
+		a.display(parent, "lookup")
 		return
 	}
 	a.dismiss()
@@ -121,7 +125,7 @@ func (a *desktop) editor(p profiles.Profile, t *sessionTab) {
 		focus = "secret"
 	}
 	d := &popup{kind: "edit", title: name, icon: icon, source: p, tab: t, auth: p.Auth, encoding: p.Encoding,
-		remember: p.ID == "" || p.Remembered, fromBook: a.modal != nil && a.modal.kind == "manager"}
+		remember: p.ID == "" || p.Remembered, groupNames: a.book.Groups(), parent: a.managerParent()}
 	a.display(d, focus)
 }
 func (a *desktop) newConnection() { a.editor(blank(), nil) }
@@ -150,7 +154,7 @@ func (a *desktop) settings() {
 }
 func (a *desktop) manager() {
 	a.profiles = a.book.List()
-	a.display(&popup{kind: "manager", title: "连接管理", icon: "FolderOpen"}, "lookup")
+	a.display(&popup{kind: "manager", title: "连接管理", icon: "FolderOpen", groupNames: a.book.Groups(), selectedProfiles: make(map[string]bool)}, "lookup")
 }
 func (a *desktop) newTab() {
 	// List includes successful connections whose recent-use timestamps
@@ -163,7 +167,11 @@ func (a *desktop) newTab() {
 	a.display(&popup{kind: "open-tab", title: "在新标签中连接", icon: "SquareTerminal"}, "lookup")
 }
 func (a *desktop) profileMenu(p profiles.Profile) {
-	a.menu(menuAction("连接", func() { a.connect(p, "", nil) }), menuAction("编辑", func() { a.editor(p, nil) }), menuAction("删除记录", func() { a.deleteProfile(p) }))
+	items := []menuItem{menuAction("连接", func() { a.connect(p, "", nil) }), menuAction("编辑", func() { a.editor(p, nil) })}
+	if d := a.modal; d != nil && d.kind == "manager" && len(d.groupNames) > 0 {
+		items = append(items, submenu("移至分组", a.moveGroupItems(d, []string{p.ID})...))
+	}
+	a.menu(append(items, menuAction("删除记录", func() { a.deleteProfile(p) }))...)
 }
 func (a *desktop) deleteProfile(p profiles.Profile) {
 	if !a.confirm("删除连接记录", "确认从本机删除「"+p.Name+"」和已保存的凭据吗？\n\n现有 SSH 会话会保留，服务器上的文件不受影响。") {
@@ -174,6 +182,9 @@ func (a *desktop) deleteProfile(p profiles.Profile) {
 		return
 	}
 	a.profiles = a.book.List()
+	if d := a.modal; d != nil && d.kind == "manager" {
+		delete(d.selectedProfiles, p.ID)
+	}
 	if l, err := a.readLibrary(); err == nil {
 		before := len(l.Paths)
 		l.Paths = slices.DeleteFunc(l.Paths, func(b location) bool { return b.Profile == p.ID })
@@ -264,6 +275,8 @@ func (a *desktop) submitDialog(launch bool) {
 		return
 	}
 	switch d.kind {
+	case "group-edit":
+		a.saveConnectionGroup(d)
 	case "idle-timeout":
 		a.saveIdle(d)
 	case "monitor-items":
@@ -313,6 +326,16 @@ func (a *desktop) submitDialog(launch bool) {
 		a.profiles = a.book.List()
 		if launch {
 			a.connect(saved, secret, d.tab)
+		} else if d.parent != nil && d.parent.kind == "manager" {
+			parent := d.parent
+			if parent.onlyGroup && saved.Group != parent.groupFilter {
+				parent.showGroup(saved.Group, true)
+			}
+			if d.source.ID == "" || !profileMatches(saved, strings.ToLower(strings.TrimSpace(parent.lookup))) {
+				parent.lookup, parent.top = "", 0
+			}
+			a.display(parent, "lookup")
+			a.toast("连接记录已保存", false)
 		} else {
 			a.manager()
 			a.toast("连接记录已保存", false)
@@ -398,6 +421,9 @@ func (a *desktop) submitDialog(launch bool) {
 			})
 		}()
 	case "manager", "open-tab":
+		if len(d.selectedProfiles) != 0 {
+			return
+		}
 		matches := a.filteredProfiles()
 		if len(matches) > 0 {
 			a.connect(matches[min(len(matches)-1, d.top)], "", nil)
@@ -408,17 +434,21 @@ func (a *desktop) submitDialog(launch bool) {
 	}
 }
 func (a *desktop) filteredProfiles() []profiles.Profile {
+	d := a.modal
 	q := strings.ToLower(strings.TrimSpace(a.value("lookup")))
-	if q == "" {
+	if q == "" && !d.onlyGroup {
 		return a.profiles
 	}
 	var rows []profiles.Profile
 	for _, p := range a.profiles {
-		if strings.Contains(strings.ToLower(p.Name+" "+login(p)+" "+p.Group), q) {
+		if (!d.onlyGroup || p.Group == d.groupFilter) && profileMatches(p, q) {
 			rows = append(rows, p)
 		}
 	}
 	return rows
+}
+func profileMatches(p profiles.Profile, q string) bool {
+	return q == "" || strings.Contains(strings.ToLower(p.Name+" "+login(p)+" "+groupLabel(p.Group)), q)
 }
 func (a *desktop) drawDialog() {
 	d, c := a.modal, &a.c
@@ -433,7 +463,9 @@ func (a *desktop) drawDialog() {
 	case "about":
 		width, height = 638, min(516, a.h-18)
 	case "manager":
-		width, height = 816, min(a.h-38, 498)
+		width, height = 1000, min(a.h-38, 546)
+	case "group-edit":
+		width, height = 632, min(a.h-38, 556)
 	case "open-tab":
 		width, height = 710, min(a.h-38, 185+53*min(6, len(a.profiles)))
 	case "monitor-items":
@@ -546,6 +578,8 @@ func (a *desktop) drawDialog() {
 	case "manager", "open-tab":
 		a.drawManager(r)
 		return
+	case "group-edit":
+		a.drawGroupEditor(body, d)
 	case "monitor-items":
 		a.drawMonitorItems(body, d)
 	case "edit":
@@ -672,6 +706,12 @@ func (a *desktop) drawDialog() {
 		caption = "填入"
 	case "workspace", "favorite":
 		caption = "保存"
+	case "group-edit":
+		caption = "创建"
+		if d.old != "" {
+			caption = "保存"
+			a.link("group-delete", rect{r.x + 15, y, 116, 33}, "删除分组", "Trash2", red, func() { a.deleteConnectionGroup(d) })
+		}
 	case "forward":
 		caption = "开启"
 	case "question":
@@ -904,7 +944,7 @@ func (a *desktop) drawEditor(r rect) {
 		encoding = "GB18030 / GBK"
 	}
 	a.selectBox(rect{x, y, half, 54}, "encoding", "终端编码", encoding, []string{"UTF-8", "GB18030 / GBK"}, func(i int) { d.encoding = []string{"utf-8", "gb18030"}[i] })
-	a.lineField(rect{x + half + 16, y, half, 54}, "group", "分组", p.Group, "可选，如开发环境", false)
+	a.drawGroupSelect(rect{x + half + 16, y, half, 54}, d)
 	y += step
 	a.lineField(rect{x, y, half, 54}, "dir", "SFTP 初始目录", p.StartDir, "默认为用户主目录", false)
 	ids, names := []string{""}, []string{"直连"}

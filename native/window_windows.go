@@ -44,7 +44,7 @@ const (
 )
 
 type layout struct {
-	left, term, files, command, tree, table, scroll, modal, book, transfers rect
+	left, term, files, command, tree, table, scroll, modal, book, groupList, transfers rect
 }
 type zone struct {
 	rect

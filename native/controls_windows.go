@@ -150,6 +150,11 @@ func (a *desktop) focus(key string) {
 	a.focusNext = key
 }
 func (a *desktop) value(key string) string {
+	// The connection form reads the selected group through the same
+	// interface as its other fields. The dropdown has no writable EDIT.
+	if d := a.modal; key == "group" && d != nil && d.kind == "edit" {
+		return d.source.Group
+	}
 	f := a.fields[key]
 	if f == nil {
 		return ""
@@ -167,6 +172,10 @@ func (a *desktop) value(key string) string {
 	return value
 }
 func (a *desktop) set(key, s string) {
+	if d := a.modal; key == "group" && d != nil && d.kind == "edit" {
+		d.source.Group = s
+		return
+	}
 	if f := a.fields[key]; f != nil {
 		sendWide.Call(uintptr(f.hwnd), win.WM_SETTEXT, 0, uintptr(unsafe.Pointer(wide(s))))
 		win.SendMessage(f.hwnd, win.EM_SETSEL, ^uintptr(0), ^uintptr(0))

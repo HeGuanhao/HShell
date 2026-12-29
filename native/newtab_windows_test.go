@@ -27,6 +27,9 @@ func TestNewTabConnections(t *testing.T) {
 	z.set("command", "unfinished draft")
 	other := blank()
 	other.Name, other.Host, other.Group = first.p.Name, "other.invalid", "备用分组"
+	if err := z.book.SaveGroup("", other.Group, nil); err != nil {
+		t.Fatal(err)
+	}
 	other, err := z.book.Save(profiles.Draft{Profile: other})
 	if err != nil {
 		t.Fatal(err)

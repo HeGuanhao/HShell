@@ -10,7 +10,7 @@ import (
 )
 
 // All panels share the desktop's UI thread, active session and sample timer.
-// The monitor and files are owned tool windows. Device tables are ordinary
+// The monitor and files are owned windows. Device tables are ordinary
 // windows so the terminal can come to the front even on a single display.
 const panelClass = "HShell.Panel.1"
 
@@ -35,6 +35,7 @@ func init() {
 type floatingPanel struct {
 	hwnd      win.HWND
 	title     string
+	caption   *panelPalette
 	kind      panelKind
 	metrics   metricTable
 	tab       *sessionTab
@@ -141,7 +142,9 @@ func (a *desktop) createPanel(kind panelKind, drag bool) {
 	w, h := scale.px(990), scale.px(410)
 	x, y := bounds.Left+(bounds.Right-bounds.Left-w)/2, bounds.Bottom-h-a.c.px(30)
 	style := uint32(win.WS_OVERLAPPEDWINDOW | win.WS_CLIPCHILDREN)
-	exStyle, owner := uint32(win.WS_EX_TOOLWINDOW), a.hwnd
+	// Ownership keeps the two panels with HShell. A regular caption gives
+	// them a full-size, DPI-aware close button instead of the tiny tool X.
+	exStyle, owner := uint32(0), a.hwnd
 	if kind.details() {
 		exStyle, owner = win.WS_EX_APPWINDOW, 0
 		// Fit small device lists on first open. Subsequent refreshes keep
@@ -270,6 +273,31 @@ func (a *desktop) hidePanels(release bool) {
 	}
 }
 
+// Let Windows handle hit testing, hover, snapping and the system menu.
+// Unsupported DWM attributes fall back to the native caption colors.
+func (p *floatingPanel) styleCaption(ui *panelPalette) {
+	if p.caption == ui {
+		return
+	}
+	p.caption = ui
+	var contrast win.HIGHCONTRAST
+	contrast.CbSize = uint32(unsafe.Sizeof(contrast))
+	const systemColor = ^uint32(0)
+	dark, bg, fg := uint32(0), systemColor, systemColor
+	if win.SystemParametersInfo(win.SPI_GETHIGHCONTRAST, contrast.CbSize, unsafe.Pointer(&contrast), 0) && contrast.DwFlags&win.HCF_HIGHCONTRASTON == 0 {
+		if ui == &darkPanels {
+			dark = 1
+		}
+		bg, fg = uint32(bgr(ui.rail)), uint32(bgr(ui.text))
+	}
+	set := func(attr, value uint32) {
+		_ = windows.DwmSetWindowAttribute(windows.HWND(p.hwnd), attr, unsafe.Pointer(&value), uint32(unsafe.Sizeof(value)))
+	}
+	set(windows.DWMWA_USE_IMMERSIVE_DARK_MODE, dark)
+	set(windows.DWMWA_CAPTION_COLOR, bg)
+	set(windows.DWMWA_TEXT_COLOR, fg)
+}
+
 func (a *desktop) renderPanels() {
 	if a.hidden || a.modal != nil {
 		a.hidePanels(false)
@@ -279,6 +307,7 @@ func (a *desktop) renderPanels() {
 		if p == nil || p.hwnd == 0 {
 			continue
 		}
+		p.styleCaption(a.panelColors())
 		if title := a.panelTitle(p.kind); title != p.title {
 			sendWide.Call(uintptr(p.hwnd), win.WM_SETTEXT, 0, uintptr(unsafe.Pointer(wide(title))))
 			p.title = title
@@ -431,6 +460,9 @@ func dispatchPanel(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 		return win.DefWindowProc(hwnd, msg, w, l)
 	}
 	switch msg {
+	case win.WM_SETTINGCHANGE, win.WM_THEMECHANGED:
+		p.caption = nil
+		a.invalidate()
 	case win.WM_GETMINMAXINFO:
 		if l != 0 {
 			sz := win.POINT{X: p.c.px(640), Y: p.c.px(230)}

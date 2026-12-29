@@ -8,33 +8,66 @@ import (
 func (a *desktop) drawManager(r rect) {
 	c, d := &a.c, a.modal
 	picking := d.kind == "open-tab"
-	action, hint := "新建连接", "双击记录即可连接"
-	columns := []string{"连接名称", "登录地址", "最近连接", "操作"}
-	if picking {
-		action, hint = "配置新地址", "单击记录在新标签中连接"
-		columns = []string{"已保存的连接", "登录地址", "最近连接 ↓"}
+	footer := 48
+	if !picking {
+		railWidth := clamp(r.w/5, 156, 198)
+		a.drawGroupRail(rect{r.x + 1, r.y + 49, railWidth, r.h - 51}, d)
+		r.x += railWidth
+		r.w -= railWidth
 	}
-	x, y, w := r.x+20, r.y+63, r.w-40
-	c.box(rect{x, y, 327, 34}, white, border, 5)
-	c.symbol(rect{x + 10, y + 9, 16, 16}, "Search", dim)
-	a.field("lookup", rect{x + 35, y + 7, 284, 21}, d.lookup, "查找名称、主机、用户名或分组", textColor, white, normal, 13, false)
-	a.button("new-row", rect{x + w - 111, y, 111, 34}, action, "Plus", true, a.newConnection)
+	x, y, w := r.x+18, r.y+63, r.w-36
+	action, hint := "新建连接", "双击连接，勾选后可批量移动"
+	if picking {
+		action, hint, footer = "配置新地址", "单击记录在新标签中连接", 42
+	}
+	controlX := x + w - 111
+	a.button("new-row", rect{controlX, y, 111, 34}, action, "Plus", true, a.newConnection)
+	if d.onlyGroup && d.groupFilter != "" {
+		controlX -= 121
+		a.button("group-edit", rect{controlX, y, 111, 34}, "管理分组", "SquarePen", false, func() { a.editConnectionGroup(d.groupFilter) })
+	}
+	a.bookSearch(rect{x, y, min(327, controlX-x-12), 34}, d)
 	y += 47
+	matches := a.filteredProfiles()
+	nameX, rightX := x, x+w
+	if !picking {
+		nameX += 28
+		rightX -= 131
+	}
+	lastX := rightX - 148
+	showTime := lastX-nameX >= 310
+	if !showTime {
+		lastX = rightX
+	}
+	loginX := nameX + (lastX-nameX)*46/100
 	c.fill(rect{r.x + 1, y, r.w - 2, 33}, panel)
-	for i, v := range columns {
-		q := []int{0, 223, 487, 643}[i]
-		c.text(rect{x + q, y, 130, 33}, v, 12, normal, dim, left)
+	title, lastTitle := "连接名称", "最近连接"
+	if picking {
+		title, lastTitle = "已保存的连接", "最近连接 ↓"
+	} else {
+		a.profileCheckAll(rect{x - 5, y, 25, 33}, d, matches)
+		c.text(rect{rightX + 4, y, 118, 33}, "操作", 12, normal, dim, left)
+	}
+	c.text(rect{nameX, y, loginX - nameX - 6, 33}, title, 12, normal, dim, left)
+	c.text(rect{loginX, y, lastX - loginX - 6, 33}, "登录地址", 12, normal, dim, left)
+	if showTime {
+		c.text(rect{lastX, y, 136, 33}, lastTitle, 12, normal, dim, left)
 	}
 	y += 33
-	box := rect{x, y, w, r.bottom() - y - 42}
+	box := rect{x, y, w, r.bottom() - y - footer}
 	a.loc.book = box
 	count := max(1, box.h/53)
-	matches := a.filteredProfiles()
 	d.top = clamp(d.top, 0, len(matches)-count)
+	query := a.value("lookup") != ""
 	if len(matches) == 0 {
 		msg := "没有匹配的连接记录"
 		if len(a.profiles) == 0 {
 			msg = "还没有连接记录，点击右上角新建连接"
+		} else if !query && d.onlyGroup {
+			msg = "所有连接都已分组"
+			if d.groupFilter != "" {
+				msg = "组内暂无连接，点击「管理分组」添加已有连接"
+			}
 		}
 		c.text(box, msg, 13, normal, dim, center)
 	}
@@ -42,23 +75,27 @@ func (a *desktop) drawManager(r rect) {
 		p := matches[i]
 		id := "profile-" + p.ID
 		row := rect{r.x + 1, y, r.w - 2, 53}
-		if id == a.hot || i == d.top && a.value("lookup") != "" {
+		if d.selectedProfiles[p.ID] {
+			c.fill(row, pale)
+		} else if id == a.hot || i == d.top && query && len(d.selectedProfiles) == 0 {
 			c.fill(row, 0xf1f7ff)
 		}
 		c.fill(rect{row.x, row.bottom() - 1, row.w, 1}, faint)
-		c.symbol(rect{x + 1, y + 18, 18, 18}, "Server", blue)
+		c.symbol(rect{nameX + 1, y + 18, 18, 18}, "Server", blue)
 		n := row.h
 		if p.Group != "" {
 			n = 34
-			c.text(rect{x + 28, y + 26, 179, 20}, p.Group, 11, normal, dim, left)
+			c.text(rect{nameX + 28, y + 26, loginX - nameX - 36, 20}, groupLabel(p.Group), 11, normal, dim, left)
 		}
-		c.text(rect{x + 28, y, 179, n}, p.Name, 13, bold, textColor, left)
-		c.text(rect{x + 223, y, 252, 53}, login(p), 13, mono, label, left)
-		last := when(p.LastUsed)
-		if p.LastUsed == 0 {
-			last = "尚未连接"
+		c.text(rect{nameX + 28, y, loginX - nameX - 36, n}, p.Name, 13, bold, textColor, left)
+		c.text(rect{loginX, y, lastX - loginX - 9, 53}, login(p), 13, mono, label, left)
+		if showTime {
+			last := when(p.LastUsed)
+			if p.LastUsed == 0 {
+				last = "尚未连接"
+			}
+			c.text(rect{lastX, y, 133, 53}, last, 12, normal, label, left)
 		}
-		c.text(rect{x + 487, y, 141, 53}, last, 12, normal, label, left)
 		launch := func() { a.connect(p, "", nil) }
 		z := a.area(id, row, login(p), nil)
 		z.twice = launch
@@ -67,15 +104,25 @@ func (a *desktop) drawManager(r rect) {
 			c.symbol(rect{x + w - 18, y + 18, 16, 16}, "ArrowRight", blue)
 		} else {
 			z.menu = func() { a.profileMenu(p) }
-			a.link(id+"-go", rect{x + 636, y + 11, 49, 31}, "连接", "", blue, launch)
-			a.tool(id+"-edit", rect{x + 688, y + 12, 30, 30}, "SquarePen", "编辑连接", label, func() { a.editor(p, nil) })
-			a.tool(id+"-delete", rect{x + 727, y + 12, 30, 30}, "Trash2", "删除记录", red, func() { a.deleteProfile(p) })
+			a.profileCheck(rect{x - 5, y, 25, 53}, d, p)
+			a.link(id+"-go", rect{rightX - 2, y + 11, 49, 31}, "连接", "", blue, launch)
+			a.tool(id+"-edit", rect{rightX + 50, y + 12, 30, 30}, "SquarePen", "编辑连接", label, func() { a.editor(p, nil) })
+			a.tool(id+"-delete", rect{rightX + 92, y + 12, 30, 30}, "Trash2", "删除记录", red, func() { a.deleteProfile(p) })
 		}
 		y += 53
 	}
-	a.scrollMark(rect{box.x, box.y, box.w + 17, box.h}, len(matches), count, d.top, lightPanels.thumb)
-	c.fill(rect{r.x + 1, r.bottom() - 42, r.w - 2, 1}, border)
-	c.text(rect{x, r.bottom() - 41, w, 40}, fmt.Sprintf("%d 条连接记录   ·   %s     Enter 连接首条结果", len(a.profiles), hint), 12, normal, dim, left)
+	a.scrollMark(rect{box.x, box.y, box.w + 14, box.h}, len(matches), count, d.top, lightPanels.thumb)
+	foot := rect{x, r.bottom() - footer, w, footer}
+	c.fill(rect{r.x + 1, foot.y, r.w - 2, 1}, border)
+	if n := len(d.selectedProfiles); n > 0 {
+		c.text(rect{x, foot.y, 150, footer}, fmt.Sprintf("已选择 %d 条连接", n), 13, bold, blue, left)
+		a.link("clear-profiles", rect{x + 154, foot.y + 8, 80, 32}, "取消选择", "", label, func() { clear(d.selectedProfiles); a.invalidate() })
+		a.button("move-profiles", rect{foot.right() - 121, foot.y + 8, 121, 32}, "移至分组", "Folder", true, func() {
+			a.menu(a.moveGroupItems(d, d.selectedIDs())...)
+		})
+	} else {
+		c.text(foot, fmt.Sprintf("%d 条连接记录   ·   %s     Enter 连接首条结果", len(matches), hint), 12, normal, dim, left)
+	}
 }
 func (a *desktop) drawSettings(r rect) {
 	c, d := &a.c, a.modal

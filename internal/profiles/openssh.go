@@ -208,6 +208,9 @@ func (s *Store) Import(plan ImportPlan) error {
 	if err := validateRoutes(d.Profiles); err != nil {
 		return err
 	}
+	if err := d.collectGroups(); err != nil {
+		return err
+	}
 	return s.commit(d)
 }
 

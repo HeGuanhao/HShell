@@ -19,6 +19,21 @@ func TestFloatingPanelTerminals(t *testing.T) {
 	if m == nil || f == nil {
 		t.Fatal("missing detached windows")
 	}
+	for _, p := range []*floatingPanel{m, f} {
+		style := uint32(win.GetWindowLong(p.hwnd, win.GWL_STYLE))
+		ex := uint32(win.GetWindowLong(p.hwnd, win.GWL_EXSTYLE))
+		if ex&(win.WS_EX_TOOLWINDOW|win.WS_EX_APPWINDOW) != 0 || win.GetWindow(p.hwnd, win.GW_OWNER) != z.hwnd ||
+			style&win.WS_CAPTION != win.WS_CAPTION || style&win.WS_SYSMENU == 0 || style&win.WS_THICKFRAME == 0 {
+			t.Fatal("expected a full native caption on a resizable owned panel", style, ex)
+		}
+	}
+	for _, dark := range []bool{true, false} {
+		z.prefs.DarkPanels = dark
+		z.render()
+		if m.caption != z.panelColors() || f.caption != z.panelColors() {
+			t.Fatal("detached caption did not follow panel colors", dark)
+		}
+	}
 	caption := func(p *floatingPanel) string {
 		var buf [512]uint16
 		sendWide.Call(uintptr(p.hwnd), win.WM_GETTEXT, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])))
