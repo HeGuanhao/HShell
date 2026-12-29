@@ -1,7 +1,7 @@
 package main
 
-// These colors belong to the monitor and SFTP surfaces only. In particular,
-// neither ANSI/truecolor runs nor the Win32 menu and dialogs are recolored.
+// The window frame, toolbar, monitor and SFTP surfaces share this palette.
+// Terminal colors and ANSI/truecolor runs are independent.
 type panelPalette struct {
 	base, rail, panel, card, border, faint, line ink
 	pale, selected, hover, toolHover, thumb      ink

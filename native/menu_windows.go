@@ -186,7 +186,7 @@ func (a *desktop) installMenu() {
 			}
 		}
 	}
-	if !appendNative(menu, menuRight, cmdAbout, "关于 HShell") || !win.SetMenu(a.hwnd, menu) {
+	if !appendNative(menu, menuRight, cmdAbout, a.versionLabel()) || !win.SetMenu(a.hwnd, menu) {
 		return
 	}
 	installed = true // Windows destroys the menu with its owner window.
@@ -224,18 +224,24 @@ func (a *desktop) refreshIdleLabels() {
 	}
 }
 
+func (a *desktop) versionLabel() string {
+	if v := a.updates.availableVersion(); v != "" {
+		return "发现新版 v" + v + "   ·   关于 HShell"
+	} else if a.updates.pending != nil {
+		return "更新已就绪   ·   关于 HShell"
+	}
+	return "关于 HShell"
+}
+
 func (a *desktop) refreshVersionLabel() {
 	if a.menuHandle == 0 || a.closing {
 		return
 	}
-	label := "关于 HShell"
-	if v := a.updates.availableVersion(); v != "" {
-		label = "发现新版 v" + v + "   ·   关于 HShell"
-	} else if a.updates.pending != nil {
-		label = "更新已就绪   ·   关于 HShell"
-	}
-	const byPosition = 0x400
-	user.NewProc("ModifyMenuW").Call(uintptr(a.menuHandle), uintptr(len(groups)), byPosition|menuRight, cmdAbout, uintptr(unsafe.Pointer(wide(label))))
+	// Preserve the command and owner-draw data. Resetting the unused bitmap
+	// makes Windows discard the cached width of the previous label.
+	m := win.MENUITEMINFO{FMask: win.MIIM_STRING | win.MIIM_BITMAP, DwTypeData: wide(a.versionLabel())}
+	m.CbSize = uint32(unsafe.Sizeof(m))
+	win.SetMenuItemInfo(a.menuHandle, uint32(len(groups)), true, &m)
 	win.DrawMenuBar(a.hwnd)
 }
 func (a *desktop) canRun(id int) bool {

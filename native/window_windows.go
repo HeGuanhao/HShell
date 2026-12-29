@@ -70,6 +70,8 @@ type desktop struct {
 	nativeLoops                                   atomic.Int32
 	scrollArmed                                   bool
 	menuHandle                                    win.HMENU
+	frame                                         windowFrame
+	captionBar                                    captionBar
 	updates                                       updateUI
 	dragSelection                                 selectionDrag
 	lastClick                                     multiClick
@@ -376,6 +378,7 @@ func (a *desktop) create() error {
 	a.setWindowIcons(uint32(a.c.dpi))
 	a.installMenu()
 	a.ready = true
+	a.styleFrame()
 	win.DragAcceptFiles(hwnd, true)
 	return nil
 }
@@ -403,6 +406,7 @@ func (a *desktop) shutdown() {
 	}
 	a.remote.Shutdown()
 	a.finishRecording()
+	a.frame.release()
 	a.c.close()
 	currentDesktop = nil
 	a.unregister()
@@ -584,6 +588,11 @@ func dispatchWindow(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 	if !a.ready || hwnd != a.hwnd {
 		return win.DefWindowProc(hwnd, msg, w, l)
 	}
+	if a.captionBar.custom {
+		if result, handled := a.captionBar.message(a, hwnd, msg, w, l); handled {
+			return result
+		}
+	}
 	x, y := a.c.logical(int32(int16(l))), a.c.logical(int32(int16(l>>16)))
 	switch msg {
 	case win.WM_GETICON:
@@ -618,12 +627,31 @@ func dispatchWindow(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 		return 1
 	case win.WM_PAINT:
 		withWindowPaint(hwnd, a.paint)
+	case win.WM_NCCALCSIZE:
+		result := win.DefWindowProc(hwnd, msg, w, l)
+		if a.frame.brush != 0 && l != 0 && !win.IsIconic(hwnd) {
+			// Windows puts a bright, one-pixel system separator below an
+			// owner-drawn menu. Give that pixel to our toolbar instead.
+			// Both NCCALCSIZE_PARAMS and RECT start with the client rect.
+			var bounds win.RECT
+			moveMemory.Call(uintptr(unsafe.Pointer(&bounds)), l, unsafe.Sizeof(bounds))
+			if bounds.Bottom > bounds.Top {
+				bounds.Top--
+				moveMemory.Call(l+unsafe.Offsetof(bounds.Top), uintptr(unsafe.Pointer(&bounds.Top)), unsafe.Sizeof(bounds.Top))
+			}
+		}
+		return result
+	case win.WM_SETTINGCHANGE, win.WM_THEMECHANGED, win.WM_SYSCOLORCHANGE:
+		a.frame.palette = nil
+		a.invalidate()
+		return win.DefWindowProc(hwnd, msg, w, l)
 	case wmDPIChanged:
 		a.mouseLeave()
 		if l == 0 {
 			return 0
 		}
 		a.setWindowIcons(uint32(uint16(w)))
+		a.frame.palette = nil
 		var bounds win.RECT
 		moveMemory.Call(uintptr(unsafe.Pointer(&bounds)), l, unsafe.Sizeof(bounds))
 		win.SetWindowPos(hwnd, 0, bounds.Left, bounds.Top, bounds.Right-bounds.Left, bounds.Bottom-bounds.Top, win.SWP_NOZORDER|win.SWP_NOACTIVATE)
@@ -654,6 +682,11 @@ func dispatchWindow(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 		return win.DefWindowProc(hwnd, msg, w, l)
 	case win.WM_INITMENUPOPUP:
 		a.refreshMenu(win.HMENU(w), int(uint16(l)))
+		return win.DefWindowProc(hwnd, msg, w, l)
+	case win.WM_DRAWITEM, win.WM_MEASUREITEM, win.WM_MENUCHAR:
+		if result, ok := a.menuBarMessage(msg, w, l); ok {
+			return result
+		}
 		return win.DefWindowProc(hwnd, msg, w, l)
 	case win.WM_SYSCOMMAND:
 		if w&0xfff0 == sysAbout {
@@ -789,6 +822,7 @@ func (a *desktop) paint(dc win.HDC, invalid win.RECT) {
 }
 
 func (a *desktop) render() {
+	a.styleFrame()
 	a.prepareFonts()
 	clear(a.areas)
 	a.areas = a.areas[:0]

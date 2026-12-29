@@ -36,6 +36,7 @@ type floatingPanel struct {
 	hwnd      win.HWND
 	title     string
 	caption   *panelPalette
+	bar       captionBar
 	kind      panelKind
 	metrics   metricTable
 	tab       *sessionTab
@@ -183,6 +184,8 @@ func (a *desktop) createPanel(kind panelKind, drag bool) {
 		return
 	}
 	p := &floatingPanel{hwnd: hwnd, kind: kind, title: title}
+	// A drag can show the window before the first scheduled panel paint.
+	p.styleCaption(a.panelColors())
 	p.metrics.column = serverOrder
 	p.c.dpi = max(96, int(win.GetDpiForWindow(hwnd)))
 	// The immutable icon atlas is safe to share. Font and bitmap handles are per window.
@@ -273,29 +276,12 @@ func (a *desktop) hidePanels(release bool) {
 	}
 }
 
-// Let Windows handle hit testing, hover, snapping and the system menu.
-// Unsupported DWM attributes fall back to the native caption colors.
 func (p *floatingPanel) styleCaption(ui *panelPalette) {
 	if p.caption == ui {
 		return
 	}
 	p.caption = ui
-	var contrast win.HIGHCONTRAST
-	contrast.CbSize = uint32(unsafe.Sizeof(contrast))
-	const systemColor = ^uint32(0)
-	dark, bg, fg := uint32(0), systemColor, systemColor
-	if win.SystemParametersInfo(win.SPI_GETHIGHCONTRAST, contrast.CbSize, unsafe.Pointer(&contrast), 0) && contrast.DwFlags&win.HCF_HIGHCONTRASTON == 0 {
-		if ui == &darkPanels {
-			dark = 1
-		}
-		bg, fg = uint32(bgr(ui.rail)), uint32(bgr(ui.text))
-	}
-	set := func(attr, value uint32) {
-		_ = windows.DwmSetWindowAttribute(windows.HWND(p.hwnd), attr, unsafe.Pointer(&value), uint32(unsafe.Sizeof(value)))
-	}
-	set(windows.DWMWA_USE_IMMERSIVE_DARK_MODE, dark)
-	set(windows.DWMWA_CAPTION_COLOR, bg)
-	set(windows.DWMWA_TEXT_COLOR, fg)
+	p.bar.style(p.hwnd, ui)
 }
 
 func (a *desktop) renderPanels() {
@@ -459,8 +445,13 @@ func dispatchPanel(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 	if p == nil {
 		return win.DefWindowProc(hwnd, msg, w, l)
 	}
+	if p.bar.custom {
+		if result, handled := p.bar.message(a, hwnd, msg, w, l); handled {
+			return result
+		}
+	}
 	switch msg {
-	case win.WM_SETTINGCHANGE, win.WM_THEMECHANGED:
+	case win.WM_SETTINGCHANGE, win.WM_THEMECHANGED, win.WM_SYSCOLORCHANGE:
 		p.caption = nil
 		a.invalidate()
 	case win.WM_GETMINMAXINFO:

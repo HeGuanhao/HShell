@@ -399,6 +399,11 @@ func TestFloatingPanels(t *testing.T) {
 		if z.floatDisk == nil || z.floatNetwork == nil || z.modal != nil {
 			t.Fatal("lost detail windows", i)
 		}
+		for _, p := range z.panels() {
+			if p == nil || p.caption != &darkPanels {
+				t.Fatal("detached window did not start in night mode", i)
+			}
+		}
 		if m == nil || f == nil || m.tab != tab || f.tab != tab || win.GetParent(z.fields["filter"].hwnd) != f.hwnd || z.value("filter") != "report" {
 			t.Fatal("lost field/session", i)
 		}
