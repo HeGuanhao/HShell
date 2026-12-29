@@ -3,12 +3,12 @@
   <Fragment>
     <Binary Id="HShellMark" SourceFile="winres\icon.ico" />
     <UI Id="HShellUI">
-      <!-- The UI DLL needs only action starts, errors and warnings. -->
+      <!-- Observe progress without consuming MSI's own progress events. -->
       <EmbeddedUI SourceFile="$(var.RollbackUI)"
                   IgnoreActionData="yes" IgnoreCommonData="yes" IgnoreFatalExit="yes"
                   IgnoreFilesInUse="yes" IgnoreInfo="yes" IgnoreInitialize="yes"
                   IgnoreInstallEnd="yes" IgnoreInstallStart="yes" IgnoreOutOfDiskSpace="yes"
-                  IgnoreProgress="yes" IgnoreResolveSource="yes" IgnoreRMFilesInUse="yes"
+                  IgnoreResolveSource="yes" IgnoreRMFilesInUse="yes"
                   IgnoreShowDialog="yes" IgnoreTerminate="yes" IgnoreUser="yes" />
       <TextStyle Id="WixUI_Font_Normal" FaceName="Microsoft YaHei UI" Size="9" />
       <TextStyle Id="WixUI_Font_Title" FaceName="Microsoft YaHei UI" Size="10" Bold="yes" />
@@ -20,8 +20,67 @@
       <DialogRef Id="FatalError" />
       <DialogRef Id="FilesInUse" />
       <DialogRef Id="MsiRMFilesInUse" />
-      <DialogRef Id="PrepareDlg" />
-      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="CancelDlg" />
+
+      <!-- Show a useful first frame even before Windows Installer reports
+           its first action. Keep the font and margins of the setup pages. -->
+      <Dialog Id="HSPrepare" Width="370" Height="152" Title="HShell 安装程序" Modeless="yes">
+        <Control Id="Mark" Type="Icon" X="17" Y="11" Width="36" Height="36" FixedSize="yes" IconSize="48" Text="HShellMark" />
+        <Control Id="Heading" Type="Text" X="61" Y="9" Width="290" Height="22" Text="{\HSHeading}正在准备安装程序" />
+        <Control Id="Version" Type="Text" X="62" Y="32" Width="290" Height="17" Text="{\HSNote}HShell v[ProductVersion]    ·    Windows x64" />
+        <Control Id="Top" Type="Line" X="0" Y="55" Width="370" Height="0" />
+        <Control Id="Hint" Type="Text" X="19" Y="72" Width="332" Height="32" Text="正在检查已安装的版本和可用磁盘空间，请稍候…" />
+        <Control Id="Bottom" Type="Line" X="0" Y="116" Width="370" Height="0" />
+        <Control Id="Cancel" Type="PushButton" X="290" Y="124" Width="61" Height="20" Cancel="yes" Text="取消">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="HSProgress" Width="370" Height="201" Title="HShell 安装进度" Modeless="yes">
+        <Control Id="Mark" Type="Icon" X="17" Y="11" Width="36" Height="36" FixedSize="yes" IconSize="48" Text="HShellMark" />
+        <Control Id="Install" Type="Text" X="61" Y="9" Width="290" Height="22" HideCondition="Installed OR WIX_UPGRADE_DETECTED OR REMOVE" Text="{\HSHeading}正在安装 HShell" />
+        <Control Id="Upgrade" Type="Text" X="61" Y="9" Width="290" Height="22" Hidden="yes" ShowCondition="WIX_UPGRADE_DETECTED AND NOT Installed AND NOT REMOVE" Text="{\HSHeading}正在升级 HShell" />
+        <Control Id="Repair" Type="Text" X="61" Y="9" Width="290" Height="22" Hidden="yes" ShowCondition="Installed AND NOT REMOVE" Text="{\HSHeading}正在修复 HShell" />
+        <Control Id="Remove" Type="Text" X="61" Y="9" Width="290" Height="22" Hidden="yes" ShowCondition="REMOVE" Text="{\HSHeading}正在卸载 HShell" />
+        <Control Id="Version" Type="Text" X="62" Y="32" Width="290" Height="17" Text="{\HSNote}v[ProductVersion]    ·    Windows x64    ·    仅当前用户" />
+        <Control Id="Top" Type="Line" X="0" Y="55" Width="370" Height="0" />
+        <Control Id="StatusLabel" Type="Text" X="19" Y="71" Width="39" Height="20" Text="{\WixUI_Font_Title}状态" />
+        <Control Id="ActionText" Type="Text" X="60" Y="72" Width="291" Height="20" NoPrefix="yes" Text="正在检查安装环境，请稍候…">
+          <Subscribe Event="ActionText" Attribute="Text" />
+        </Control>
+        <Control Id="ProgressBar" Type="ProgressBar" X="19" Y="96" Width="332" Height="12" ProgressBlocks="yes" Text="安装进度">
+          <Subscribe Event="SetProgress" Attribute="Progress" />
+        </Control>
+        <Control Id="Hint" Type="Text" X="19" Y="121" Width="332" Height="34" Text="{\HSNote}准备工作可能需要几秒钟，完成后进度条将显示实际进度。" />
+        <Control Id="Bottom" Type="Line" X="0" Y="165" Width="370" Height="0" />
+        <Control Id="Cancel" Type="PushButton" X="290" Y="173" Width="61" Height="20" Cancel="yes" Text="取消">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+      <ProgressText Action="ExecuteAction" Message="正在启动 Windows 安装服务…" />
+      <ProgressText Action="CheckExecution" Message="正在检查安装目录和快捷方式…" />
+      <ProgressText Action="InstallValidate" Message="正在检查磁盘空间和文件占用情况…" />
+      <ProgressText Action="PlanRemoval" Message="正在检查需要移除的文件…" />
+      <ProgressText Action="InstallInitialize" Message="正在准备安装文件…" />
+      <ProgressText Action="GenerateScript" Message="正在准备文件操作…" Template="[1]" />
+      <ProgressText Action="RemoveExistingProducts" Message="正在更新旧版本，保留连接和设置…" />
+      <ProgressText Action="ProcessComponents" Message="正在检查程序组件…" />
+      <ProgressText Action="UnpublishFeatures" Message="正在更新组件信息…" />
+      <ProgressText Action="RemoveRegistryValues" Message="正在清理旧的安装记录…" />
+      <ProgressText Action="RemoveShortcuts" Message="正在移除旧的快捷方式…" />
+      <ProgressText Action="RemoveFiles" Message="正在清理文件…" />
+      <ProgressText Action="RemoveFolders" Message="正在清理目录…" />
+      <ProgressText Action="CreateFolders" Message="正在创建安装目录…" />
+      <ProgressText Action="InstallFiles" Message="正在复制 HShell 程序文件…" />
+      <ProgressText Action="CreateShortcuts" Message="正在创建快捷方式…" />
+      <ProgressText Action="WriteRegistryValues" Message="正在写入安装信息…" />
+      <ProgressText Action="RegisterUser" Message="正在登记当前用户…" />
+      <ProgressText Action="RegisterProduct" Message="正在登记 HShell…" />
+      <ProgressText Action="PublishFeatures" Message="正在保存组件信息…" />
+      <ProgressText Action="PublishProduct" Message="正在保存版本信息…" />
+      <ProgressText Action="InstallFinalize" Message="正在完成最后的操作…" />
+      <ProgressText Action="Rollback" Message="正在撤销更改…" Template="[1]" />
+      <ProgressText Action="RollbackCleanup" Message="正在清理临时文件…" Template="[1]" />
 
       <Dialog Id="HSInstall" Width="370" Height="270" Title="安装 HShell">
         <Control Id="Mark" Type="Icon" X="17" Y="10" Width="36" Height="36" FixedSize="yes" IconSize="48" Text="HShellMark" />
@@ -107,7 +166,9 @@
         </Control>
       </Dialog>
       <InstallUISequence>
-        <Show Dialog="HSInstall" Before="ProgressDlg" Condition="NOT Installed" />
+        <Show Dialog="HSPrepare" Before="AppSearch" />
+        <Show Dialog="HSProgress" Before="ExecuteAction" />
+        <Show Dialog="HSInstall" Before="HSProgress" Condition="NOT Installed" />
         <Show Dialog="HSMaintenance" Before="HSInstall" Condition="Installed AND NOT RESUME AND NOT Preselected AND NOT REMOVE" />
         <Show Dialog="HSComplete" OnExit="success" />
       </InstallUISequence>

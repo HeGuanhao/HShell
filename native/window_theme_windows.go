@@ -27,6 +27,7 @@ func (bar *captionBar) style(hwnd win.HWND, ui *panelPalette) bool {
 	native := set(windows.DWMWA_CAPTION_COLOR, bg)
 	if native {
 		set(windows.DWMWA_TEXT_COLOR, fg)
+		set(windows.DWMWA_BORDER_COLOR, bg)
 	}
 	custom := dark && !native
 	if bar.custom != custom {

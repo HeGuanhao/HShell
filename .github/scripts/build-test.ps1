@@ -34,6 +34,7 @@ $historical = [ordered]@{
     '1.4.2' = '042158114c6988732d9e15dd8b9ef3d11274a3ae05e15aab9e2dc2c09acc38ed'
     '1.5.0' = '497dd6f23d5eaa2f9992ab7ae8117c33aa2bc61041641aeeade28385cbefbfc5'
     '1.6.0' = 'd709d085465c3771d45fe6660a68f36cb3e8cd20650f12e9744d46f203526a5d'
+    '1.6.1' = '800799a2de7d5e084758665e00286e0a431c9d6b56e3e5e33315afa8a9c702ef'
 }
 $previous = foreach ($old in $historical.Keys) {
     $file = Join-Path $env:RUNNER_TEMP "HShell-$old.msi"

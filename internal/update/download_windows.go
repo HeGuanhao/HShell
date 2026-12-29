@@ -42,6 +42,9 @@ func Latest(ctx context.Context, current string) (*Manifest, error) {
 // Download stages only the signed release explicitly approved in About.
 // It never looks up "latest": a newer publication needs its own consent.
 func Download(ctx context.Context, root, current string, approved Manifest, progress Progress) (*Pending, error) {
+	if !registeredInstall(root) {
+		return nil, ErrManual
+	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	return download(ctx, current, filepath.Join(root, "updates"), approved, releaseKey(), openHTTPS, progress)

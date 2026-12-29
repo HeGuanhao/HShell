@@ -143,6 +143,17 @@ static LPCWSTR checkLinks(MSIHANDLE session) {
 }
 
 static LPCWSTR check(MSIHANDLE session) {
+    // The client starts msiexec after its message loop has closed. Give
+    // only that handoff a bounded wait for final log and mutex teardown.
+    wchar_t mode[16]{};
+    if (get(session, L"HSAPPUPDATE", mode)) {
+        for (int i = 0; i < 50; ++i) {
+            HANDLE closing = OpenMutexW(SYNCHRONIZE, FALSE, appMutex);
+            if (!closing) break;
+            CloseHandle(closing);
+            Sleep(100);
+        }
+    }
     HANDLE mutex = OpenMutexW(SYNCHRONIZE, FALSE, appMutex);
     if (mutex || GetLastError() == ERROR_ACCESS_DENIED) {
         if (mutex) CloseHandle(mutex);

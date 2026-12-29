@@ -18,7 +18,7 @@ const developerLine = "开发者  " + developer + "   ·   Windows x64"
 
 type upgrade interface {
 	Version() string
-	Install() error
+	Install(relaunch bool) error
 	Close()
 }
 
@@ -30,6 +30,7 @@ type updateUI struct {
 	cancel              context.CancelFunc
 	pending             upgrade
 	checked, installNow bool
+	installOnExit       bool
 	failed              string
 	checkIssue          diag.Code
 	received, total     int64
@@ -273,6 +274,7 @@ func (a *desktop) finishDownload(p upgrade, err error) {
 			p.Close()
 		}
 		u.failed = updateMessage(err)
+		u.checkIssue = diag.Of(err, diag.UpdateNetwork)
 		a.rememberUpdateError(u.failed)
 		if !a.showingAbout() {
 			a.toast(u.failed, true)
@@ -305,15 +307,30 @@ func (a *desktop) installImpact() string {
 	n, files := a.remote.Count(), a.pendingCount()
 	switch {
 	case n > 0 && files > 0:
-		return fmt.Sprintf("将断开 %d 个 SSH 会话并停止 %d 项传输，请先保存工作。", n, files)
+		return fmt.Sprintf("立即重启会断开 %d 个 SSH 会话并停止 %d 项传输，请先保存工作。", n, files)
 	case n > 0:
-		return fmt.Sprintf("安装前将断开 %d 个 SSH 会话，请先保存工作。", n)
+		return fmt.Sprintf("立即重启会断开 %d 个 SSH 会话，请先保存工作。", n)
 	case files > 0:
-		return fmt.Sprintf("安装前将中断 %d 项文件传输，请先确认进度。", files)
+		return fmt.Sprintf("立即重启会中断 %d 项文件传输，请先确认进度。", files)
 	case len(a.tabs) > 0 || a.value("quick") != "":
-		return "安装前会关闭当前标签，未发送的输入不会保留。请先保存工作。"
+		return "立即重启会关闭当前标签，未发送的输入不会保留。请先保存工作。"
 	default:
-		return "将关闭 HShell 并打开 Windows 安装向导。"
+		return "选择“更新并重启”会关闭 HShell，更新完成后自动重新打开。"
+	}
+}
+
+func (a *desktop) toggleExitUpdate() {
+	u := &a.updates
+	if u.pending == nil || !a.showingAbout() || a.exiting || a.closing || a.hidden {
+		return
+	}
+	u.installOnExit = !u.installOnExit
+	a.refreshVersionLabel()
+	a.dismiss()
+	if u.installOnExit {
+		a.toast("退出 HShell 后将自动更新到 v"+u.pending.Version()+"。可在“关于 HShell”中取消。", false)
+	} else {
+		a.toast("已取消退出时更新，本次使用期间仍可在“关于 HShell”中更新。", false)
 	}
 }
 
@@ -347,10 +364,17 @@ func (a *desktop) drawAbout(r rect) {
 	actionID, later := "check-update", "关闭"
 	switch {
 	case u.pending != nil:
-		title, subtitle, detail = "v"+u.pending.Version()+" 安装包已验证，是否立即安装？", a.installImpact(), "选择“稍后”可继续使用，本次退出时将丢弃尚未安装的更新。"
+		title = "v" + u.pending.Version() + " 更新包已验证"
+		subtitle = "选择“退出时更新”可继续工作，退出后静默升级。选择“稍后”则不自动安装。"
+		detail = a.installImpact()
 		icon, tint = "CheckCircle2", green
-		caption, button, fn = "立即安装", "Download", a.installUpdate
-		actionID, later = "install-update", "稍后"
+		caption, button, fn = "退出时更新", "Clock3", a.toggleExitUpdate
+		actionID, later = "update-on-exit", "稍后"
+		if u.installOnExit {
+			title = "将在退出时更新到 v" + u.pending.Version()
+			subtitle = "当前会话不受影响。正常退出后将静默升级，不会自动重新打开 HShell。"
+			caption, button, fn, actionID = "关闭", "", a.dismiss, "close-about"
+		}
 	case u.cancel != nil:
 		caption, fn = "检查中…", nil
 		title, subtitle, detail = "正在检查新版本…", "正在获取版本和更新说明。", "检查不会下载或安装更新。"
@@ -405,9 +429,19 @@ func (a *desktop) drawAbout(r rect) {
 	by := r.bottom() - 50
 	c.fill(rect{r.x + 1, by - 12, r.w - 2, 1}, border)
 	a.link("release-history", rect{x - 5, by, 133, 33}, "全部版本日志", "Clock3", blue, a.releaseHistory)
-	if actionID == "download-update" || actionID == "open-releases" {
-		a.link("recheck-update", rect{r.right() - 355, by, 103, 33}, "重新检查", "RefreshCw", label, a.checkUpdate)
+	if u.pending != nil {
+		byX := r.right() - 287
+		a.button("install-update", rect{byX, by, 126, 33}, "更新并重启", "RefreshCw", false, a.installUpdate)
+		if u.installOnExit {
+			a.button("update-on-exit", rect{byX - 139, by, 129, 33}, "取消退出时更新", "", false, a.toggleExitUpdate)
+		} else {
+			a.button("close-about", rect{byX - 92, by, 82, 33}, later, "", false, a.dismiss)
+		}
+	} else {
+		if actionID == "download-update" || actionID == "open-releases" {
+			a.link("recheck-update", rect{r.right() - 355, by, 103, 33}, "重新检查", "RefreshCw", label, a.checkUpdate)
+		}
+		a.button("close-about", rect{r.right() - 243, by, 82, 33}, later, "", false, a.dismiss)
 	}
-	a.button("close-about", rect{r.right() - 243, by, 82, 33}, later, "", false, a.dismiss)
 	a.button(actionID, rect{r.right() - 151, by, 127, 33}, caption, button, true, fn)
 }

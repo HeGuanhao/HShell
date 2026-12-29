@@ -43,12 +43,12 @@ try {
         "/OUT:$dll" "/IMPLIB:$obj\setup.lib" user32.lib uuid.lib shell32.lib ole32.lib shlwapi.lib
     if ($LASTEXITCODE) { throw 'Failed to build setup checks' }
     & $compiler @compile /LD "/Fo$obj\rollback_ui.obj" 'installer\rollback_ui.cpp' @link `
-        "/OUT:$rollbackUI" "/IMPLIB:$obj\rollback_ui.lib"
+        "/OUT:$rollbackUI" "/IMPLIB:$obj\rollback_ui.lib" user32.lib
     if ($LASTEXITCODE) { throw 'Failed to build the MSI message handler' }
     if (!$SkipTests) {
         $test = Join-Path $obj 'test-rollback-ui.exe'
         & $compiler @compile "/Fo$obj\test-rollback-ui.obj" 'installer\test-rollback-ui.cpp' @link `
-            "/OUT:$test" "$obj\rollback_ui.lib"
+            "/OUT:$test" "$obj\rollback_ui.lib" user32.lib comctl32.lib
         if ($LASTEXITCODE) { throw 'Failed to build the MSI message tests' }
         & $test
         if ($LASTEXITCODE) { throw 'MSI message tests failed' }

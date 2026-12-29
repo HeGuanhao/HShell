@@ -14,6 +14,7 @@ type captionBar struct {
 }
 
 var getWindowDC = user.NewProc("GetWindowDC")
+var getMenuItemRect = user.NewProc("GetMenuItemRect")
 var captionProc = user.NewProc("DefWindowProcW")
 
 func (bar *captionBar) message(a *desktop, hwnd win.HWND, msg uint32, w, l uintptr) (uintptr, bool) {
@@ -81,12 +82,33 @@ func (bar *captionBar) draw(a *desktop, hwnd win.HWND, dc win.HDC) {
 	if win.IsZoomed(hwnd) {
 		top = info.title.Top - bounds.Top
 	}
-	width := bounds.Right - bounds.Left
+	width, height := bounds.Right-bounds.Left, bounds.Bottom-bounds.Top
+	// With DWM non-client rendering disabled Windows also paints a light
+	// sizing frame and a rule under the caption. Exclude the entire menu
+	// and client, using their actual bounds at the current DPI and zoom.
+	var origin win.POINT
+	var client win.RECT
+	if !win.ClientToScreen(hwnd, &origin) || !win.GetClientRect(hwnd, &client) {
+		return
+	}
+	x, y := origin.X-bounds.Left, origin.Y-bounds.Top
+	if hwnd == a.hwnd && a.menuHandle != 0 {
+		var first win.RECT
+		if ok, _, _ := getMenuItemRect.Call(uintptr(hwnd), uintptr(a.menuHandle), 0, uintptr(unsafe.Pointer(&first))); ok != 0 {
+			bottom = first.Top - bounds.Top
+		}
+	} else {
+		bottom = y
+	}
+	if bottom <= top || bottom > y || x < 0 || y > height || client.Right <= 0 || client.Bottom <= 0 ||
+		win.ExcludeClipRect(dc, x, bottom, x+client.Right, y+client.Bottom) == 0 {
+		return
+	}
 	fill := func(r win.RECT, color ink) {
 		dcBrush.Call(uintptr(dc), uintptr(bgr(color)))
 		fillRect.Call(uintptr(dc), uintptr(unsafe.Pointer(&r)), uintptr(win.GetStockObject(win.DC_BRUSH)))
 	}
-	fill(win.RECT{Right: width, Bottom: bottom}, ui.rail)
+	fill(win.RECT{Right: width, Bottom: height}, ui.rail)
 	win.SetBkMode(dc, win.TRANSPARENT)
 	face := c.makeFont("Segoe MDL2 Assets", 10, normal)
 	old := win.SelectObject(dc, win.HGDIOBJ(face))

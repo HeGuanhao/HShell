@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"charm.land/cvt"
+	"github.com/HeGuanhao/HShell/internal/diag"
 	"github.com/HeGuanhao/HShell/internal/update"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/lxn/win"
@@ -393,12 +394,15 @@ func TestNativeApplicationMenu(t *testing.T) {
 	}
 }
 
-type pendingDouble struct{ closed, installed bool }
+type pendingDouble struct{ closed, installed, relaunch bool }
 
-const testUpdateVersion = "1.6.1"
+const testUpdateVersion = "1.6.3"
 
-func (p *pendingDouble) Close()          { p.closed = true }
-func (p *pendingDouble) Install() error  { p.installed = true; return nil }
+func (p *pendingDouble) Close() { p.closed = true }
+func (p *pendingDouble) Install(relaunch bool) error {
+	p.installed, p.relaunch = true, relaunch
+	return nil
+}
 func (p *pendingDouble) Version() string { return testUpdateVersion }
 
 func TestStartupVersion(t *testing.T) {
@@ -697,21 +701,79 @@ func TestAboutUpdates(t *testing.T) {
 	if z.updates.pending != p {
 		t.Fatal("verified update lost")
 	}
+	z.click("update-on-exit", false)
+	if !s.online() || !z.updates.installOnExit || z.closing || p.installed || p.closed {
+		t.Fatal("scheduling an update must not disturb an active connection")
+	}
 	p.Close()
 	z.updates.pending = nil
 }
 
+func TestManualInstallAfterDownloadCheck(t *testing.T) {
+	z := newStudio(t)
+	z.updates.release = &update.Manifest{Version: testUpdateVersion, Size: 100, Changes: releaseEntries[0].Changes}
+	z.updates.total = 100
+	z.about()
+	z.finishDownload(nil, update.ErrManual)
+	z.render()
+	if z.updates.pending != nil || z.updates.checkIssue != diag.UpdateManual {
+		t.Fatal("missing registration should allow manual upgrade only")
+	}
+	found := false
+	for _, area := range z.areas {
+		if area.id == "install-update" || area.id == "update-on-exit" || area.id == "download-update" {
+			t.Fatal("unexpected in-app action", area.id)
+		}
+		found = found || area.id == "open-releases"
+	}
+	if !found {
+		t.Fatal("missing manual upgrade link")
+	}
+}
+
+func TestScheduleAndCancelUpdate(t *testing.T) {
+	z := newStudio(t)
+	p := &pendingDouble{}
+	z.updates.release = &update.Manifest{Version: p.Version(), Changes: releaseEntries[0].Changes}
+	z.finishDownload(p, nil)
+	z.click("update-on-exit", false)
+	if !z.updates.installOnExit || z.updates.installNow || z.closing || p.installed || p.closed ||
+		z.modal != nil || !strings.Contains(z.versionLabel(), "退出时更新") {
+		t.Fatal("deferred update interrupted the session or lost its indicator")
+	}
+	z.about()
+	z.click("close-about", false)
+	if !z.updates.installOnExit || z.closing || p.installed {
+		t.Fatal("closing About changed the update decision")
+	}
+	z.about()
+	z.click("update-on-exit", false)
+	if z.updates.installOnExit || z.updates.pending != p || z.closing || p.installed {
+		t.Fatal("cancel did not return to the staged state")
+	}
+	if err := z.updates.finishOnExit(true, nil); err != nil || p.installed || !p.closed {
+		t.Fatal("cancelled upgrade was launched", err)
+	}
+}
+
 func TestMSIOnlyOnExplicitInstall(t *testing.T) {
-	for _, tc := range []struct{ consent, closing, fail, want bool }{
-		{false, true, false, false}, {true, false, false, false}, {true, true, true, false}, {true, true, false, true},
+	for _, tc := range []struct{ now, onExit, closing, fail, want bool }{
+		{false, false, true, false, false},
+		{true, false, false, false, false},
+		{true, false, true, true, false},
+		{true, false, true, false, true},
+		{false, true, false, false, false},
+		{false, true, true, true, false},
+		{false, true, true, false, true},
+		{true, true, true, false, true},
 	} {
 		p := &pendingDouble{}
-		u := updateUI{pending: p, installNow: tc.consent}
+		u := updateUI{pending: p, installNow: tc.now, installOnExit: tc.onExit}
 		var err error
 		if tc.fail {
 			err = update.ErrDisk
 		}
-		if got := u.finishOnExit(tc.closing, err); got != err || p.installed != tc.want || !p.closed {
+		if got := u.finishOnExit(tc.closing, err); got != err || p.installed != tc.want || p.relaunch != (tc.want && tc.now) || !p.closed {
 			t.Fatalf("unexpected MSI handoff %+v: %+v %v", tc, p, got)
 		}
 	}

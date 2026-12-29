@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -230,6 +231,24 @@ func TestRejectInvalidApprovalBeforeDownload(t *testing.T) {
 	}
 }
 
+func TestInAppInstallerCommand(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "中文 更新", "hshell-app.msi")
+	for _, relaunch := range []bool{false, true} {
+		cmd, err := installerCommand(name, relaunch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mode := "HSAPPUPDATE=exit"
+		if relaunch {
+			mode = "HSAPPUPDATE=restart"
+		}
+		if !filepath.IsAbs(cmd.Dir) || cmd.Path != filepath.Join(cmd.Dir, "msiexec.exe") ||
+			!slices.Equal(cmd.Args[1:], []string{"/i", name, "/quiet", "/norestart", mode}) {
+			t.Fatal("unexpected MSI command", cmd.Args)
+		}
+	}
+}
+
 func TestSignedMSIHandoffAndCleanup(t *testing.T) {
 	dir := target(t)
 	f := signed(t, []byte(msiHeader+"payload"), "2.0.0")
@@ -263,7 +282,9 @@ func TestSignedMSIHandoffAndCleanup(t *testing.T) {
 		if err := os.Remove(file.Name()); err == nil {
 			t.Fatal("package not locked against deletion")
 		}
-		cleanup(dir, f.key)
+		if missed := cleanup(dir, f.key, "1.4.0"); missed != "" {
+			t.Fatal("busy installer reported as failed")
+		}
 		if _, err := os.Stat(file.Name()); err != nil {
 			t.Fatal("deleted while in use")
 		}
@@ -275,11 +296,18 @@ func TestSignedMSIHandoffAndCleanup(t *testing.T) {
 	if err := p.handoff(nil); !errors.Is(err, ErrIntegrity) {
 		t.Fatal("repeat handoff")
 	}
-	cleanup(dir, releaseKey())
+	if missed := cleanup(dir, releaseKey(), "1.4.0"); missed != "" {
+		t.Fatal("reported an untrusted receipt")
+	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal("incorrect key removed MSI")
 	}
-	cleanup(dir, f.key)
+	if missed := cleanup(dir, f.key, "1.4.0"); missed != "2.0.0" {
+		t.Fatal("no interrupted update notice", missed)
+	}
+	if missed := cleanup(dir, f.key, "1.4.0"); missed != "" {
+		t.Fatal("reported the same update twice")
+	}
 	unchanged(t, dir)
 }
 
@@ -297,7 +325,9 @@ func TestPreserveModifiedPackages(t *testing.T) {
 	if err := os.WriteFile(name, []byte("personal"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cleanup(dir, f.key)
+	if missed := cleanup(dir, f.key, "1.4.0"); missed != "" {
+		t.Fatal("reported an altered package")
+	}
 	if contents(t, name) != "personal" {
 		t.Fatal("deleted a changed file")
 	}
@@ -474,7 +504,9 @@ func TestPublisherArtifacts(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	cleanup(dest, releaseKey())
+	if missed := cleanup(dest, releaseKey(), p.Version()); missed != "" {
+		t.Fatal("reported a completed update", missed)
+	}
 	unchanged(t, dest)
 	t.Log("verified signed MSI", m.Version, m.Size, m.SHA256)
 }

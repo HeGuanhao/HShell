@@ -25,7 +25,7 @@ import (
 
 const (
 	appName        = "HShell"
-	version        = "1.6.1"
+	version        = "1.6.2"
 	appClass       = "HShell.Desktop.1"
 	appMutex       = "Local\\HShell.3d9045c6-8ba2-4517-9bf3-098439fa80d3"
 	wmWork         = 0x8000 + 40
@@ -208,17 +208,17 @@ func runDesktop(root string) error {
 	return err
 }
 
-// "Later" only keeps the download for this session. Closing the application
-// normally must not open a wizard or disconnect another session on its own.
+// Only an explicit choice can start a verified update. A normal exit after
+// "Later", an unexpected WM_QUIT and an error all discard the staged file.
 func (u *updateUI) finishOnExit(closing bool, err error) error {
 	if u.pending == nil {
 		return err
 	}
 	defer u.pending.Close()
-	if err != nil || !closing || !u.installNow {
+	if err != nil || !closing || !(u.installNow || u.installOnExit) {
 		return err
 	}
-	return u.pending.Install()
+	return u.pending.Install(u.installNow)
 }
 func newDesktop(root string) (*desktop, error) {
 	book, err := profiles.Load(filepath.Join(root, "connections.json"))
@@ -247,7 +247,10 @@ func (a *desktop) run(show, withTray bool) error {
 	a.warn(a.prefsError)
 	hwnd := a.hwnd
 	if withTray {
-		update.Cleanup(a.root)
+		if missed := update.Cleanup(a.root, version); missed != "" && a.notice == "" {
+			a.toast("上次更新到 v"+missed+" 未完成，当前仍为 v"+version+"。请在“帮助 → 检查更新”中重试。", true)
+			win.SetTimer(a.hwnd, toastTimer, 8500, 0)
+		}
 		t, err := tray.Start(func() { win.PostMessage(hwnd, wmShow, 0, 0) }, func() { win.PostMessage(hwnd, wmHide, 0, 0) }, func() { win.PostMessage(hwnd, win.WM_CLOSE, 0, 0) })
 		if err == nil {
 			a.tray = t

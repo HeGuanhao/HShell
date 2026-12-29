@@ -42,6 +42,14 @@ go test -count=1 -timeout 27m -v -run '^TestDetachedMonitorFocus$' ./native
 Remove-Item Env:HSHELL_FOCUS_SECONDS
 ```
 
+## 安装进度和静默更新
+
+`TestWindowFrameEdges` 检查 Windows 10 深色标题栏下方以及左右、底部边框，覆盖主窗口、监控、文件、网卡和磁盘明细窗口。使用 DWM 原生配色或高对比度时跳过自绘像素检查。
+
+`TestScheduleAndCancelUpdate` 和 `TestMSIOnlyOnExplicitInstall` 验证预约、取消、重启选择和异常退出。`TestInAppInstallerCommand` 仅核对系统安装程序路径及静默参数，不启动安装。`TestSignedMSIHandoffAndCleanup` 验证签名、文件锁和未完成更新的提示。真实升级只在独立测试账户运行，`installer/test-msi.ps1` 检查缺少旧版时拒绝静默安装，并用已锁定的 MSI 模拟退出时升级。
+
+使用 Windows Installer 的界面预览查看 `HSPrepare` 和 `HSProgress`。确认初始状态、中文高度和取消按钮。在完整安装界面中，准备阶段显示滚动动画，实际进度由 MSI 的 `SetProgress` 事件驱动。静默模式跳过界面。
+
 ## 安装向导的备份文件提示
 
 常规构建会编译并运行 `installer/test-rollback-ui.cpp`，用 MSI 记录验证向导保留原界面级别，只在 `RollbackCleanup` 阶段自动确认符合条件的 1926 / 1307 提示。其他错误码、程序或配置路径、回滚操作以及提供取消或重试的对话框仍走默认处理。此项测试不会安装产品。带安装、升级和卸载的集成测试仅在无现有 HShell 安装的专用测试环境中进行。

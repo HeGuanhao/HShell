@@ -97,7 +97,7 @@ func TestWindowFrameTheme(t *testing.T) {
 		t.Fatalf("menu background %#x", got)
 	}
 	old := itemRect(len(groups))
-	z.updates.release = &update.Manifest{Version: "1.6.2"}
+	z.updates.release = &update.Manifest{Version: testUpdateVersion}
 	z.refreshVersionLabel()
 	check(true)
 	if r := itemRect(len(groups)); r.Right-r.Left <= old.Right-old.Left {
@@ -140,5 +140,57 @@ func TestWindowFrameRepeatedSwitches(t *testing.T) {
 	t.Log("after warm-up", before, "after 20 theme switches", after)
 	if after.gdi > before.gdi+2 || after.objects > before.objects+2 {
 		t.Fatal("menu resources grew across theme switches")
+	}
+}
+
+func TestWindowFrameEdges(t *testing.T) {
+	z := newStudio(t)
+	z.chooseLighting(true)
+	z.render()
+	if !z.captionBar.custom {
+		t.Skip("DWM or high contrast owns the frame")
+	}
+	check := func(hwnd win.HWND, menu win.HMENU) {
+		t.Helper()
+		var b win.RECT
+		var client win.POINT
+		if !win.GetWindowRect(hwnd, &b) || !win.ClientToScreen(hwnd, &client) {
+			t.Fatal("window geometry unavailable")
+		}
+		w, h := b.Right-b.Left, b.Bottom-b.Top
+		top := client.Y - b.Top
+		if menu != 0 {
+			var item win.RECT
+			if ok, _, _ := getMenuItemRect.Call(uintptr(hwnd), uintptr(menu), 0, uintptr(unsafe.Pointer(&item))); ok == 0 {
+				t.Fatal("menu geometry unavailable")
+			}
+			top = item.Top - b.Top
+		}
+		var frame bitmap
+		if !frame.create(z.c.dc, w, h) {
+			t.Fatal("test bitmap")
+		}
+		defer frame.release()
+		win.SendMessage(hwnd, win.WM_PRINT, uintptr(frame.dc), 2)
+		for _, p := range []win.POINT{
+			{X: w / 2, Y: top - 1},
+			{X: client.X - b.Left - 1, Y: h / 2},
+			{X: w - 2, Y: h / 2},
+			{X: w / 2, Y: h - 2},
+		} {
+			if got := win.GetPixel(frame.dc, p.X, p.Y); got != bgr(darkPanels.rail) {
+				t.Fatalf("frame %d at %v has color %#x", hwnd, p, got)
+			}
+		}
+	}
+	check(z.hwnd, z.menuHandle)
+	for _, kind := range []panelKind{panelMonitor, panelFiles, panelNetwork, panelDisk} {
+		z.createPanel(kind, false)
+		p := z.panels()[kind]
+		if p == nil {
+			t.Fatal("no panel", kind)
+		}
+		p.styleCaption(z.panelColors())
+		check(p.hwnd, 0)
 	}
 }

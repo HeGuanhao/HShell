@@ -227,6 +227,8 @@ func (a *desktop) refreshIdleLabels() {
 func (a *desktop) versionLabel() string {
 	if v := a.updates.availableVersion(); v != "" {
 		return "发现新版 v" + v + "   ·   关于 HShell"
+	} else if a.updates.installOnExit && a.updates.pending != nil {
+		return "退出时更新   ·   关于 HShell"
 	} else if a.updates.pending != nil {
 		return "更新已就绪   ·   关于 HShell"
 	}

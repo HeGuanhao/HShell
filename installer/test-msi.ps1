@@ -32,9 +32,9 @@ function Assert-SetupMessages([string]$Path) {
     $view = $db.OpenView('SELECT FileName,Attributes,MessageFilter FROM MsiEmbeddedUI')
     [void]$view.Execute()
     $row = $view.Fetch()
-    # Only FULL UI, and only ERROR, WARNING and ACTIONSTART records.
+    # Only FULL UI, and only ERROR, WARNING, ACTIONSTART and PROGRESS records.
     Assert-SetupResult ($row.StringData(1) -ceq 'HShellRollbackUI.dll' -and
-        $row.IntegerData(2) -eq 1 -and $row.IntegerData(3) -eq 0x106 -and !$view.Fetch()) 'Unexpected embedded UI filter'
+        $row.IntegerData(2) -eq 1 -and $row.IntegerData(3) -eq 0x506 -and !$view.Fetch()) 'Unexpected embedded UI filter'
     [void]$view.Close()
 }
 Assert-SetupMessages $Package
@@ -146,6 +146,8 @@ function Assert-Data([bool]$Managed) {
 }
 Write-Host "Test directory: $qa"
 try {
+    Invoke-SetupTest 'no-previous-install' @('/i',('"'+$Package+'"'),'HSAPPUPDATE=exit') 1603
+    Assert-SetupCode 'no-previous-install' 'HS6005'
     # Do not overwrite a portable build, even in an unattended install.
     $portable=Join-Path $qa 'old\HShell'
     New-Item -ItemType Directory -Path $portable | Out-Null
@@ -255,7 +257,7 @@ try {
         [IO.File]::Copy($UpgradePackage,$staged)
         $pin = [IO.File]::Open($staged,'Open','Read','Read')
         try {
-            Invoke-SetupTest 'upgrade' @('/i',('"'+$staged+'"'))
+            Invoke-SetupTest 'upgrade' @('/i',('"'+$staged+'"'),'HSAPPUPDATE=exit')
         } finally {
             $pin.Dispose()
         }
