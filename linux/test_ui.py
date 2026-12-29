@@ -108,6 +108,8 @@ def test(app, server):
     print("Profile encryption, host key verification and SSH login passed", flush=True)
     wait(lambda: tab.files.path and tab.stats, "SFTP and monitoring")
     assert tab.stats["memory"] > 0 and tab.stats["os"].startswith("Linux")
+    wait(lambda: tab.stats.get("networkReady") and tab.stats["diskIO"]["ready"] and tab.stats["cpu"] >= 0,
+         "automatic initial resource rates", timeout=2.5)
     assert tab.files.path == "/home/demo"
     items = {r[-1]["name"]: r[-1] for r in tab.files.model}
     assert "readme.txt" in items and "配置示例.yaml" in items
@@ -123,8 +125,6 @@ def test(app, server):
     Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text("中文粘贴测试", -1)
     tab.paste()
     wait(lambda: "中文粘贴测试" in text(), "GTK clipboard to SSH")
-    tab.sample()
-    wait(lambda: not tab.sampling, "second resource sample")
     shot("session", app.win)
     print("VTE input and output passed", flush=True)
     app.monitor.toggle()

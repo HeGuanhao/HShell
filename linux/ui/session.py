@@ -248,12 +248,21 @@ class Session:
         def received(data, error):
             self.sampling = False
             if self.alive and self.online:
+                first = not self.stats
                 self.stats = {} if error else data
                 self.monitor_error = error or ""
                 if self.app.active() is self:
                     self.app.monitor.render(self)
                     self.app.update_status()
+                    if first and not error and data["cpu"] < 0:
+                        GLib.timeout_add(500, self.first_rates, data)
         self.call("sample", received)
+
+    def first_rates(self, baseline):
+        # A regular poll or a tab switch may have superseded the baseline.
+        if self.alive and self.online and self.stats is baseline and self.app.active() is self:
+            self.app.poll()
+        return False
 
     def forwarding(self):
         d, pane = dialog(self.app.win, "本地端口转发", "添加转发", 480)

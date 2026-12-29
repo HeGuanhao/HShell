@@ -337,6 +337,7 @@ func (a *desktop) activate(t *sessionTab) {
 	if t == a.active {
 		return
 	}
+	a.resetPointer()
 	if old := a.active; old != nil {
 		if old.online() {
 			old.draft = a.value("command")
@@ -496,7 +497,7 @@ func (a *desktop) receive(e remote.Event) {
 		a.profiles = a.book.List()
 		if t == a.active {
 			a.resizeTerminal()
-			a.queueSample(25)
+			a.sample()
 			a.loadFiles(t.path, "reload")
 			if a.modal == nil {
 				a.focus("terminal")
@@ -594,6 +595,20 @@ func (p preferences) sampleInterval(t *sessionTab) int {
 	}
 }
 
+// CPU and device rates need two observations. Only shorten the gap
+// after the first successful baseline, and only for visible counters.
+func (p preferences) sampleDelayMS(t *sessionTab, first bool) int {
+	if s := t.stats; first && s != nil && t.sampleError == "" {
+		h := p.HiddenMetrics
+		if !h[metricCPU] && s.CPU < 0 ||
+			!h[metricNetwork] && len(s.Interfaces) > 0 && !s.NetworkReady ||
+			!h[metricIO] && len(s.Disks) > 0 && !s.DiskIO.Ready {
+			return 500
+		}
+	}
+	return p.sampleInterval(t) * 1000
+}
+
 func (a *desktop) canSample() bool {
 	return !a.hidden && !a.prefs.NoMonitor && !a.prefs.NoSidebar && a.active.online() && !a.closing
 }
@@ -624,6 +639,7 @@ func (a *desktop) sample() {
 				a.queueSample(100)
 				return
 			}
+			first := t.stats == nil
 			if err != nil {
 				if t.sampleError == "" {
 					a.lastCode = diag.Of(err, diag.Monitor)
@@ -650,7 +666,7 @@ func (a *desktop) sample() {
 					return
 				}
 			}
-			a.queueSample(a.prefs.sampleInterval(t) * 1000)
+			a.queueSample(a.prefs.sampleDelayMS(t, first))
 			a.invalidate()
 		})
 	}()

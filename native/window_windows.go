@@ -1,4 +1,4 @@
-// HShell is a single-window, native Windows SSH and SFTP client.
+// HShell is a native Windows SSH and SFTP client.
 // The Win32 message thread owns all terminal buffers, state and drawing objects.
 // SSH and disk workers only hand it immutable results through the dispatch queue.
 package main
@@ -25,7 +25,7 @@ import (
 
 const (
 	appName        = "HShell"
-	version        = "1.6.0"
+	version        = "1.6.1"
 	appClass       = "HShell.Desktop.1"
 	appMutex       = "Local\\HShell.3d9045c6-8ba2-4517-9bf3-098439fa80d3"
 	wmWork         = 0x8000 + 40
@@ -54,6 +54,7 @@ type zone struct {
 }
 type desktop struct {
 	floatMonitor, floatFiles, renderingPanel      *floatingPanel
+	floatNetwork, floatDisk                       *floatingPanel
 	panelClassReady                               bool
 	gripX, gripY                                  int
 	confirmRisk                                   func(title, message string) bool
@@ -81,6 +82,7 @@ type desktop struct {
 	wheelDelta                                    int
 	hwnd                                          win.HWND
 	message                                       win.MSG
+	priorityTurns                                 int
 	inst                                          win.HINSTANCE
 	icons                                         windowIcons
 	process                                       processIdentity
@@ -291,7 +293,9 @@ func (a *desktop) nextMessage() int32 {
 			*m = win.MSG{HWnd: a.hwnd, Message: wmWork}
 			return 1
 		}
-		if len(a.work) > 0 && m.Message == wmWork && !a.closing {
+		// Limit filtered peeks: a continuous stream of priority messages
+		// must not starve posted commands (including tray show/quit).
+		if len(a.work) > 0 && m.Message == wmWork && !a.closing && a.priorityTurns < 8 {
 			// Keyboard messages go ahead of routine notifications from
 			// IMEs and other helper windows sharing this desktop thread.
 			if win.PeekMessage(m, 0, win.WM_KEYFIRST, win.WM_KEYLAST, win.PM_REMOVE) ||
@@ -301,9 +305,11 @@ func (a *desktop) nextMessage() int32 {
 				if m.Message == win.WM_QUIT {
 					return 0
 				}
+				a.priorityTurns++
 				return 1
 			}
 		}
+		a.priorityTurns = 0
 		if win.PeekMessage(m, 0, 0, 0, win.PM_REMOVE) {
 			if m.Message == win.WM_QUIT {
 				return 0
@@ -548,6 +554,20 @@ func (a *desktop) quit() {
 	win.DestroyWindow(a.hwnd)
 }
 
+// BeginPaint can synchronously re-enter Go (e.g. WM_ERASEBKGND). Keep
+// Windows' output buffer at a stable address even if that callback grows
+// the Go stack. Each nested paint needs its own BeginPaint/EndPaint pair.
+func withWindowPaint(hwnd win.HWND, draw func(win.HDC, win.RECT)) {
+	var ps win.PAINTSTRUCT
+	var pin runtime.Pinner
+	pin.Pin(&ps)
+	defer pin.Unpin()
+	if dc := win.BeginPaint(hwnd, &ps); dc != 0 {
+		defer win.EndPaint(hwnd, &ps)
+		draw(dc, ps.RcPaint)
+	}
+}
+
 func dispatchWindow(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 	a := currentDesktop
 	if a == nil {
@@ -597,12 +617,7 @@ func dispatchWindow(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 	case win.WM_ERASEBKGND:
 		return 1
 	case win.WM_PAINT:
-		var ps win.PAINTSTRUCT
-		dc := win.BeginPaint(hwnd, &ps)
-		if dc != 0 {
-			a.paint(dc, ps.RcPaint)
-			win.EndPaint(hwnd, &ps)
-		}
+		withWindowPaint(hwnd, a.paint)
 	case wmDPIChanged:
 		a.mouseLeave()
 		if l == 0 {

@@ -283,6 +283,12 @@ func (c *canvas) rateChart(r rect, points []rate, ui *panelPalette) {
 	xy := func(i int, n int64) (int, int) {
 		return r.right() - 1 - (len(points)-1-i)*(r.w-1)/(monitorPoints-1), r.bottom() - 6 - int(float64(r.h-9)*float64(n)/float64(peak))
 	}
+	if len(points) == 1 {
+		x, y := xy(0, points[0].rx)
+		c.dot(x-1, y, 2, ui.blue)
+		_, y = xy(0, points[0].tx)
+		c.dot(x-1, y, 2, ui.green)
+	}
 	for i := 1; i < len(points); i++ {
 		p, q := points[i-1], points[i]
 		x1, y1 := xy(i-1, p.rx)

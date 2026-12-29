@@ -23,7 +23,7 @@ type authQuestion struct {
 
 type popup struct {
 	neverIdle                            bool
-	metrics                              metricDialog
+	checkedMetrics                       [metricCount]bool
 	testID                               string
 	treeDelete                           bool
 	demoSize                             int
@@ -54,22 +54,21 @@ func blank() profiles.Profile {
 }
 func (a *desktop) display(d *popup, focus string) {
 	a.dismissTabMenu()
+	a.resetPointer()
 	a.clearModalFields()
 	a.modal = d
 	a.focusNext = focus
 	a.notice = ""
-	a.down = ""
-	a.hot = ""
 	a.invalidate()
 }
 func (a *desktop) dismiss() {
 	if a.modal == nil {
 		return
 	}
+	a.resetPointer()
 	a.clearModalFields()
 	a.modal = nil
 	a.focusNext = "terminal"
-	a.hot = ""
 	a.invalidate()
 }
 func (a *desktop) dismissOrBack() {
@@ -269,8 +268,6 @@ func (a *desktop) submitDialog(launch bool) {
 		a.saveIdle(d)
 	case "monitor-items":
 		a.applyMonitorItems(d)
-	case "metrics":
-		a.dismiss()
 	case "favorite", "workspace":
 		a.warn(a.saveLibraryDialog(d))
 	case "argument":
@@ -439,8 +436,6 @@ func (a *desktop) drawDialog() {
 		width, height = 816, min(a.h-38, 498)
 	case "open-tab":
 		width, height = 710, min(a.h-38, 185+53*min(6, len(a.profiles)))
-	case "metrics":
-		width, height = 910, min(480, a.h-20)
 	case "monitor-items":
 		width, height = 464, 350
 	case "edit":
@@ -494,10 +489,6 @@ func (a *desktop) drawDialog() {
 		*(*uint32)(shadow.data) = 0xff0c1d34
 		win.AlphaBlend(c.dc, 0, 0, c.w, c.h, shadow.dc, 0, 0, 1, 1, win.BLENDFUNCTION{SourceConstantAlpha: 95})
 		shadow.release()
-	}
-	if d.kind == "metrics" {
-		a.drawMetrics(r, d)
-		return
 	}
 	c.box(r, white, 0xcbd7e5, 10)
 	c.fill(rect{r.x + 1, r.y + 48, w - 2, 1}, border)
@@ -620,8 +611,8 @@ func (a *desktop) drawDialog() {
 	x, y := r.right()-22, foot.y+11
 	if d.kind == "monitor-items" {
 		a.link("monitor-all", rect{r.x + 16, y, 112, 33}, "恢复全部项目", "", blue, func() {
-			for i := range d.metrics.checked {
-				d.metrics.checked[i] = true
+			for i := range d.checkedMetrics {
+				d.checkedMetrics[i] = true
 			}
 			a.invalidate()
 		})

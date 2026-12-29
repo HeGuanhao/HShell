@@ -75,6 +75,11 @@ func (a *desktop) key(k int, hwnd win.HWND) bool {
 	return a.press(k, hwnd, mods())
 }
 func (a *desktop) press(k int, hwnd win.HWND, m cvt.KeyMod) bool {
+	// Let the independent detail window handle its own keys, including
+	// Escape and Alt+F4. They must not be sent to the SSH session.
+	if p := a.panelForWindow(hwnd); p != nil && p.kind.details() {
+		return false
+	}
 	if a.tabMenu.target != nil {
 		a.dismissTabMenu()
 		if k == win.VK_ESCAPE {
@@ -447,7 +452,24 @@ func (a *desktop) character(u uint16) {
 	t.term.SendText(string(r))
 	a.schedule()
 }
+
+// A dialog or tab can change while click messages from the previous frame
+// are still queued. Discard the old callbacks before accepting more input.
+func (a *desktop) resetPointer() {
+	clear(a.areas)
+	a.areas = a.areas[:0]
+	a.down, a.hot, a.hoverCursor = "", "", 0
+	if a.drag != "" {
+		a.drag = ""
+		a.stopSelectionScroll()
+		win.ReleaseCapture()
+	}
+}
+
 func (a *desktop) pointer(msg uint32, x, y int) {
+	if len(a.areas) == 0 || a.renderingPanel != nil {
+		return
+	}
 	a.mx, a.my = x, y
 	onMenu := a.tabMenu.hit(x, y) != nil
 	if !onMenu && (!a.tabMenu.anchor.in(x, y) || msg != win.WM_MOUSEMOVE) {
@@ -677,7 +699,7 @@ func (a *desktop) handleWheel(loc layout, x, y, delta int, remainder *int, main 
 		return
 	}
 	if d := a.modal; d != nil {
-		if d.kind == "manager" || d.kind == "open-tab" || d.kind == "metrics" {
+		if d.kind == "manager" || d.kind == "open-tab" {
 			d.top = max(0, d.top-steps*3)
 			a.invalidate()
 		}

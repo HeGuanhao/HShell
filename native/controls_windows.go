@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 	"unicode/utf16"
 	"unsafe"
@@ -413,6 +414,14 @@ func (a *desktop) chooseFiles(title, suggest string, save, multi bool) []string 
 	of := win.OPENFILENAME{HwndOwner: a.hwnd, LpstrTitle: wide(title), LpstrFile: &b[0], NMaxFile: uint32(len(b)), LpstrFilter: &filter[0], NFilterIndex: 1,
 		Flags: win.OFN_EXPLORER | win.OFN_PATHMUSTEXIST | win.OFN_NOCHANGEDIR | win.OFN_HIDEREADONLY}
 	of.LStructSize = uint32(unsafe.Sizeof(of))
+	// The native picker holds this pointer while its nested message loop
+	// invokes our window procedures. A callback can move the calling stack.
+	var pin runtime.Pinner
+	pin.Pin(&of)
+	defer pin.Unpin()
+	pin.Pin(of.LpstrTitle)
+	pin.Pin(of.LpstrFile)
+	pin.Pin(of.LpstrFilter)
 	if save {
 		// All save flows publish a new file. Avoid asking to overwrite an
 		// existing path which cannot safely be replaced by the worker.

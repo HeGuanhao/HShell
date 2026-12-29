@@ -8,6 +8,84 @@ import (
 	"github.com/lxn/win"
 )
 
+func TestMonitorInitialDelay(t *testing.T) {
+	p := defaultPrefs()
+	for _, tc := range []struct {
+		metric int
+		stats  remote.Stats
+	}{
+		{metricCPU, remote.Stats{CPU: -1}},
+		{metricNetwork, remote.Stats{Interfaces: []remote.NetworkDevice{{Name: "eth0"}}}},
+		{metricIO, remote.Stats{Disks: []remote.DiskDevice{{Name: "sda"}}}},
+	} {
+		tab := &sessionTab{stats: &tc.stats}
+		if p.sampleDelayMS(tab, true) != 500 || p.sampleDelayMS(tab, false) != 4000 {
+			t.Fatalf("expected one fast follow-up for metric %d", tc.metric)
+		}
+		p.HiddenMetrics[tc.metric] = true
+		if p.sampleDelayMS(tab, true) != 4000 {
+			t.Fatalf("hidden metric %d requested a follow-up", tc.metric)
+		}
+		p.HiddenMetrics[tc.metric] = false
+	}
+	tab := &sessionTab{stats: &remote.Stats{CPU: 0, NetworkReady: true, DiskIO: remote.DiskRates{Ready: true}}}
+	if p.sampleDelayMS(tab, true) != 4000 {
+		t.Fatal("unnecessary extra sample")
+	}
+	tab.stats, tab.sampleError = nil, "failed"
+	if p.sampleDelayMS(tab, true) != 30000 {
+		t.Fatal("initial error bypassed retry backoff")
+	}
+}
+
+func TestMonitorDisabledOnConnect(t *testing.T) {
+	z := newStudio(t)
+	z.prefs.NoMonitor = true
+	server, tab := z.launch()
+	if tab.sampling || tab.stats != nil || server.Samples() != 0 {
+		t.Fatal("disabled monitor sampled on connect")
+	}
+}
+
+func TestMonitorFirstRates(t *testing.T) {
+	z := newStudio(t)
+	z.prefs.Interval, z.prefs.FixedInterval = 60, true
+	server, tab := z.launch()
+	// launch only drains work, not timers. The ready event must start the
+	// baseline even when Windows has not yet dispatched a WM_TIMER.
+	z.wait("initial sample", func() bool { return !tab.sampling })
+	if server.Samples() != 1 || tab.stats == nil || tab.stats.CPU >= 0 ||
+		tab.stats.NetworkReady || tab.stats.DiskIO.Ready || len(tab.traffic)+len(tab.diskTraffic) != 0 {
+		t.Fatalf("expected just the baseline on connect, samples=%d error=%q", server.Samples(), tab.sampleError)
+	}
+	const checkpoint = 909
+	if win.SetTimer(z.hwnd, checkpoint, 1800, 0) == 0 {
+		t.Fatal("checkpoint timer")
+	}
+	defer win.KillTimer(z.hwnd, checkpoint)
+	start := time.Now()
+	var first time.Duration
+	for {
+		if z.nextMessage() <= 0 {
+			t.Fatal("message loop stopped")
+		}
+		m := &z.message
+		if m.Message == win.WM_TIMER && m.WParam == checkpoint {
+			break
+		}
+		win.TranslateMessage(m)
+		win.DispatchMessage(m)
+		if first == 0 && tab.stats.NetworkReady && tab.stats.DiskIO.Ready {
+			first = time.Since(start)
+		}
+	}
+	if server.Samples() != 2 || first == 0 || tab.stats.CPU != 25 || len(tab.traffic) != 1 || len(tab.diskTraffic) != 1 ||
+		tab.stats.RX <= 0 || tab.stats.DiskIO.Read <= 0 || z.prefs.sampleInterval(tab) != 60 {
+		t.Fatalf("expected one fast follow-up then normal interval, samples=%d delay=%v error=%q", server.Samples(), first, tab.sampleError)
+	}
+	t.Logf("first network and disk rates after baseline: %v", first)
+}
+
 func TestHomeLightingSelection(t *testing.T) {
 	z := newStudio(t)
 	for _, test := range []struct {

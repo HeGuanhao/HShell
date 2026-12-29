@@ -15,6 +15,42 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// Posted mouse messages can run before the next WM_PAINT. A dialog
+// transition must retire the old hit targets immediately.
+func TestDialogClickBeforeRepaint(t *testing.T) {
+	z := newStudio(t)
+	button := func(id string) rect {
+		t.Helper()
+		for _, area := range z.areas {
+			if area.id == id {
+				return area.rect
+			}
+		}
+		t.Fatal("missing button", id)
+		return rect{}
+	}
+	click := func(r rect) {
+		x, y := r.x+r.w/2, r.y+r.h/2
+		z.pointer(win.WM_LBUTTONDOWN, x, y)
+		z.pointer(win.WM_LBUTTONUP, x, y)
+	}
+	newButton := button("new")
+	z.monitorItems()
+	dialog := z.modal
+	click(newButton)
+	if z.modal != dialog {
+		t.Fatal("background click replaced the dialog before repaint")
+	}
+	z.render()
+	metric := button("metric-0")
+	z.dismiss()
+	before := dialog.checkedMetrics
+	click(metric)
+	if before != dialog.checkedMetrics {
+		t.Fatal("click delivered to a dismissed dialog")
+	}
+}
+
 // A single Windows wakeup can represent many callbacks. Deliver all of
 // them, including the last one, even if no further network work arrives.
 func TestCoalescedWakeups(t *testing.T) {

@@ -279,14 +279,18 @@ func TestAppearanceResources(t *testing.T) {
 		z.render()
 		z.wait("all resize requests", func() bool { return !tab.resizing })
 		z.drain()
+		z.wait("monitor before measuring", func() bool { return !tab.sampling })
 		gdi.NewProc("GdiFlush").Call()
 		runtime.GC()
 	}
-	loop(6)
+	// Compare identical workloads. The first full pass also initializes
+	// runtime worker threads and timers used by the initial rate sample.
+	const changes = 72
+	loop(changes)
 	before := readFootprint()
-	loop(72)
+	loop(changes)
 	after := readFootprint()
-	t.Logf("72 changes before %s after %s", before, after)
+	t.Logf("%d changes before %s after %s", changes, before, after)
 	if after.gdi > before.gdi+4 || after.objects > before.objects+2 || after.handles > before.handles+10 {
 		t.Fatal("unexpected resource growth")
 	}

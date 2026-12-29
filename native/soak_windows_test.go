@@ -30,8 +30,10 @@ func TestSoak(t *testing.T) {
 	if floating {
 		z.command(cmdFloatMonitor)
 		z.command(cmdFloatFiles)
+		z.openMetrics(tab, true)
+		z.openMetrics(tab, false)
 		z.render()
-		if z.floatFiles == nil || z.floatMonitor == nil {
+		if z.floatFiles == nil || z.floatMonitor == nil || z.floatNetwork == nil || z.floatDisk == nil || z.modal != nil {
 			t.Fatal("missing floating panels")
 		}
 	}
@@ -70,8 +72,15 @@ func TestSoak(t *testing.T) {
 			if !tab.online() || tab.stats == nil || len(tab.traffic) > monitorPoints || len(tab.diskTraffic) > monitorPoints || z.remote.Count() != 1 {
 				t.Fatalf("session lost: %s %s", tab.msg, tab.sampleError)
 			}
-			if floating && (z.floatMonitor == nil || z.floatFiles == nil || (z.floatMonitor.c.dc == 0) != hidden || (z.floatFiles.c.dc == 0) != hidden) {
-				t.Fatal("incorrect floating surface lifecycle")
+			if floating {
+				for kind, p := range z.panels() {
+					if p == nil || (p.c.dc == 0) != hidden || p.tab != tab {
+						t.Fatal("incorrect floating surface lifecycle", kind)
+					}
+					if !hidden && p.kind.details() && p.metrics.view.stats != tab.stats {
+						t.Fatal("stale device table", kind)
+					}
+				}
 			}
 			if elapsed >= time.Duration(seconds)*time.Second {
 				if samples < 2 {

@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/HeGuanhao/HShell/internal/remote"
+	"github.com/lxn/win"
 )
 
 const (
@@ -21,17 +22,53 @@ const (
 	metricCount
 )
 
-type metricDialog struct {
-	checked [metricCount]bool
-	network bool
-	column  int
-	desc    bool
+type metricTable struct {
+	column, top, visible, total int
+	desc                        bool
+	view                        metricView
+}
+
+// Each successful poll replaces the Stats snapshot. The other fields cover
+// changes that can happen without a new snapshot, such as hiding a metric.
+type metricView struct {
+	stats    *remote.Stats
+	status   string
+	interval int
+	dark     bool
+}
+
+func (a *desktop) metricView(kind panelKind) metricView {
+	t := a.active
+	v := metricView{dark: a.prefs.DarkPanels}
+	switch {
+	case t == nil:
+		v.status = "未选择终端"
+	case t.state == "opening":
+		v.status = "正在连接…"
+	case !t.online():
+		v.status = "连接已断开"
+	case !a.canSample():
+		v.status = "监控已暂停"
+	case kind == panelNetwork && a.prefs.HiddenMetrics[metricNetwork], kind == panelDisk && a.prefs.HiddenMetrics[metricIO]:
+		v.status = "已停止采集此项，可在自定义监控项目中重新开启"
+	default:
+		v.stats, v.interval = t.stats, a.prefs.sampleInterval(t)
+		switch {
+		case t.sampleError != "" && t.stats == nil:
+			v.status = "采样失败，请检查监控栏中的错误信息"
+		case t.sampleError != "":
+			v.status = "采样失败，显示上次结果"
+		case t.stats == nil:
+			v.status = "正在采样…"
+		}
+	}
+	return v
 }
 
 func (a *desktop) monitorItems() {
 	d := &popup{kind: "monitor-items", title: "自定义监控项目", icon: "Settings2"}
 	for i, hidden := range a.prefs.HiddenMetrics {
-		d.metrics.checked[i] = !hidden
+		d.checkedMetrics[i] = !hidden
 	}
 	a.display(d, "terminal")
 }
@@ -41,27 +78,27 @@ func (a *desktop) drawMonitorItems(r rect, d *popup) {
 	names := [metricCount]string{"主机与系统信息", "CPU", "内存", "交换区", "网络流量", "磁盘 I/O", "磁盘空间", "进程"}
 	for i, name := range names {
 		x, y := r.x+i%2*(r.w/2), r.y+35+i/2*35
-		a.check("metric-"+strconv.Itoa(i), rect{x, y, r.w/2 - 6, 29}, name, &d.metrics.checked[i])
+		a.check("metric-"+strconv.Itoa(i), rect{x, y, r.w/2 - 6, 29}, name, &d.checkedMetrics[i])
 	}
 	a.c.text(rect{r.x, r.y + 182, r.w, 24}, "取消网络、磁盘或进程项目，也会停止对应的采集。", 12, normal, label, left)
 }
 
 func (a *desktop) applyMonitorItems(d *popup) {
-	if !slices.Contains(d.metrics.checked[:], true) {
+	if !slices.Contains(d.checkedMetrics[:], true) {
 		a.toast("请至少保留一项，或在偏好设置中关闭监控", true)
 		return
 	}
-	for i, v := range d.metrics.checked {
+	for i, v := range d.checkedMetrics {
 		a.prefs.HiddenMetrics[i] = !v
 	}
 	for _, t := range a.tabs {
-		if !d.metrics.checked[metricIO] {
+		if !d.checkedMetrics[metricIO] {
 			t.diskTraffic = nil
 		}
-		if !d.metrics.checked[metricNetwork] {
+		if !d.checkedMetrics[metricNetwork] {
 			t.traffic = nil
 		}
-		if !d.metrics.checked[metricProcesses] {
+		if !d.checkedMetrics[metricProcesses] {
 			t.processQuery.Page = 0
 		}
 	}
@@ -76,11 +113,38 @@ func (a *desktop) monitorRequest(t *sessionTab) remote.MonitorRequest {
 	return remote.MonitorRequest{ProcessQuery: t.processQuery, SkipNetwork: h[metricNetwork], SkipIO: h[metricIO], SkipSpace: h[metricSpace], SkipProcesses: h[metricProcesses]}
 }
 
+func metricPanelKind(network bool) panelKind {
+	if network {
+		return panelNetwork
+	}
+	return panelDisk
+}
+
 func (a *desktop) openMetrics(t *sessionTab, network bool) {
-	if t == nil || t != a.active || !t.online() || a.modal != nil {
+	if t != a.active || !a.canSample() || a.modal != nil {
 		return
 	}
-	a.display(&popup{kind: "metrics", tab: t, metrics: metricDialog{network: network, column: serverOrder}}, "terminal")
+	kind := metricPanelKind(network)
+	p := a.panels()[kind]
+	if p == nil {
+		a.createPanel(kind, false)
+		return
+	}
+	// Only a deliberate click brings a table back above the terminal.
+	if win.IsWindowVisible(a.hwnd) {
+		if win.IsIconic(p.hwnd) {
+			win.ShowWindow(p.hwnd, win.SW_SHOWNOACTIVATE)
+		}
+		win.SetWindowPos(p.hwnd, win.HWND_TOP, 0, 0, 0, 0, win.SWP_NOMOVE|win.SWP_NOSIZE|win.SWP_NOACTIVATE|win.SWP_SHOWWINDOW)
+	}
+}
+
+func (p *floatingPanel) scrollMetrics(delta int) {
+	m := &p.metrics
+	if top := clamp(m.top+delta, 0, m.total-m.visible); top != m.top {
+		m.top = top
+		p.invalidate()
+	}
 }
 
 // Keep raw numbers for sorting. Formatting is only performed for visible rows.
@@ -116,7 +180,7 @@ func (r deviceRow) available(i int) bool {
 	return r.ready && (r.timing || (i != 1 && i != 3 && i != 4 && i != 7))
 }
 
-func (d *metricDialog) sortRows(rows []deviceRow) {
+func (d *metricTable) sortRows(rows []deviceRow) {
 	if d.column == serverOrder {
 		return
 	}
@@ -145,13 +209,11 @@ func (d *metricDialog) sortRows(rows []deviceRow) {
 	})
 }
 
-func (a *desktop) drawMetrics(r rect, d *popup) {
+func (a *desktop) drawMetrics(r rect, p *floatingPanel) {
 	ui, c := a.panelColors(), &a.c
-	m, t := &d.metrics, d.tab
-	st := t.stats
-	if !t.online() || t != a.active {
-		st = nil
-	}
+	m, network := &p.metrics, p.kind == panelNetwork
+	m.view = a.metricView(p.kind)
+	st := m.view.stats
 	title, icon := "磁盘 I/O 明细", "HardDrive"
 	columns := [9]string{"设备", "rMB/s", "r_await", "wMB/s", "w_await", "%util", "r/s", "w/s", "aqu-sz"}
 	tips := [9]string{"块设备名称", "每秒读取的 MiB", "平均读等待时间，含排队和服务时间（毫秒）", "每秒写入的 MiB", "平均写等待时间，含排队和服务时间（毫秒）", "采样期内有 I/O 的时间占比", "每秒完成的读请求", "每秒完成的写请求", "平均队列长度"}
@@ -160,7 +222,7 @@ func (a *desktop) drawMetrics(r rect, d *popup) {
 	if st != nil && st.DiskLimited {
 		foot = "设备数量超过限制，仅显示前 128 块盘，不计算合计。读写为 MiB/s，等待时间为毫秒。"
 	}
-	if m.network {
+	if network {
 		title, icon = "网卡流量明细", "Network"
 		columns = [9]string{"网卡", "接收/s", "发送/s", "收包/s", "发包/s", "收错/s", "发错/s", "收丢/s", "发丢/s"}
 		tips = [9]string{"接口名称", "接收字节速率", "发送字节速率", "每秒接收包数", "每秒发送包数", "每秒接收错误数", "每秒发送错误数", "每秒接收丢包数", "每秒发送丢包数"}
@@ -170,21 +232,26 @@ func (a *desktop) drawMetrics(r rect, d *popup) {
 		}
 		empty = "未返回网卡统计，请检查 Linux /proc/net/dev 的访问权限"
 	}
-	if !t.online() {
-		empty = "连接已断开"
+	if st == nil {
+		empty = m.view.status
 	}
-	rows := deviceRows(st, m.network)
+	rows := deviceRows(st, network)
 	m.sortRows(rows)
-	c.box(r, ui.base, ui.border, 9)
+	c.fill(r, ui.base)
 	x, y := r.x+20, r.y+14
 	c.symbol(rect{x, y + 4, 18, 18}, icon, ui.blue)
 	c.text(rect{x + 27, y, 165, 26}, title, 15, bold, ui.text, left)
-	label := fmt.Sprintf("%s   ·   %d 秒刷新   ·   %d 项", t.p.Name, a.prefs.sampleInterval(t), len(rows))
-	if t.sampleError != "" {
-		label = "采样失败，显示上次结果"
+	if p.tab != nil {
+		label := login(p.tab.p)
+		if st != nil {
+			status := m.view.status
+			if status == "" {
+				status = fmt.Sprintf("%d 秒刷新", m.view.interval)
+			}
+			label += fmt.Sprintf("   ·   %s   ·   %d 项", status, len(rows))
+		}
+		c.text(rect{x + 195, y, r.w - 235, 26}, label, 12, normal, ui.label, right)
 	}
-	c.text(rect{x + 195, y, r.w - 268, 26}, label, 12, normal, ui.label, right)
-	a.panelTool("dialog-close", rect{r.right() - 43, y - 2, 28, 28}, "X", "关闭", ui.label, a.dismiss)
 	y += 39
 	tableWidth := r.w - 40
 	col := (tableWidth - 140) / 8
@@ -227,19 +294,20 @@ func (a *desktop) drawMetrics(r rect, d *popup) {
 			default:
 				m.desc = true
 			}
-			d.top = 0
-			a.invalidate()
+			m.top = 0
+			p.invalidate()
 		})
 	}
 	y += 32
 	visible := max(1, (r.bottom()-y-82)/30)
-	d.top = clamp(d.top, 0, len(rows)-visible)
+	m.visible, m.total = visible, len(rows)
+	m.top = clamp(m.top, 0, len(rows)-visible)
 	if len(rows) == 0 {
 		c.text(rect{x, y, tableWidth, visible * 30}, empty, 13, normal, ui.label, center)
 	}
-	for i := d.top; i < min(d.top+visible, len(rows)); i++ {
+	for i := m.top; i < min(m.top+visible, len(rows)); i++ {
 		row := rows[i]
-		line := rect{x, y + (i-d.top)*30, tableWidth, 30}
+		line := rect{x, y + (i-m.top)*30, tableWidth, 30}
 		id := fmt.Sprintf("device-%d", i)
 		if a.hot == id {
 			c.fill(line, ui.hover)
@@ -252,33 +320,33 @@ func (a *desktop) drawMetrics(r rect, d *popup) {
 			text := "—"
 			if row.available(j) {
 				text = fmt.Sprintf("%.2f", n)
-				if m.network && j < 2 {
+				if network && j < 2 {
 					text = pretty(int64(n))
 				}
 				if j == 0 {
 					tint = ui.blue
 				}
-				if (m.network && j == 1) || (!m.network && j == 2) {
+				if (network && j == 1) || (!network && j == 2) {
 					tint = ui.green
 				}
-				if m.network && j >= 4 && n > 0 {
+				if network && j >= 4 && n > 0 {
 					tint = ui.amber
 				}
 			}
 			c.text(rect{x + nameWidth + j*col + 2, line.y, col - 8, 30}, text, 12, mono, tint, right)
 		}
 	}
-	a.scrollMark(rect{x + tableWidth, y, 12, visible * 30}, len(rows), visible, d.top, ui.thumb)
+	a.scrollMark(rect{x + tableWidth, y, 12, visible * 30}, len(rows), visible, m.top, ui.thumb)
 	bottom := r.bottom() - 68
 	c.text(rect{x, bottom, tableWidth, 22}, foot, 12, normal, ui.label, left)
 	c.text(rect{x, bottom + 26, tableWidth - 205, 26}, "点击列头排序，再次点击反向，第三次取消。横线表示正在采样或数据不可用。", 12, normal, ui.dim, left)
 	if len(rows) > visible {
-		c.text(rect{r.right() - 215, bottom + 26, 122, 26}, fmt.Sprintf("%d–%d / %d", d.top+1, min(d.top+visible, len(rows)), len(rows)), 12, normal, ui.label, right)
+		c.text(rect{r.right() - 215, bottom + 26, 122, 26}, fmt.Sprintf("%d–%d / %d", m.top+1, min(m.top+visible, len(rows)), len(rows)), 12, normal, ui.label, right)
 		for i, key := range []string{"ArrowLeft", "ArrowRight"} {
-			next := clamp(d.top+(2*i-1)*visible, 0, len(rows)-visible)
+			delta := (2*i - 1) * visible
 			var fn func()
-			if next != d.top {
-				fn = func() { d.top = next; a.invalidate() }
+			if clamp(m.top+delta, 0, len(rows)-visible) != m.top {
+				fn = func() { p.scrollMetrics(delta) }
 			}
 			a.panelTool("device-"+key, rect{r.right() - 80 + i*31, bottom + 25, 28, 28}, key, []string{"上一页", "下一页"}[i], ui.label, fn)
 		}

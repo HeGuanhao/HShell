@@ -12,6 +12,16 @@ go test -trimpath -ldflags='-s -w -H=windowsgui' -mod=readonly -p 1 -count=1 -v 
 
 `TestReentrantPeekMessage` 使用跨线程通知在隐藏窗口取消息期间触发回调，让 Go 调用栈增长，验证取回的窗口、消息号和参数仍然正确。
 
+## Windows 监控明细和输入
+
+使用隐藏测试窗口、本机回环 SSH 和示例数据。验证长刷新间隔下的首次读数、同时打开两张设备表时的终端和文件操作、跨标签和断线时的显示，以及持续输出时的消息调度。测试不需要真实服务器。
+
+```powershell
+$env:HSHELL_UI_TEST = '1'
+$env:HSHELL_SILENT_AUDIO_TEST = '1'
+go test -mod=readonly -count=1 -v -run '^Test(MonitorInitialDelay|MonitorDisabledOnConnect|MonitorFirstRates|MonitorDetails|DetachedMonitorDetails|DetailsAlongsideShell|DevicePagingAndDPI|FloatingPanels|PostedMessageDuringContinuousWork|DialogClickBeforeRepaint)$' ./native
+```
+
 单独验证监控栏与终端之间的焦点切换时，设置 `HSHELL_UI_TEST=1`，运行以下命令。测试用本机回环 SSH 连接，先将监控栏拖出，两边各停留 10 分 30 秒，最后连续切换 40 次。请使用独立的测试桌面，其他窗口抢走键盘焦点会中断长测。
 
 ```powershell
@@ -65,7 +75,7 @@ go test -mod=readonly -p 1 -run '^TestMonitorDeviceBounds$' -bench '^BenchmarkMo
 $env:HSHELL_MONITOR_LOAD = '1'
 go test -mod=readonly -p 1 -count=1 -v -run '^TestMonitorFootprint$' ./native
 
-# 两个独立窗口和收起恢复。8 小时或 24 小时另调秒数和超时。
+# 监控、文件和两个明细窗口的收起及恢复。8 小时或 24 小时另调秒数和超时。
 $env:HSHELL_TEST_FLOATING = '1'
 $env:HSHELL_SOAK_SECONDS = '900'
 go test -mod=readonly -p 1 -count=1 -timeout 20m -v -run '^TestSoak$' ./native

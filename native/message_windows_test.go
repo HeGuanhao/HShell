@@ -51,3 +51,28 @@ func growMessageStack(depth int) {
 	}
 	runtime.KeepAlive(&page)
 }
+
+func TestPostedMessageDuringContinuousWork(t *testing.T) {
+	z := newStudio(t)
+	// A busy SSH stream keeps queuing continuations, while timers or paints
+	// remain available. A posted command (e.g. tray or close) must get a turn.
+	const command = wmWork + 90
+	if win.PostMessage(z.hwnd, command, 0, 0) == 0 {
+		t.Fatal("post command")
+	}
+	for range 40 {
+		if len(z.work) == 0 {
+			z.post(func() {})
+		}
+		if win.PostMessage(z.hwnd, win.WM_TIMER, drawTimer, 0) == 0 || z.nextMessage() <= 0 {
+			t.Fatal("message loop stopped")
+		}
+		if z.message.Message == command {
+			return
+		}
+		if z.message.Message == wmWork {
+			win.DispatchMessage(&z.message)
+		}
+	}
+	t.Fatal("posted command starved by priority messages")
+}

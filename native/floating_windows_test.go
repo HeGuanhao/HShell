@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/HeGuanhao/HShell/internal/remote"
@@ -83,13 +84,33 @@ func TestUnavailableMetricsLast(t *testing.T) {
 	for _, desc := range []bool{false, true} {
 		for _, col := range []int{2, 4, 5, 8} {
 			rows := []deviceRow{{name: "waiting"}, {name: "no timing", ready: true}, {name: "valid", ready: true, timing: true}}
-			d := metricDialog{column: col, desc: desc}
+			d := metricTable{column: col, desc: desc}
 			d.sortRows(rows)
 			if rows[0].name != "valid" || rows[1].name != "waiting" || rows[2].name != "no timing" {
 				t.Fatalf("col=%d desc=%t %+v", col, desc, rows)
 			}
 		}
 	}
+}
+
+func (z *studio) clickPanel(p *floatingPanel, id string) {
+	z.t.Helper()
+	for _, area := range p.areas {
+		if area.id != id {
+			continue
+		}
+		l := uintptr(uint16(p.c.px(area.x+area.w/2))) | uintptr(uint16(p.c.px(area.y+area.h/2)))<<16
+		win.SendMessage(p.hwnd, win.WM_LBUTTONDOWN, 1, l)
+		win.SendMessage(p.hwnd, win.WM_LBUTTONUP, 0, l)
+		win.SendMessage(p.hwnd, win.WM_PAINT, 0, 0)
+		return
+	}
+	z.t.Fatalf("missing panel control %q", id)
+}
+
+func (z *studio) wheelPanel(p *floatingPanel, delta int) {
+	win.SendMessage(p.hwnd, win.WM_MOUSEWHEEL, uintptr(uint16(delta))<<16, 0)
+	win.SendMessage(p.hwnd, win.WM_PAINT, 0, 0)
 }
 
 func TestMonitorDetails(t *testing.T) {
@@ -130,20 +151,21 @@ func TestMonitorDetails(t *testing.T) {
 	z.snap("monitor-workspace")
 	for _, id := range []string{"disk-io", "network-io"} {
 		z.click(id, false)
-		d := z.modal
-		if d == nil || d.kind != "metrics" || d.metrics.network != (id == "network-io") {
+		network := id == "network-io"
+		d := z.panels()[metricPanelKind(network)]
+		if z.modal != nil || d == nil || d.tab != tab || d.kind != metricPanelKind(network) {
 			t.Fatal(id, d)
 		}
-		z.snap(id + "-details")
-		z.snap("full-" + id + "-details")
+		z.snapWindow(id+"-details", d.hwnd, &d.c)
+		z.snapWindow("full-"+id+"-details", d.hwnd, &d.c)
 		for _, col := range []int{1, 1, serverOrder} {
-			z.click("device-sort-1", false)
+			z.clickPanel(d, "device-sort-1")
 			if d.metrics.column != col {
 				t.Fatal("sort", col)
 			}
-			rows := deviceRows(data, d.metrics.network)
+			rows := deviceRows(data, network)
 			d.metrics.sortRows(rows)
-			if col == serverOrder && rows[0].name != deviceRows(data, d.metrics.network)[0].name {
+			if col == serverOrder && rows[0].name != deviceRows(data, network)[0].name {
 				t.Fatal("server order")
 			}
 			if col == 1 && !d.metrics.desc && rows[0].values[0] > rows[1].values[0] {
@@ -153,7 +175,7 @@ func TestMonitorDetails(t *testing.T) {
 				t.Fatal("not sorted")
 			}
 		}
-		z.click("dialog-close", false)
+		win.SendMessage(d.hwnd, win.WM_CLOSE, 0, 0)
 	}
 	z.click("monitor-items", false)
 	z.click("metric-3", false)
@@ -173,6 +195,111 @@ func TestMonitorDetails(t *testing.T) {
 	}
 }
 
+func TestDetailsAlongsideShell(t *testing.T) {
+	z := newStudio(t)
+	srv, first := z.launch()
+	z.wait("baseline", func() bool { return !first.sampling })
+	z.notice = ""
+	before := srv.Samples()
+	bounds := z.loc.term
+	z.click("network-io", false)
+	z.click("disk-io", false)
+	n, d := z.floatNetwork, z.floatDisk
+	if z.modal != nil || n == nil || d == nil || n == d || win.GetParent(n.hwnd) != 0 || win.GetParent(d.hwnd) != 0 ||
+		z.loc.term != bounds || !z.canPaintOutput() {
+		t.Fatal("detail windows blocked or resized the terminal")
+	}
+	z.clickPanel(n, "device-sort-1")
+	z.click("network-io", false)
+	if z.floatNetwork != n || z.floatDisk != d || n.metrics.column != 1 || d.metrics.column != serverOrder ||
+		srv.Samples() != before || first.sampling || z.remote.Count() != 1 {
+		t.Fatal("opening a table changed the other table, connection or sampling")
+	}
+	if z.press(win.VK_UP, n.hwnd, 0) {
+		t.Fatal("main window intercepted a table key")
+	}
+	win.SendMessage(n.hwnd, win.WM_KEYDOWN, win.VK_UP, 0)
+	z.click("entry-readme.txt", false)
+	if z.files.selected != "readme.txt" || !z.fileFocus {
+		t.Fatal("file list blocked")
+	}
+	x, y := bounds.x+40, bounds.y+35
+	z.pointer(win.WM_LBUTTONDOWN, x, y)
+	z.pointer(win.WM_LBUTTONUP, x, y)
+	win.SendMessage(z.hwnd, win.WM_CHAR, 'x', 0)
+	select {
+	case got := <-srv.Inputs:
+		if got != "x" {
+			t.Fatalf("unexpected shell input %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("terminal input blocked")
+	}
+	z.set("command", "echo detail-test")
+	z.press(win.VK_RETURN, z.fieldsHandle("command"), 0)
+	z.wait("command echo with details open", func() bool { return strings.Contains(first.term.String(), "echo detail-test") })
+	z.focus("terminal")
+	z.sample()
+	z.wait("refresh both tables", func() bool { return !first.sampling })
+	z.render()
+	if n.metrics.view.stats != first.stats || d.metrics.view.stats != first.stats || n.metrics.column != 1 ||
+		srv.Samples() != before+1 || win.GetFocus() != z.hwnd {
+		t.Fatal("a refresh took focus, lost sort order or duplicated the poll")
+	}
+	// A failed poll and a settings change invalidate the table even when
+	// the latest successful Stats pointer has not changed.
+	first.sampleError = "temporary failure"
+	z.render()
+	if n.metrics.view.stats != first.stats || !strings.Contains(n.metrics.view.status, "上次结果") {
+		t.Fatal("failed refresh looked like live data")
+	}
+	first.sampleError = ""
+	z.prefs.HiddenMetrics[metricIO] = true
+	z.render()
+	if d.metrics.view.stats != nil || d.metrics.total != 0 || n.metrics.view.stats != first.stats || n.metrics.view.status != "" {
+		t.Fatal("disabling disk collection affected the network table or left stale disks")
+	}
+	z.prefs.HiddenMetrics[metricIO] = false
+	z.click("home", false)
+	if n.tab != nil || d.tab != nil || n.metrics.view.stats != nil || d.metrics.view.stats != nil || n.metrics.total+d.metrics.total != 0 {
+		t.Fatal("previous devices shown on home page")
+	}
+	z.connect(first.p, "", nil)
+	second := z.active
+	z.wait("second tab", func() bool { return second.stats != nil })
+	z.render()
+	if n.tab != second || n.metrics.view.stats != second.stats || d.metrics.view.stats != second.stats || !strings.Contains(d.title, "终端 2") {
+		t.Fatal("details did not follow second tab")
+	}
+	z.remote.Stop(second.id)
+	z.wait("disconnect", func() bool { return !second.online() })
+	z.render()
+	if n.metrics.view.stats != nil || d.metrics.view.status != "连接已断开" {
+		t.Fatal("stale details on disconnect")
+	}
+	z.click("tab"+first.id, false)
+	z.visibility(false)
+	if n.c.dc != 0 || d.c.dc != 0 || z.canSample() {
+		t.Fatal("hidden tables retained buffers or sampling")
+	}
+	z.visibility(true)
+	z.render()
+	if n.c.dc == 0 || d.c.dc == 0 || n.tab != first || d.tab != first || d.metrics.view.stats != first.stats {
+		t.Fatal("incorrect restored tables")
+	}
+	if z.press(win.VK_ESCAPE, n.hwnd, 0) {
+		t.Fatal("main window consumed Escape")
+	}
+	win.SendMessage(n.hwnd, win.WM_KEYDOWN, win.VK_ESCAPE, 0)
+	if z.floatNetwork != nil || n.c.dc != 0 || z.floatDisk != d || !first.online() {
+		t.Fatal("Escape should only close the focused table")
+	}
+	win.DestroyWindow(d.hwnd)
+	if z.floatDisk != nil || d.c.dc != 0 || z.active != first || !first.online() {
+		t.Fatal("window destruction leaked a table or affected the session")
+	}
+}
+
 func TestDevicePagingAndDPI(t *testing.T) {
 	z := newStudio(t)
 	_, tab := z.launch()
@@ -184,14 +311,23 @@ func TestDevicePagingAndDPI(t *testing.T) {
 		for _, network := range []bool{false, true} {
 			z.openMetrics(tab, network)
 			z.render()
-			d := z.modal
-			if d == nil || d.kind != "metrics" {
+			p := z.panels()[metricPanelKind(network)]
+			if z.modal != nil || p == nil || p.tab != tab {
 				t.Fatal("missing detail window")
 			}
+			bounds := rect{0, 0, v[0], v[1]}
+			dc := win.GetDC(p.hwnd)
+			ok := p.c.size(dc, int32(v[0]*v[2]/96), int32(v[1]*v[2]/96), v[2])
+			win.ReleaseDC(p.hwnd, dc)
+			if !ok {
+				t.Fatal("detail window back buffer")
+			}
+			z.paintPanel(p, bounds)
+			d := &p.metrics
 			cols := 0
-			for _, area := range z.areas {
-				if area.rect.cut(z.loc.modal) != area.rect {
-					t.Fatalf("control %s outside dialog at %d dpi", area.id, v[2])
+			for _, area := range p.areas {
+				if area.rect.cut(bounds) != area.rect {
+					t.Fatalf("control %s outside table at %d dpi", area.id, v[2])
 				}
 				if strings.HasPrefix(area.id, "device-sort-") {
 					cols++
@@ -200,33 +336,31 @@ func TestDevicePagingAndDPI(t *testing.T) {
 			if cols != 9 {
 				t.Fatal("missing table headings", cols)
 			}
-			z.click("device-ArrowRight", false)
+			z.clickPanel(p, "device-ArrowRight")
 			if d.top <= 0 {
 				t.Fatal("next page")
 			}
-			z.click("device-ArrowLeft", false)
+			z.clickPanel(p, "device-ArrowLeft")
 			if d.top != 0 {
 				t.Fatal("previous page")
 			}
-			z.wheel(z.loc.modal.x+60, z.loc.modal.y+100, -120)
-			z.render()
+			z.wheelPanel(p, -120)
 			if d.top != 3 {
 				t.Fatal("mouse wheel not routed to detail window")
 			}
-			z.click("device-sort-4", false)
+			z.clickPanel(p, "device-sort-4")
 			if d.top != 0 {
 				t.Fatal("sort did not rewind page")
 			}
-			d.top = 10000
-			z.render()
+			win.SendMessage(p.hwnd, win.WM_KEYDOWN, win.VK_END, 0)
 			n := len(tab.stats.Disks)
 			if network {
 				n = len(tab.stats.Interfaces)
 			}
-			if d.top < n-20 || d.top >= n {
+			if d.top != n-d.visible {
 				t.Fatal("last page", d.top, n)
 			}
-			z.click("dialog-close", false)
+			win.SendMessage(p.hwnd, win.WM_CLOSE, 0, 0)
 		}
 	}
 }
@@ -243,7 +377,13 @@ func TestFloatingPanels(t *testing.T) {
 	for i := range 15 {
 		z.click("detach-monitor", false)
 		z.click("detach-files", false)
+		z.openMetrics(tab, true)
+		z.openMetrics(tab, false)
+		z.render()
 		m, f := z.floatMonitor, z.floatFiles
+		if z.floatDisk == nil || z.floatNetwork == nil || z.modal != nil {
+			t.Fatal("lost detail windows", i)
+		}
 		if m == nil || f == nil || m.tab != tab || f.tab != tab || win.GetParent(z.fields["filter"].hwnd) != f.hwnd || z.value("filter") != "report" {
 			t.Fatal("lost field/session", i)
 		}
@@ -283,10 +423,13 @@ func TestFloatingPanels(t *testing.T) {
 				t.Fatal("wheel on detached monitor")
 			}
 		}
+		win.SendMessage(z.floatDisk.hwnd, win.WM_CLOSE, 0, 0)
+		win.SendMessage(z.floatNetwork.hwnd, win.WM_CLOSE, 0, 0)
 		win.SendMessage(m.hwnd, win.WM_CLOSE, 0, 0)
 		win.SendMessage(f.hwnd, win.WM_CLOSE, 0, 0)
 		z.render()
-		if z.floatMonitor != nil || z.floatFiles != nil || win.GetParent(z.fields["filter"].hwnd) != z.hwnd || z.loc.term != original || z.value("filter") != "report" {
+		if z.floatMonitor != nil || z.floatFiles != nil || z.floatDisk != nil || z.floatNetwork != nil ||
+			win.GetParent(z.fields["filter"].hwnd) != z.hwnd || z.loc.term != original || z.value("filter") != "report" {
 			t.Fatal("failed to dock", i)
 		}
 		if i == 2 {
