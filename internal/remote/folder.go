@@ -352,7 +352,7 @@ func (j *job) copyMember(src, dst folderSide, it *folderItem, buf []byte) (creat
 	// As with single-file transfers, hash the original before writing. Reuse
 	// a small member directly from the one shared scratch buffer.
 	h := sha256.New()
-	if err = hashRange(j.ctx, h, input, it.size, buf); err != nil {
+	if err = hashRange(j.ctx, h, input, it.size, buf, nil); err != nil {
 		return false, err
 	}
 	original := digest(h)
@@ -416,7 +416,7 @@ func (j *job) copyMember(src, dst folderSide, it *folderItem, buf []byte) (creat
 
 // Defer the single read-back to the end of the batch. A file copied early
 // must not be published if it changed while the other members were in flight.
-func (it folderItem) verifyContent(ctx context.Context, dst folderSide, buf []byte) error {
+func (it folderItem) verifyContent(ctx context.Context, dst folderSide, buf []byte, report func(int)) error {
 	if it.dir {
 		return nil
 	}
@@ -437,7 +437,7 @@ func (it folderItem) verifyContent(ctx context.Context, dst folderSide, buf []by
 		err = errTreeChanged
 	}
 	if err == nil {
-		err = hashRange(ctx, h, check, it.size, buf)
+		err = hashRange(ctx, h, check, it.size, buf, report)
 	}
 	closeErr := check.Close()
 	if err != nil {
@@ -612,7 +612,7 @@ func (j *job) copyFolder(c *sftp.Client) (err error) {
 		}
 	}
 	j.step(fmt.Sprintf("传输文件夹 · %d 个文件", plan.files))
-	j.sampleTime = time.Now()
+	j.startCopy()
 	buf := make([]byte, max(1, min(int64(transferBlock), plan.total)))
 	for i := 1; i < len(plan.items); i++ {
 		created, e := j.copyMember(src, dst, &plan.items[i], buf)
@@ -624,9 +624,9 @@ func (j *job) copyFolder(c *sftp.Client) (err error) {
 		}
 		j.progress(0)
 	}
-	j.step("校验文件夹内容")
+	j.beginCheck("校验文件夹内容", j.Total)
 	for _, it := range plan.items {
-		if err = it.verifyContent(j.ctx, dst, buf); err != nil {
+		if err = it.verifyContent(j.ctx, dst, buf, j.checked); err != nil {
 			return
 		}
 	}

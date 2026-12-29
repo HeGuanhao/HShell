@@ -15,8 +15,12 @@ import (
 )
 
 type Transfer struct {
-	Folder         bool      `json:"folder,omitempty"`
-	BytesPerSecond int64     `json:"-"`
+	Folder bool `json:"folder,omitempty"`
+	// A verification pass has its own counter. Completed is reserved for
+	// acknowledged writes and must never include a second read of the data.
+	Checked        int64     `json:"checked,omitempty"`
+	CheckTotal     int64     `json:"checkTotal,omitempty"`
+	BytesPerSecond int64     `json:"bytesPerSecond,omitempty"`
 	Code           diag.Code `json:"code,omitempty"`
 	source         Entry
 	owner          transferOwner
@@ -45,6 +49,8 @@ func (j *job) overlaps(paths []string) bool {
 
 type job struct {
 	Transfer
+	started         time.Time
+	startOffset     int64
 	sampleTime      time.Time
 	sampleOffset    int64
 	s               *session
@@ -180,7 +186,7 @@ func (m *Manager) submit(id string, t Transfer, discard bool) error {
 	}
 	t.owner = s.identity()
 	t.State, t.Message, t.Step, t.Code = "queued", "", "", ""
-	t.BytesPerSecond = 0
+	t.BytesPerSecond, t.Checked, t.CheckTotal = 0, 0, 0
 	if !t.Persisted {
 		t.Completed = 0
 	}
@@ -410,6 +416,7 @@ func (j *job) execute(link *transferLink) {
 			return
 		}
 		j.State = "running"
+		j.started, j.startOffset = time.Now(), j.Completed
 		j.s.send("transfer", j.Transfer)
 		var fc *fileChannel
 		fc, grace, err = link.acquire(j.ctx, j, false)
@@ -419,6 +426,7 @@ func (j *job) execute(link *transferLink) {
 		if j.Folder {
 			err = j.copyFolder(fc.Client)
 		} else if j.Direction == "archive" {
+			j.startCopy()
 			err = j.archive(fc.Client)
 		} else {
 			err = j.copyFile(fc.Client)
@@ -434,13 +442,17 @@ func (j *job) finish(err error) {
 	defer j.cancel(nil)
 	cause := context.Cause(j.ctx)
 	j.Step = ""
-	j.BytesPerSecond = 0
+	j.BytesPerSecond, j.Checked, j.CheckTotal = 0, 0, 0
 	j.Code = ""
 	switch {
 	case j.discard && err == nil:
 		j.State, j.Message = "cancelled", "断点已清理"
 	case err == nil:
 		j.State, j.Completed = "done", j.Total
+		// Keep an end-to-end average for jobs that finish between UI frames.
+		if n := j.Total - j.startOffset; n > 0 && !j.started.IsZero() {
+			j.BytesPerSecond = max(1, int64(float64(n)/max(time.Since(j.started).Seconds(), 0.001)))
+		}
 	case errors.Is(err, ErrOutcomeUnknown):
 		j.State, j.Message, j.Code = "unknown", friendly(err), diag.UnknownResult
 	case j.discard || errors.Is(err, errOnlyCleanup):
@@ -469,24 +481,47 @@ func (j *job) finish(err error) {
 	s.send("transfer", j.Transfer)
 }
 
+func (j *job) startCopy() {
+	j.Checked, j.CheckTotal, j.BytesPerSecond = 0, 0, 0
+	j.sampleTime, j.sampleOffset = time.Now(), j.Completed
+	j.last = time.Time{} // always report the first acknowledged block
+}
+
 func (j *job) progress(n int) {
 	j.Completed += int64(n)
+	j.report(j.Completed)
+}
+
+func (j *job) beginCheck(step string, total int64) {
+	j.Step, j.Checked, j.CheckTotal, j.BytesPerSecond = step, 0, total, 0
+	j.sampleTime, j.sampleOffset = time.Now(), 0
+	j.last = j.sampleTime
+	j.s.send("transfer", j.Transfer)
+}
+
+func (j *job) checked(n int) {
+	j.Checked += int64(n)
+	j.report(j.Checked)
+}
+
+func (j *job) report(offset int64) {
 	now := time.Now()
-	if elapsed := now.Sub(j.sampleTime); !j.sampleTime.IsZero() && elapsed >= 300*time.Millisecond {
-		rate := int64(float64(j.Completed-j.sampleOffset) / elapsed.Seconds())
+	if now.Sub(j.last) < 150*time.Millisecond {
+		return
+	}
+	if elapsed := now.Sub(j.sampleTime); !j.sampleTime.IsZero() && elapsed >= 100*time.Millisecond {
+		rate := int64(float64(offset-j.sampleOffset) / elapsed.Seconds())
 		if j.BytesPerSecond > 0 {
 			rate = (j.BytesPerSecond*2 + rate) / 3
 		}
 		j.BytesPerSecond = rate
-		j.sampleTime, j.sampleOffset = now, j.Completed
+		j.sampleTime, j.sampleOffset = now, offset
 	}
-	if now.Sub(j.last) >= 150*time.Millisecond {
-		j.s.send("transfer", j.Transfer)
-		j.last = now
-	}
+	j.s.send("transfer", j.Transfer)
+	j.last = now
 }
 func (j *job) step(step string) {
 	j.Step = step
-	j.BytesPerSecond = 0
+	j.BytesPerSecond, j.Checked, j.CheckTotal = 0, 0, 0
 	j.s.send("transfer", j.Transfer)
 }

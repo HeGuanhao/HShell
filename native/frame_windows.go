@@ -201,10 +201,8 @@ func (a *desktop) drawFrame() {
 		message = "● 正在记录 " + r.tab.p.Name + "   " + message
 		shade = ui.red
 	}
-	c.text(rect{128, h - 25, w - 514, 25}, message, 12, normal, shade, left)
-	if count := a.pendingCount(); count > 0 {
-		c.text(rect{w - 381, h - 25, 90, 25}, fmt.Sprintf("%d 项传输中", count), 12, normal, ui.blue, right)
-	}
+	progressWidth := a.drawTransferSummary(rect{w - 289 - min(345, w-485), h - 24, min(345, w-485), 23}, true)
+	c.text(rect{128, h - 25, w - 425 - progressWidth, 25}, message, 12, normal, shade, left)
 	icon := "Monitor"
 	if a.active.online() {
 		icon = "ShieldCheck"

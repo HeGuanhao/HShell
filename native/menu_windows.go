@@ -624,11 +624,7 @@ func (a *desktop) command(id int) {
 		a.filterFiles()
 		a.prefsChanged()
 	case cmdTransfers:
-		if a.prefs.Folded {
-			a.foldFiles()
-		}
-		a.files.tasks = true
-		a.invalidate()
+		a.showTransfers()
 	case cmdShortcuts:
 		a.shortcuts()
 	case cmdNotices:

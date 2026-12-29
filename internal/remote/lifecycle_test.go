@@ -181,7 +181,7 @@ func TestMonitorOutputAndErrorLimits(t *testing.T) {
 	if err := j.writeBlocks(nil, nil, sha256.New(), make([]byte, 1)); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if err := hashRange(canceled, sha256.New(), nil, 1, make([]byte, 1)); !errors.Is(err, context.Canceled) {
+	if err := hashRange(canceled, sha256.New(), nil, 1, make([]byte, 1), nil); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }

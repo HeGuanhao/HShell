@@ -96,6 +96,9 @@ func (a *desktop) transfer(session string, next remote.Transfer) {
 		if next.Folder && next.Message != "" {
 			title += next.Message + " · "
 		}
+		if next.BytesPerSecond > 0 {
+			title += "平均 " + pretty(next.BytesPerSecond) + "/s · "
+		}
 		a.toast(title+next.Name, false)
 	case "failed", "unknown", "cleanup":
 		a.lastCode = next.Code
@@ -879,6 +882,14 @@ func (a *desktop) drawFiles(r rect) {
 		end -= 30
 	}
 	a.detachButton(false, rect{end, y + 2, 28, 28})
+	available := end - r.x - 220
+	if !a.prefs.Folded && !f.tasks && t.online() {
+		available -= 178
+		if len(f.multi) > 1 {
+			available = 0
+		}
+	}
+	a.drawTransferSummary(rect{r.x + 211, y + 1, available, 30}, false)
 	if a.prefs.Folded {
 		return
 	}

@@ -79,7 +79,7 @@ func (e endpoint) regular() (fs.FileInfo, error) {
 	return info, nil
 }
 
-func (e endpoint) verify(ctx context.Context, total int64, expected [32]byte, buf []byte) error {
+func (e endpoint) verify(ctx context.Context, total int64, expected [32]byte, buf []byte, report func(int)) error {
 	info, err := e.regular()
 	if err != nil {
 		return err
@@ -93,7 +93,7 @@ func (e endpoint) verify(ctx context.Context, total int64, expected [32]byte, bu
 	}
 	defer f.Close()
 	h := sha256.New()
-	if err = hashRange(ctx, h, f, total, buf); err != nil {
+	if err = hashRange(ctx, h, f, total, buf, report); err != nil {
 		return err
 	}
 	if digest(h) != expected {
@@ -121,7 +121,7 @@ func exactRead(r io.ReaderAt, b []byte, off int64) error {
 	return io.ErrUnexpectedEOF
 }
 
-func hashRange(ctx context.Context, h hash.Hash, r io.ReaderAt, n int64, scratch []byte) error {
+func hashRange(ctx context.Context, h hash.Hash, r io.ReaderAt, n int64, scratch []byte, report func(int)) error {
 	for off := int64(0); off < n; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -132,6 +132,9 @@ func hashRange(ctx context.Context, h hash.Hash, r io.ReaderAt, n int64, scratch
 		}
 		h.Write(part)
 		off += int64(len(part))
+		if report != nil {
+			report(len(part))
+		}
 	}
 	return ctx.Err()
 }
@@ -155,26 +158,6 @@ func verifyBoundary(source, part io.ReaderAt, offset int64, buf []byte) error {
 	return nil
 }
 
-func (j *job) hashSource(h hash.Hash, input io.ReaderAt, buf []byte) error {
-	report := time.Now()
-	for off := int64(0); off < j.Total; {
-		if err := j.ctx.Err(); err != nil {
-			return err
-		}
-		part := buf[:min(int64(len(buf)), j.Total-off)]
-		if err := exactRead(input, part, off); err != nil {
-			return err
-		}
-		h.Write(part)
-		off += int64(len(part))
-		if time.Since(report) >= 650*time.Millisecond {
-			j.step(fmt.Sprintf("核对源文件 · %.0f%%", 100*float64(off)/float64(j.Total)))
-			report = time.Now()
-		}
-	}
-	return j.ctx.Err()
-}
-
 func (j *job) copyFile(client *sftp.Client) (err error) {
 	if err := verifyCanonicalPath(j.ctx, client, path.Dir(j.Remote)); err != nil {
 		return err
@@ -192,8 +175,8 @@ func (j *job) copyFile(client *sftp.Client) (err error) {
 		if _, err := tmp.regular(); err != nil {
 			if errors.Is(err, fs.ErrNotExist) && rec.Committing {
 				// If the rename response was lost, reconcile without resending.
-				j.step("核实上次提交")
-				if dst.verify(j.ctx, rec.Total, rec.Source, make([]byte, transferBlock)) == nil {
+				j.beginCheck("核实上次提交", rec.Total)
+				if dst.verify(j.ctx, rec.Total, rec.Source, make([]byte, transferBlock), j.checked) == nil {
 					return j.confirmed()
 				}
 				return ErrOutcomeUnknown
@@ -231,9 +214,9 @@ func (j *job) copyFile(client *sftp.Client) (err error) {
 		// server identity. Do not fetch the entire source again on reconnect.
 		original = rec.Source
 	} else {
-		j.step("核对源文件")
+		j.beginCheck("核对源文件", j.Total)
 		sourceHash := sha256.New()
-		if err = j.hashSource(sourceHash, input, buf); err != nil {
+		if err = hashRange(j.ctx, sourceHash, input, j.Total, buf, j.checked); err != nil {
 			return err
 		}
 		original = digest(sourceHash)
@@ -253,7 +236,7 @@ func (j *job) copyFile(client *sftp.Client) (err error) {
 	if fresh {
 		flags |= os.O_CREATE | os.O_EXCL
 	} else {
-		j.step("校验断点")
+		j.beginCheck("校验断点", rec.Offset)
 		st, err := tmp.regular()
 		if err != nil {
 			return err
@@ -262,19 +245,20 @@ func (j *job) copyFile(client *sftp.Client) (err error) {
 			return diag.New(diag.Checksum, "临时文件长度异常，已停止续传")
 		}
 		if j.Direction == "upload" {
-			if err = hashRange(j.ctx, prefix, input, rec.Offset, buf); err != nil {
+			if err = hashRange(j.ctx, prefix, input, rec.Offset, buf, j.checked); err != nil {
 				return err
 			}
 			if digest(prefix) != rec.Prefix {
 				return diag.New(diag.Checksum, "源文件断点校验失败")
 			}
+			j.beginCheck("校验远端断点", rec.Offset)
 		}
 		f, err := tmp.open(os.O_RDONLY)
 		if err != nil {
 			return err
 		}
 		targetHash := sha256.New()
-		err = hashRange(j.ctx, targetHash, f, rec.Offset, buf)
+		err = hashRange(j.ctx, targetHash, f, rec.Offset, buf, j.checked)
 		if err == nil && j.Direction == "download" {
 			prefix = targetHash
 			err = verifyBoundary(input, f, rec.Offset, buf)
@@ -328,8 +312,8 @@ func (j *job) copyFile(client *sftp.Client) (err error) {
 	if digest(prefix) != original {
 		return diag.New(diag.Stale, "传输过程中源文件内容已变化")
 	}
-	j.step("校验完整文件")
-	if err = tmp.verify(j.ctx, j.Total, original, buf); err != nil {
+	j.beginCheck("校验完整文件", j.Total)
+	if err = tmp.verify(j.ctx, j.Total, original, buf, j.checked); err != nil {
 		return err
 	}
 	latest, err := src.regular()
@@ -388,7 +372,7 @@ func (j *job) confirmed() error {
 
 func (j *job) writeBlocks(input io.ReaderAt, output io.WriterAt, prefix hash.Hash, buf []byte) error {
 	j.Step = ""
-	j.sampleTime, j.sampleOffset = time.Now(), j.Completed
+	j.startCopy()
 	checkpointAt, when := j.Completed, time.Now()
 	for j.Completed < j.Total {
 		if err := j.ctx.Err(); err != nil {

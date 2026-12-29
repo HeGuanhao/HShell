@@ -80,8 +80,8 @@ class Files:
         toolbar = add(jobs, box(gap=6, margin=4))
         for title, op in (("暂停", "pause"), ("继续", "resume"), ("取消传输", "cancel"), ("清理断点", "discard")):
             add(toolbar, button(title, lambda op=op: self.control(op)))
-        self.jobmodel, self.jobview = table([("任务", 190), ("进度", 178), ("状态", 92), ("详情", 280)])
-        self.jobview.set_tooltip_column(3)
+        self.jobmodel, self.jobview = table([("任务", 158), ("进度", 210), ("速率", 126), ("状态", 144), ("详情", 212)])
+        self.jobview.set_tooltip_column(4)
         add(jobs, scroll(self.jobview, True), True)
         self.switch.set_sensitive(False)
 
@@ -301,8 +301,17 @@ class Files:
         status = {"queued": "排队", "running": "传输中", "paused": "已暂停", "done": "完成", "unknown": "待核对",
                   "cancelled": "已取消", "failed": "失败", "cleanup": "待清理"}.get(task["state"], task["state"])
         up = task["direction"] == "upload"
-        row = [("↑  " if up else "↓  ") + task["name"], size(task["completed"]) + " / " + size(task["total"]),
-               status, task["message"] or task.get("step") or task["local"], task]
+        checking = task.get("checkTotal", 0) > 0
+        done, total = ((task.get("checked", 0), task["checkTotal"]) if checking
+                       else (task["completed"], task["total"]))
+        fraction = f"{done * 100 // total}%" if total else ("100%" if task["state"] == "done" else "")
+        amount = f"{fraction}   {size(done)} / {size(total)}" if fraction else "—"
+        rate = task.get("bytesPerSecond", 0)
+        speed = size(rate) + "/s" if rate else "—"
+        if rate and task["state"] == "done":
+            speed = "平均 " + speed
+        row = [("↑  " if up else "↓  ") + task["name"], amount, speed,
+               task.get("step") or status, task["message"] or task["local"], task]
         ref = task["id"]
         if ref in self.jobs:
             self.jobmodel[self.jobs[ref]] = row
@@ -311,13 +320,17 @@ class Files:
         for key, it in list(self.jobs.items()):
             if len(self.jobs) <= 60:
                 break
-            if self.jobmodel.get_value(it, 4)["state"] in ("done", "cancelled"):
+            if self.jobmodel.get_value(it, 5)["state"] in ("done", "cancelled"):
                 self.jobmodel.remove(it)
                 del self.jobs[key]
-        active = sum(r[4]["state"] in ("running", "queued") for r in self.jobmodel)
-        self.tasks.set_label(f"传输列表  {active}" if active else "传输列表")
+        active = [r for r in self.jobmodel if r[5]["state"] in ("running", "queued")]
+        title = f"传输列表  {len(active)}" if active else "传输列表"
+        if len(active) == 1:
+            item = active[0]
+            title += f"   {item[0][0]} {item[3]}  {item[1].split()[0]}  {item[2]}"
+        self.tasks.set_label(title)
         if task["state"] == "done" and up and self.path == posixpath.dirname(task["remote"]):
             self.load()
 
     def busy(self):
-        return any(row[4]["state"] in ("running", "queued") for row in self.jobmodel)
+        return any(row[5]["state"] in ("running", "queued") for row in self.jobmodel)

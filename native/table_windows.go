@@ -244,10 +244,21 @@ func (a *desktop) drawTable(r rect) {
 	a.scrollMark(body, len(f.shown), count, f.scroll, ui.thumb)
 }
 func transferEstimate(j remote.Transfer) string {
-	if j.State != "running" || j.Step != "" || j.BytesPerSecond <= 0 || j.Total <= j.Completed {
+	if j.BytesPerSecond <= 0 {
 		return ""
 	}
-	s := (j.Total-j.Completed-1)/j.BytesPerSecond + 1
+	rate := pretty(j.BytesPerSecond) + "/s"
+	if j.State == "done" {
+		return "平均 " + rate
+	}
+	if j.State != "running" || j.Step != "" && j.CheckTotal == 0 && !j.Folder {
+		return ""
+	}
+	done, total := transferAmount(j)
+	if total <= done {
+		return rate
+	}
+	s := (total-done-1)/j.BytesPerSecond + 1
 	var eta string
 	switch {
 	case s < 60:
@@ -259,7 +270,7 @@ func transferEstimate(j remote.Transfer) string {
 	default:
 		eta = fmt.Sprintf("%d 天", s/86400)
 	}
-	return pretty(j.BytesPerSecond) + "/s · 约剩 " + eta
+	return rate + " · 约剩 " + eta
 }
 func (a *desktop) drawTransfers(r rect) {
 	ui := a.panelColors()
@@ -323,30 +334,33 @@ func (a *desktop) drawTransfers(r rect) {
 		source, detail := a.transferSource(j)
 		c.text(rect{r.x + 45, y + 26, w - 53, 21}, source+" · "+j.Remote, 11, normal, ui.dim, left)
 		length := r.w * 23 / 100
-		amount := pretty(j.Completed) + " / " + pretty(j.Total)
+		completed, total := transferAmount(j.Transfer)
+		amount := pretty(completed) + " / " + pretty(total)
 		if j.Direction == "archive" {
 			amount = "已打包 " + pretty(j.Completed)
+		} else if total == 0 && j.busy() {
+			amount = "—"
 		}
 		c.text(rect{r.x + w, y + 5, length, 23}, amount, 12, normal, ui.label, left)
 		bar := rect{r.x + w, y + 33, length, 5}
 		c.fill(bar, ui.faint)
-		done := clamp(int(float64(j.Completed)*float64(length)/float64(max(1, j.Total))), 0, length)
+		done := 0
+		if total > 0 && completed > 0 {
+			done = clamp(int(float64(completed)*float64(length)/float64(total)), 1, length)
+		}
 		var status string
 		switch j.State {
 		case "done":
-			status = "已完成"
+			status = "已完成 · 100%"
 			if j.Message != "" {
 				status += " · " + j.Message
 			}
 			done = length
 			color = ui.green
 		case "running":
-			status = "传输中"
-			if j.Direction == "archive" {
-				status = "正在打包"
-			}
-			if j.Total > 0 {
-				status = fmt.Sprintf("传输中 · %.0f%%", float64(j.Completed)*100/float64(j.Total))
+			status = transferStage(j.Transfer)
+			if pct := transferPercent(completed, total); pct != "" {
+				status = pct + "  ·  " + status
 			}
 		case "queued":
 			status = "排队中"
@@ -366,7 +380,7 @@ func (a *desktop) drawTransfers(r rect) {
 			}
 			color = ui.dim
 		}
-		if j.Step != "" {
+		if j.Step != "" && j.State != "running" {
 			status = j.Step
 		}
 		c.fill(rect{bar.x, bar.y, done, bar.h}, color)
@@ -378,7 +392,7 @@ func (a *desktop) drawTransfers(r rect) {
 		if estimate := transferEstimate(j.Transfer); estimate != "" {
 			tip += " · " + estimate
 			box.y, box.h = y+3, 23
-			c.text(rect{box.x, y + 26, box.w, 21}, estimate, 11, normal, ui.label, left)
+			c.text(rect{box.x, y + 26, box.w, 21}, estimate, 12, normal, ui.label, left)
 		}
 		c.text(box, status, 12, normal, color, left)
 		if j.Message != "" && tip != j.Message {
