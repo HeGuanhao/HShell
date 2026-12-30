@@ -99,6 +99,7 @@ type desktop struct {
 	prefs                                         preferences
 	tabs                                          []*sessionTab
 	active                                        *sessionTab
+	monitorPolls                                  int
 	firstTab                                      int
 	files                                         fileView
 	transfers                                     []task
@@ -515,7 +516,7 @@ func (a *desktop) visibility(visible bool) {
 	}
 	a.invalidate()
 	win.SetTimer(a.hwnd, sizeTimer, 75, 0)
-	a.queueSample(100)
+	a.queueMonitorRefresh(100)
 }
 func (a *desktop) show() {
 	if win.IsIconic(a.hwnd) {
@@ -751,7 +752,7 @@ func dispatchWindow(hwnd win.HWND, msg uint32, w, l uintptr) uintptr {
 				a.invalidate()
 			}
 		case sampleTimer:
-			a.sample()
+			a.pollSamples()
 		case toastTimer:
 			a.notice = ""
 			a.invalidate()

@@ -29,6 +29,7 @@ type preferences struct {
 	TransferLimit                                    int
 	Sound                                            soundPrefs
 	ManualCopy, LineNumbers                          bool
+	MonitorAll                                       bool
 	FixedInterval                                    bool
 	Scrollback, Interval, Left, Bottom               int
 	NoMonitor, NoSidebar, Folded, ShowHidden, NoTree bool
@@ -192,12 +193,16 @@ type sessionTab struct {
 	traffic            []rate
 	diskTraffic        []rate
 	sampling           bool
+	sampleDue          time.Time
 	sampleCost         time.Duration
 	sampleError        string
 	resizing           bool
 	lastCols, lastRows int
 }
-type rate struct{ rx, tx int64 }
+type rate struct {
+	rx, tx      int64
+	breakBefore bool // Don't draw a line through an unavailable measurement.
+}
 
 const monitorPoints = 30
 
@@ -368,7 +373,12 @@ func (a *desktop) activate(t *sessionTab) {
 	} else {
 		a.set("command", "")
 	}
-	a.queueSample(60)
+	if a.prefs.MonitorAll {
+		// A freshly sampled background tab already has a deadline.
+		a.pollSamples()
+	} else {
+		a.queueSample(60)
+	}
 	a.invalidate()
 }
 func (a *desktop) connect(p profiles.Profile, secret string, replace *sessionTab) {
@@ -497,12 +507,13 @@ func (a *desktop) receive(e remote.Event) {
 		a.profiles = a.book.List()
 		if t == a.active {
 			a.resizeTerminal()
-			a.sample()
 			a.loadFiles(t.path, "reload")
 			if a.modal == nil {
 				a.focus("terminal")
 			}
 		}
+		// A new session has no deadline yet, so its baseline is due now.
+		a.pollSamples()
 	case "warning":
 		a.problem(diag.ConfigWrite, e.Data.(string))
 	case "closed", "passphrase":
@@ -516,8 +527,8 @@ func (a *desktop) receive(e remote.Event) {
 			a.files.cancelWork()
 			a.files = fileView{}
 			a.set("command", "")
-			a.queueSample(100)
 		}
+		a.pollSamples()
 		a.discardChallenge(t.id)
 		if e.Kind == "passphrase" {
 			p := t.p
@@ -595,14 +606,17 @@ func (p preferences) sampleInterval(t *sessionTab) int {
 	}
 }
 
-// CPU and device rates need two observations. Only shorten the gap
-// after the first successful baseline, and only for visible counters.
-func (p preferences) sampleDelayMS(t *sessionTab, first bool) int {
-	if s := t.stats; first && s != nil && t.sampleError == "" {
+// A new device or counter reset can require a fresh baseline long after
+// connect. Retry once on the transition, never on every unavailable sample.
+func (p preferences) sampleDelayMS(t *sessionTab, prev *remote.Stats) int {
+	if s := t.stats; s != nil && t.sampleError == "" {
 		h := p.HiddenMetrics
-		if !h[metricCPU] && s.CPU < 0 ||
-			!h[metricNetwork] && len(s.Interfaces) > 0 && !s.NetworkReady ||
-			!h[metricIO] && len(s.Disks) > 0 && !s.DiskIO.Ready {
+		cpu := !h[metricCPU] && s.CPU < 0 && (prev == nil || prev.CPU >= 0)
+		network := !h[metricNetwork] && !s.NetworkReady && len(s.Interfaces) > 0 &&
+			(prev == nil || prev.NetworkReady || len(prev.Interfaces) == 0)
+		disk := !h[metricIO] && !s.DiskIO.Ready && !s.DiskLimited && len(s.Disks) > 0 &&
+			(prev == nil || prev.DiskIO.Ready || prev.DiskLimited || len(prev.Disks) == 0)
+		if cpu || network || disk {
 			return 500
 		}
 	}
@@ -610,19 +624,75 @@ func (p preferences) sampleDelayMS(t *sessionTab, first bool) int {
 }
 
 func (a *desktop) canSample() bool {
-	return !a.hidden && !a.prefs.NoMonitor && !a.prefs.NoSidebar && a.active.online() && !a.closing
+	return a.monitors(a.active)
 }
+
+func (a *desktop) monitors(t *sessionTab) bool {
+	return !a.hidden && !a.closing && !a.prefs.NoMonitor && !a.prefs.NoSidebar &&
+		t.online() && (t == a.active || a.prefs.MonitorAll)
+}
+
+// Sort, page and retry actions only advance the current terminal's deadline.
 func (a *desktop) queueSample(ms int) {
-	win.KillTimer(a.hwnd, sampleTimer)
 	if a.canSample() {
-		win.SetTimer(a.hwnd, sampleTimer, uint32(ms), 0)
+		a.active.sampleDue = time.Now().Add(time.Duration(ms) * time.Millisecond)
+	}
+	a.pollSamples()
+}
+
+func (a *desktop) queueMonitorRefresh(ms int) {
+	due := time.Now().Add(time.Duration(ms) * time.Millisecond)
+	for _, t := range a.tabs {
+		if a.monitors(t) {
+			t.sampleDue = due
+		}
+	}
+	a.pollSamples()
+}
+
+const maxMonitorPolls = 4
+
+// A single UI timer serves all tabs. Reserve capacity for the foreground
+// terminal and serve the rest in deadline order, including overdue polls.
+func (a *desktop) nextSample(now time.Time) *sessionTab {
+	if a.monitorPolls >= maxMonitorPolls {
+		return nil
+	}
+	var next *sessionTab
+	if a.canSample() && !a.active.sampling {
+		next = a.active
+		if !next.sampleDue.After(now) || a.monitorPolls == maxMonitorPolls-1 {
+			return next
+		}
+	}
+	if a.prefs.MonitorAll {
+		for _, t := range a.tabs {
+			if !t.sampling && a.monitors(t) && (next == nil || t.sampleDue.Before(next.sampleDue)) {
+				next = t
+			}
+		}
+	}
+	return next
+}
+
+func (a *desktop) pollSamples() {
+	win.KillTimer(a.hwnd, sampleTimer)
+	now := time.Now()
+	for {
+		t := a.nextSample(now)
+		if t == nil {
+			return // In-flight polls also wake the scheduler on completion.
+		}
+		if wait := t.sampleDue.Sub(now); wait > 0 {
+			win.SetTimer(a.hwnd, sampleTimer, uint32((wait+time.Millisecond-1)/time.Millisecond), 0)
+			return
+		}
+		a.startSample(t)
 	}
 }
-func (a *desktop) sample() {
-	t := a.active
-	if !a.canSample() || t.sampling {
-		return
-	}
+
+func (a *desktop) startSample(t *sessionTab) {
+	a.monitorPolls++
 	t.sampling = true
 	query := a.monitorRequest(t)
 	go func() {
@@ -631,17 +701,22 @@ func (a *desktop) sample() {
 		cost := time.Since(start)
 		a.post(func() {
 			t.sampling = false
-			if a.active != t || !a.canSample() {
+			a.monitorPolls--
+			defer a.pollSamples()
+			if !a.monitors(t) {
 				return
 			}
 			if a.monitorRequest(t) != query {
 				// Coalesce sort/page changes that raced an in-flight poll.
-				a.queueSample(100)
+				t.sampleDue = time.Now().Add(100 * time.Millisecond)
 				return
 			}
-			first := t.stats == nil
+			if t == a.active {
+				defer a.invalidate()
+			}
+			prev := t.stats
 			if err != nil {
-				if t.sampleError == "" {
+				if t == a.active && t.sampleError == "" {
 					a.lastCode = diag.Of(err, diag.Monitor)
 				}
 				t.sampleError = diag.Of(err, diag.Monitor).Text(err.Error())
@@ -649,25 +724,21 @@ func (a *desktop) sample() {
 				t.stats = &values
 				t.sampleCost = cost
 				t.sampleError = ""
+				// A temporary gap invalidates the live rate, not earlier points.
+				// Hiding a metric or closing the tab clears its history separately.
 				if !query.SkipNetwork && values.NetworkReady {
-					t.traffic = pushRate(t.traffic, rate{values.RX, values.TX})
-				} else {
-					t.traffic = t.traffic[:0]
+					t.traffic = pushRate(t.traffic, rate{rx: values.RX, tx: values.TX, breakBefore: prev != nil && !prev.NetworkReady})
 				}
 				if io := values.DiskIO; !query.SkipIO && io.Ready {
-					t.diskTraffic = pushRate(t.diskTraffic, rate{io.Read, io.Write})
-				} else {
-					t.diskTraffic = t.diskTraffic[:0]
+					t.diskTraffic = pushRate(t.diskTraffic, rate{rx: io.Read, tx: io.Write, breakBefore: prev != nil && !prev.DiskIO.Ready})
 				}
 				if last := max(0, values.ProcessTotal-1) / remote.ProcessesPerPage; query.Page > last {
 					t.processQuery.Page = last
-					a.queueSample(150)
-					a.invalidate()
+					t.sampleDue = time.Now().Add(150 * time.Millisecond)
 					return
 				}
 			}
-			a.queueSample(a.prefs.sampleDelayMS(t, first))
-			a.invalidate()
+			t.sampleDue = time.Now().Add(time.Duration(a.prefs.sampleDelayMS(t, prev)) * time.Millisecond)
 		})
 	}()
 }

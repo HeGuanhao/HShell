@@ -19,21 +19,22 @@ func TestMonitorInitialDelay(t *testing.T) {
 		{metricIO, remote.Stats{Disks: []remote.DiskDevice{{Name: "sda"}}}},
 	} {
 		tab := &sessionTab{stats: &tc.stats}
-		if p.sampleDelayMS(tab, true) != 500 || p.sampleDelayMS(tab, false) != 4000 {
+		valid := &remote.Stats{CPU: 25, NetworkReady: true, DiskIO: remote.DiskRates{Ready: true}}
+		if p.sampleDelayMS(tab, nil) != 500 || p.sampleDelayMS(tab, valid) != 500 || p.sampleDelayMS(tab, tab.stats) != 4000 {
 			t.Fatalf("expected one fast follow-up for metric %d", tc.metric)
 		}
 		p.HiddenMetrics[tc.metric] = true
-		if p.sampleDelayMS(tab, true) != 4000 {
+		if p.sampleDelayMS(tab, nil) != 4000 || p.sampleDelayMS(tab, valid) != 4000 {
 			t.Fatalf("hidden metric %d requested a follow-up", tc.metric)
 		}
 		p.HiddenMetrics[tc.metric] = false
 	}
 	tab := &sessionTab{stats: &remote.Stats{CPU: 0, NetworkReady: true, DiskIO: remote.DiskRates{Ready: true}}}
-	if p.sampleDelayMS(tab, true) != 4000 {
+	if p.sampleDelayMS(tab, nil) != 4000 {
 		t.Fatal("unnecessary extra sample")
 	}
 	tab.stats, tab.sampleError = nil, "failed"
-	if p.sampleDelayMS(tab, true) != 30000 {
+	if p.sampleDelayMS(tab, nil) != 30000 {
 		t.Fatal("initial error bypassed retry backoff")
 	}
 }
@@ -205,7 +206,7 @@ func TestPanelChoicesAndMonitor(t *testing.T) {
 		t.Fatal("disk chart was not populated", tab.sampleError)
 	}
 	for i := range 1000 {
-		tab.diskTraffic = pushRate(tab.diskTraffic, rate{int64(i), 0})
+		tab.diskTraffic = pushRate(tab.diskTraffic, rate{rx: int64(i)})
 	}
 	if len(tab.diskTraffic) != monitorPoints || cap(tab.diskTraffic) != monitorPoints || tab.diskTraffic[0].rx != 970 {
 		t.Fatal("disk history must stop growing")

@@ -18,7 +18,7 @@ class HShell(Gtk.Application):
         self.profiles = []
         self.groups = []
         self.version = ""
-        self.timer = self.notice_timer = 0
+        self.notice_timer = 0
         self.closing = self.dark = False
         self.files_visible = True
 
@@ -99,7 +99,6 @@ class HShell(Gtk.Application):
             alert(self.win, exc, "无法启动 HShell 核心")
             self.quit()
             return
-        self.timer = GLib.timeout_add_seconds(4, self.poll)
 
     def home_panel(self):
         outer = styled(box(True), "home")
@@ -278,7 +277,7 @@ class HShell(Gtk.Application):
             self.target.grab_focus()
         self.monitor.render(tab)
         self.update_status()
-        self.poll()
+        self.monitor.poll(refresh=True)
         return False
 
     def connections(self):
@@ -294,7 +293,6 @@ class HShell(Gtk.Application):
         else:
             self.side.set_visible_child_name("monitor")
             self.side.show()
-            self.poll()
 
     def toggle_files(self):
         tab = self.active()
@@ -311,12 +309,6 @@ class HShell(Gtk.Application):
     def set_idle(self, *_):
         if self.core and self.version:
             self.core.send("idle", number=int(self.idle.get_active_id()))
-
-    def poll(self):
-        tab = self.active()
-        if tab and (self.monitor.window or self.monitor.view.get_mapped()):
-            tab.sample()
-        return True
 
     def update_status(self):
         if self.closing:
@@ -359,6 +351,7 @@ class HShell(Gtk.Application):
             self.fill_library()
             self.update_status()
             self.set_idle()
+            self.monitor.configure(event.get("monitorAll", False), event.get("monitorError"))
             if not self.core.diag:
                 self.notice("无法启用崩溃日志，请检查本机状态目录权限。")
         elif kind == "fatal":
@@ -441,8 +434,7 @@ class HShell(Gtk.Application):
 
     def do_shutdown(self):
         self.closing = True
-        if self.timer:
-            GLib.source_remove(self.timer)
+        self.monitor.stop_timer()
         for tab in list(self.tabs.values()):
             tab.close()
         if self.monitor.window:

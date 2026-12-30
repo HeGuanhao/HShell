@@ -182,6 +182,26 @@ def test(app, server):
     app.monitor.toggle()
     tab.files.toggle()
     assert tab.online and app.active() is tab
+    assert app.monitor.scope.get_active() == 0 and not app.monitor.all_tabs
+    other = app.reopen(tab)
+    wait(lambda: other.online and other.stats.get("networkReady"), "second terminal rates")
+    first = tab.stats
+    tab.sample_due = 0
+    app.monitor.poll()
+    assert not tab.sampling
+    app.monitor.scope.set_active(1)
+    wait(lambda: app.monitor.all_tabs and tab.stats is not first, "background sampling")
+    assert app.active() is other and (root / "config/hshell/monitor.json").exists()
+    first = tab.stats
+    wait(lambda: tab.stats is not first, "periodic background sample")
+    app.monitor.scope.set_active(0)
+    wait(lambda: not app.monitor.all_tabs, "restore current only")
+    tab.sample_due = 0
+    app.monitor.poll()
+    assert not tab.sampling
+    app.close_tab(other, force=True)
+    wait(lambda: app.active() is tab, "return after monitoring both terminals")
+    print("Monitor scope and periodic background sampling passed", flush=True)
     for i in range(12):
         other = app.reopen(tab)
         wait(lambda: other.online, "second session")

@@ -114,6 +114,31 @@ func TestDiskRates(t *testing.T) {
 	}
 }
 
+func TestDiskMappingChanges(t *testing.T) {
+	now := time.Now()
+	var prev *rawSample
+	for i, extra := range []string{"", "", "dm-0:2 1 2 3 4 5 6 7 8 1\n", "", "vdb:9 1 2 3 4 5 6 7 8 0\n", ""} {
+		n := int64(i + 1)
+		out := strings.Replace(testssh.Sample(n), "@hs:io\n", "@hs:io\n"+extra, 1)
+		// Include a long, perfectly valid interval between two identical devices.
+		st, raw, err := parseSample(out, now.Add(time.Duration(n)*time.Minute), prev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prev = raw
+		if i == 0 {
+			continue
+		}
+		if !st.NetworkReady || len(st.Disks) == 0 || !st.Disks[len(st.Disks)-1].Ready {
+			t.Fatal("stable devices lost their baseline")
+		}
+		// Adding or removing a mapping does not change the set of disks counted.
+		if st.DiskIO.Ready != (i <= 3) {
+			t.Errorf("sample %d: network ready=%v disk=%+v", i, st.NetworkReady, st.DiskIO)
+		}
+	}
+}
+
 func TestDeviceCounters(t *testing.T) {
 	now := time.Now()
 	_, prev, err := parseSample(testssh.Sample(1), now, nil)

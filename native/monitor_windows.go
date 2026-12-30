@@ -78,7 +78,11 @@ func (a *desktop) drawMonitor(r rect) {
 	if w >= 185 {
 		c.text(rect{x + w - 95, r.y + 5, 46, 34}, status, 12, normal, ui.label, left)
 	}
-	a.panelTool("monitor-items", rect{x + w - 50, r.y + 9, 25, 26}, "Settings2", "自定义监控项目", ui.label, a.monitorItems)
+	scope := "仅当前终端"
+	if a.prefs.MonitorAll {
+		scope = "所有已连接终端"
+	}
+	a.panelTool("monitor-items", rect{x + w - 50, r.y + 9, 25, 26}, "Settings2", "自定义监控项目 · "+scope, ui.label, a.monitorItems)
 	a.detachButton(true, rect{x + w - 24, r.y + 9, 25, 26})
 	r.y += 40
 	r.h -= 40
@@ -195,6 +199,8 @@ func (a *desktop) drawMonitor(r rect) {
 					detail = fmt.Sprintf("%d IOPS", io.IOPS)
 					readRate = "读 " + pretty(io.Read) + "/s"
 					writeRate = "写 " + pretty(io.Write) + "/s"
+				case io.Devices > 0 && len(points) > 0:
+					detail = "重新采样"
 				case io.Devices > 0:
 					detail = "采样中"
 				default:
@@ -283,14 +289,17 @@ func (c *canvas) rateChart(r rect, points []rate, ui *panelPalette) {
 	xy := func(i int, n int64) (int, int) {
 		return r.right() - 1 - (len(points)-1-i)*(r.w-1)/(monitorPoints-1), r.bottom() - 6 - int(float64(r.h-9)*float64(n)/float64(peak))
 	}
-	if len(points) == 1 {
-		x, y := xy(0, points[0].rx)
-		c.dot(x-1, y, 2, ui.blue)
-		_, y = xy(0, points[0].tx)
-		c.dot(x-1, y, 2, ui.green)
-	}
-	for i := 1; i < len(points); i++ {
-		p, q := points[i-1], points[i]
+	for i, q := range points {
+		if i == 0 || q.breakBefore {
+			if i+1 == len(points) || points[i+1].breakBefore {
+				x, y := xy(i, q.rx)
+				c.dot(x-1, y, 2, ui.blue)
+				_, y = xy(i, q.tx)
+				c.dot(x-1, y, 2, ui.green)
+			}
+			continue
+		}
+		p := points[i-1]
 		x1, y1 := xy(i-1, p.rx)
 		x2, y2 := xy(i, q.rx)
 		c.line(x1, y1, x2, y2, ui.blue)

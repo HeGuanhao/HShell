@@ -1,17 +1,50 @@
-"""Shared system monitor for the active SSH session."""
-from widgets import Gtk, add, box, button, clear, label, scroll, size, styled
+"""Bounded SSH sampling with one shared panel for the active session."""
+import math
+import time
+
+from widgets import GLib, Gtk, add, box, button, clear, label, scroll, size, styled
+
+
+MAX_POLLS = 4
+
+
+def needs_baseline(data, previous):
+    # A newly added device or a counter reset can interrupt just one metric.
+    # A second consecutive unavailable result returns to the normal cadence.
+    if data["cpu"] < 0 and previous.get("cpu", 0) >= 0:
+        return True
+    if data.get("interfaces") and not data.get("networkReady"):
+        if previous.get("networkReady") or not previous.get("interfaces"):
+            return True
+    if data.get("disks") and not data.get("diskLimited") and not data["diskIO"]["ready"]:
+        if not previous.get("disks") or previous.get("diskLimited") or previous["diskIO"]["ready"]:
+            return True
+    return False
 
 
 class Monitor:
     def __init__(self, app):
         self.app = app
         self.window = None
+        self.all_tabs = False
+        self.timer = self.inflight = 0
         self.view = styled(box(True), "monitor")
+        self.view.connect("map", lambda *_: self.poll(refresh=True))
+        self.view.connect("unmap", self.stop_timer)
         top = add(self.view, box(gap=5, margin=10))
         add(top, label("系统监控", "heading"), True)
         self.detach = add(top, button("", self.toggle, "window-new-symbolic", "独立显示或收回监控栏"))
         body = box(True, 10, 14)
         add(self.view, scroll(body), True)
+        row = add(body, box(gap=6))
+        add(row, label("监控范围", "muted"))
+        self.scope = add(row, Gtk.ComboBoxText(), True)
+        self.scope.append_text("仅当前终端")
+        self.scope.append_text("所有已连接终端")
+        self.scope.set_active(0)
+        self.scope.set_sensitive(False)
+        self.scope.set_tooltip_text("后台终端可持续采样，面板始终显示当前终端的数据。")
+        self.scope.connect("changed", self.change_scope)
         self.title = add(body, label("", "heading", True))
         self.system = add(body, label("", "muted", True))
         self.uptime = add(body, label("", "muted", True))
@@ -37,6 +70,79 @@ class Monitor:
         add(body, label("进程  ·  CPU", "heading"))
         self.tasks = add(body, box(True, 6))
 
+    def configure(self, all_tabs, error=None):
+        self.all_tabs = all_tabs
+        self.scope.set_active(int(all_tabs))
+        self.scope.set_sensitive(not error)
+        if error:
+            self.app.notice(error)
+        self.poll()
+
+    def change_scope(self, combo):
+        selected = combo.get_active() == 1
+        if selected == self.all_tabs:
+            return
+        combo.set_sensitive(False)
+
+        def saved(_, error):
+            if error:
+                self.app.notice("无法保存监控范围 · " + error)
+            self.configure(self.all_tabs if error else selected)
+        self.app.core.send("monitor-scope", saved, accept=selected)
+
+    def stop_timer(self, *_):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = 0
+
+    def wake(self):
+        self.timer = 0
+        self.poll()
+        return False
+
+    def poll(self, refresh=False):
+        self.stop_timer()
+        if self.app.closing or not self.app.version or not self.view.get_mapped():
+            return
+        current = self.app.active()
+        if refresh and current and not self.all_tabs:
+            current.sample_due = 0
+        now = time.monotonic()
+        pending = [t for t in self.app.tabs.values() if t.online and not t.sampling
+                   and (self.all_tabs or t is current)]
+        # Serve a due foreground poll first. Keep its slot free when it is idle.
+        pending.sort(key=lambda t: (t is not current or t.sample_due > now, t.sample_due))
+        for tab in pending:
+            if self.inflight >= MAX_POLLS:
+                break  # A completion will wake the scheduler.
+            if (tab is not current and self.inflight == MAX_POLLS - 1
+                    and current and current.online and not current.sampling):
+                continue
+            if tab.sample_due > now:
+                self.timer = GLib.timeout_add(math.ceil((tab.sample_due - now) * 1000), self.wake)
+                break
+            self.sample(tab)
+
+    def sample(self, tab):
+        self.inflight += 1
+        tab.sampling = True
+
+        def received(data, error):
+            self.inflight -= 1
+            tab.sampling = False
+            current = self.app.active() is tab
+            if tab.alive and tab.online and self.view.get_mapped() and (current or self.all_tabs):
+                warmup = not error and needs_baseline(data, tab.stats)
+                tab.monitor_error = error or ""
+                if not error:
+                    tab.stats = data
+                tab.sample_due = time.monotonic() + (0.5 if warmup else 4)
+                if current:
+                    self.render(tab)
+                    self.app.update_status()
+            self.poll()
+        tab.call("sample", received)
+
     def toggle(self):
         parent = self.view.get_parent()
         parent.remove(self.view)
@@ -54,7 +160,6 @@ class Monitor:
             self.window.connect("delete-event", self.dock)
             self.window.show_all()
         self.render(self.app.active())
-        self.app.poll()
 
     def dock(self, *_):
         self.toggle()

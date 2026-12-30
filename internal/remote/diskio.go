@@ -59,6 +59,7 @@ type diskCounters struct {
 type diskSample struct {
 	order            []string
 	devices          map[string]diskCounters
+	leaves           int
 	invalid, limited bool
 }
 
@@ -104,6 +105,9 @@ func (s *diskSample) add(fields []string) {
 	id := strings.Clone(fields[0])
 	s.devices[id] = c
 	s.order = append(s.order, id)
+	if !c.stacked {
+		s.leaves++
+	}
 }
 
 func (s diskSample) rates(now time.Time, prev *rawSample) (DiskRates, []DiskDevice) {
@@ -114,8 +118,10 @@ func (s diskSample) rates(now time.Time, prev *rawSample) (DiskRates, []DiskDevi
 	if prev != nil && !prev.disks.invalid {
 		seconds = now.Sub(prev.time).Seconds()
 	}
-	var result DiskRates
-	ready := seconds > 0 && len(prev.disks.devices) == len(s.devices)
+	// A mapping can appear or disappear without changing any of the disks
+	// counted in the aggregate. Check only leaves here and match each ID below.
+	result := DiskRates{Devices: s.leaves}
+	ready := seconds > 0 && prev.disks.leaves == s.leaves
 	list := make([]DiskDevice, 0, len(s.devices))
 	var read, write, ops float64
 	for _, id := range s.order {
@@ -131,7 +137,6 @@ func (s diskSample) rates(now time.Time, prev *rawSample) (DiskRates, []DiskDevi
 		if c.stacked {
 			continue
 		}
-		result.Devices++
 		ready = ready && item.Ready
 		read += float64(item.Read)
 		write += float64(item.Write)

@@ -51,6 +51,7 @@ type Server struct {
 	ReadingDir       atomic.Int32
 	DirectoryRows    atomic.Int32
 	DirectoryBatches atomic.Int32
+	DiskSequence     atomic.Uint64
 	config           *ssh.ServerConfig
 	fs               sftp.Handlers
 	samples          atomic.Int64
@@ -269,7 +270,11 @@ func (s *Server) handle(ch ssh.Channel, requests <-chan *ssh.Request) {
 			}
 			r.Reply(true, nil)
 			n := s.samples.Add(1)
-			fmt.Fprint(ch, Sample(n))
+			sample := Sample(n)
+			if seq := s.DiskSequence.Load(); seq != 0 {
+				sample = strings.Replace(sample, "vda:1 ", fmt.Sprintf("vda:%d ", seq), 1)
+			}
+			fmt.Fprint(ch, sample)
 			ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{0}))
 			ch.Close()
 			return

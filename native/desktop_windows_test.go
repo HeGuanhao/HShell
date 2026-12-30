@@ -195,6 +195,8 @@ func (z *studio) wait(label string, cond func() bool) {
 	}
 }
 
+func (z *studio) sample() { z.queueSample(0) }
+
 func (z *studio) launch() (*testssh.Server, *sessionTab) {
 	z.t.Helper()
 	s, err := testssh.Start(nil)

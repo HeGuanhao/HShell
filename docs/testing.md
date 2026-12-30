@@ -26,12 +26,12 @@ go test -mod=readonly -count=1 -v -run '^Test(ConnectionGroup.*|GroupRollbackAnd
 
 ## Windows 监控明细和输入
 
-使用隐藏测试窗口、本机回环 SSH 和示例数据。验证长刷新间隔下的首次读数、同时打开两张设备表时的终端和文件操作、跨标签和断线时的显示，以及持续输出时的消息调度。测试不需要真实服务器。
+使用隐藏测试窗口、本机回环 SSH 和示例数据。验证长刷新间隔下的首次读数、同时打开两张设备表时的终端和文件操作、跨标签和断线时的显示，以及持续输出时的消息调度。监控范围测试还会检查切换选项、保存设置、分屏时的后台曲线，以及多个会话采样过程中关闭标签和隐藏侧栏。测试不需要真实服务器。
 
 ```powershell
 $env:HSHELL_UI_TEST = '1'
 $env:HSHELL_SILENT_AUDIO_TEST = '1'
-go test -mod=readonly -count=1 -v -run '^Test(MonitorInitialDelay|MonitorDisabledOnConnect|MonitorFirstRates|MonitorDetails|DetachedMonitorDetails|DetailsAlongsideShell|DevicePagingAndDPI|FloatingPanels|PostedMessageDuringContinuousWork|DialogClickBeforeRepaint)$' ./native
+go test -mod=readonly -count=1 -v -run '^Test(MonitorScope.*|MonitorDiskChangeOnReturn|MonitorInitialDelay|MonitorDisabledOnConnect|MonitorFirstRates|MonitorDetails|DetachedMonitorDetails|DetailsAlongsideShell|DevicePagingAndDPI|FloatingPanels|PostedMessageDuringContinuousWork|DialogClickBeforeRepaint)$' ./native
 ```
 
 单独验证监控栏与终端之间的焦点切换时，设置 `HSHELL_UI_TEST=1`，运行以下命令。测试用本机回环 SSH 连接，先将监控栏拖出，两边各停留 10 分 30 秒，最后连续切换 40 次。请使用独立的测试桌面，其他窗口抢走键盘焦点会中断长测。

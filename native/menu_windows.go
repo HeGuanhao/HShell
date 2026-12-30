@@ -435,7 +435,7 @@ func (a *desktop) toggleSidebar() {
 	}
 	a.prefs.NoSidebar = !a.prefs.NoSidebar
 	a.prefsChanged()
-	a.queueSample(50)
+	a.queueMonitorRefresh(50)
 }
 func (a *desktop) command(id int) {
 	if !a.canRun(id) {

@@ -48,10 +48,10 @@ func (z *studio) previewData(sess *sessionTab) {
 	for i, v := range []int64{42, 37, 48, 25, 22, 48, 88, 69, 74, 64, 48, 58, 38, 45, 40, 47, 77, 74, 91, 56, 57, 40, 46, 32, 47, 71, 62, 80, 64, 58} {
 		in, out := v*32768, (v/4+int64((i*29)%16))*32768
 		sess.stats.RX, sess.stats.TX = in, out
-		sess.traffic = append(sess.traffic, rate{in, out})
+		sess.traffic = append(sess.traffic, rate{rx: in, tx: out})
 		read, write := (v+int64(i*19%37))*131072, (v/6+int64(i*11%23))*131072
 		sess.stats.DiskIO = remote.DiskRates{Devices: 2, Ready: true, Read: read, Write: write, IOPS: 386}
-		sess.diskTraffic = pushRate(sess.diskTraffic, rate{read, write})
+		sess.diskTraffic = pushRate(sess.diskTraffic, rate{rx: read, tx: write})
 	}
 	sess.traffic = sess.traffic[len(sess.traffic)-30:]
 	z.profiles[0] = sess.p

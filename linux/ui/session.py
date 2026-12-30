@@ -17,6 +17,7 @@ class Session:
         self.id = uuid.uuid4().hex
         self.alive = True
         self.online = self.sampling = False
+        self.sample_due = 0
         self.status = "正在连接…"
         self.stats = {}
         self.monitor_error = ""
@@ -182,6 +183,8 @@ class Session:
 
     def offline(self, reason):
         self.online = False
+        self.stats = {}
+        self.monitor_error = ""
         self.status = reason
         self.dot.set_text("○")
         self.dot.get_style_context().remove_class("online")
@@ -192,6 +195,9 @@ class Session:
         self.info.set_text(reason)
         self.info.set_tooltip_text(reason)
         self.app.update_status()
+        if self.app.active() is self:
+            self.app.monitor.render(self)
+        self.app.monitor.poll()
 
     def event(self, event):
         kind, data = event["kind"], event.get("data")
@@ -213,7 +219,7 @@ class Session:
             self.app.update_status()
             if self.app.active() is self:
                 self.vte.grab_focus()
-                self.app.poll()
+            self.app.monitor.poll()
         elif kind in ("host", "question"):
             authenticate(self, kind, event)
         elif kind == "confirm":
@@ -239,30 +245,6 @@ class Session:
         for item in items or []:
             if item["id"] not in self.files.jobs:
                 self.files.transfer(item)
-
-    def sample(self):
-        if not self.online or self.sampling:
-            return
-        self.sampling = True
-
-        def received(data, error):
-            self.sampling = False
-            if self.alive and self.online:
-                first = not self.stats
-                self.stats = {} if error else data
-                self.monitor_error = error or ""
-                if self.app.active() is self:
-                    self.app.monitor.render(self)
-                    self.app.update_status()
-                    if first and not error and data["cpu"] < 0:
-                        GLib.timeout_add(500, self.first_rates, data)
-        self.call("sample", received)
-
-    def first_rates(self, baseline):
-        # A regular poll or a tab switch may have superseded the baseline.
-        if self.alive and self.online and self.stats is baseline and self.app.active() is self:
-            self.app.poll()
-        return False
 
     def forwarding(self):
         d, pane = dialog(self.app.win, "本地端口转发", "添加转发", 480)

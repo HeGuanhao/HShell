@@ -66,7 +66,7 @@ func (a *desktop) metricView(kind panelKind) metricView {
 }
 
 func (a *desktop) monitorItems() {
-	d := &popup{kind: "monitor-items", title: "自定义监控项目", icon: "Settings2"}
+	d := &popup{kind: "monitor-items", title: "自定义监控项目", icon: "Settings2", prefs: a.prefs}
 	for i, hidden := range a.prefs.HiddenMetrics {
 		d.checkedMetrics[i] = !hidden
 	}
@@ -74,13 +74,41 @@ func (a *desktop) monitorItems() {
 }
 
 func (a *desktop) drawMonitorItems(r rect, d *popup) {
-	a.c.text(rect{r.x, r.y, r.w, 24}, "勾选要在监控栏中显示的项目，所有标签共用。", 13, normal, textColor, left)
+	c := &a.c
+	c.text(rect{r.x, r.y, r.w, 22}, "监控范围", 13, bold, textColor, left)
+	choice := func(x int, id, icon, title string, all bool) {
+		box := rect{x, r.y + 28, r.w/2 - 6, 37}
+		bg, edge, fg := white, border, textColor
+		if d.prefs.MonitorAll == all {
+			bg, edge, fg = pale, blue, blue
+		} else if a.hot == id {
+			edge = blue
+		}
+		c.box(box, bg, edge, 6)
+		c.symbol(rect{x + 12, box.y + 10, 17, 17}, icon, fg)
+		c.text(rect{x + 37, box.y, box.w - 68, box.h}, title, 13, normal, fg, left)
+		if d.prefs.MonitorAll == all {
+			c.dot(box.right()-18, box.y+18, 8, blue)
+			c.symbol(rect{box.right() - 25, box.y + 11, 14, 14}, "Check", white)
+		}
+		a.area(id, box, title, func() { d.prefs.MonitorAll = all; a.invalidate() })
+	}
+	choice(r.x, "scope-current", "SquareTerminal", "仅当前终端", false)
+	choice(r.x+r.w/2+6, "scope-all", "Layers3", "所有已连接终端", true)
+	note := "切换终端时暂停上一终端的采样，减少远端资源占用。"
+	if d.prefs.MonitorAll {
+		note = "后台终端持续采样，监控栏和明细仍显示当前终端的数据。"
+	}
+	c.text(rect{r.x, r.y + 70, r.w, 23}, note, 12, normal, label, left)
+	c.fill(rect{r.x, r.y + 103, r.w, 1}, border)
+	c.text(rect{r.x, r.y + 114, r.w, 22}, "监控项目", 13, bold, textColor, left)
+	step := min(34, (r.h-171)/4)
 	names := [metricCount]string{"主机与系统信息", "CPU", "内存", "交换区", "网络流量", "磁盘 I/O", "磁盘空间", "进程"}
 	for i, name := range names {
-		x, y := r.x+i%2*(r.w/2), r.y+35+i/2*35
-		a.check("metric-"+strconv.Itoa(i), rect{x, y, r.w/2 - 6, 29}, name, &d.checkedMetrics[i])
+		x, y := r.x+i%2*(r.w/2+6), r.y+141+i/2*step
+		a.check("metric-"+strconv.Itoa(i), rect{x, y, r.w/2 - 6, step}, name, &d.checkedMetrics[i])
 	}
-	a.c.text(rect{r.x, r.y + 182, r.w, 24}, "取消网络、磁盘或进程项目，也会停止对应的采集。", 12, normal, label, left)
+	c.text(rect{r.x, r.bottom() - 29, r.w, 24}, "取消勾选网络、磁盘或进程后，所有终端都会停止采集对应项目。", 12, normal, label, left)
 }
 
 func (a *desktop) applyMonitorItems(d *popup) {
@@ -88,6 +116,7 @@ func (a *desktop) applyMonitorItems(d *popup) {
 		a.toast("请至少保留一项，或在偏好设置中关闭监控", true)
 		return
 	}
+	a.prefs.MonitorAll = d.prefs.MonitorAll
 	for i, v := range d.checkedMetrics {
 		a.prefs.HiddenMetrics[i] = !v
 	}
@@ -104,7 +133,7 @@ func (a *desktop) applyMonitorItems(d *popup) {
 	}
 	a.monitorScroll = 0
 	a.dismiss()
-	a.queueSample(100)
+	a.queueMonitorRefresh(100)
 	a.prefsChanged()
 }
 

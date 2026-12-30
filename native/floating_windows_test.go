@@ -161,8 +161,8 @@ func TestMonitorDetails(t *testing.T) {
 		data.DiskIO.IOPS += int64(disk.ReadOps + disk.WriteOps)
 	}
 	data.RX, data.TX = data.Interfaces[0].RX+data.Interfaces[1].RX, data.Interfaces[0].TX+data.Interfaces[1].TX
-	tab.traffic[len(tab.traffic)-1] = rate{data.RX, data.TX}
-	tab.diskTraffic[len(tab.diskTraffic)-1] = rate{data.DiskIO.Read, data.DiskIO.Write}
+	tab.traffic[len(tab.traffic)-1] = rate{rx: data.RX, tx: data.TX}
+	tab.diskTraffic[len(tab.diskTraffic)-1] = rate{rx: data.DiskIO.Read, tx: data.DiskIO.Write}
 	z.snap("monitor-workspace")
 	for _, id := range []string{"disk-io", "network-io"} {
 		z.click(id, false)

@@ -199,7 +199,7 @@ func (a *desktop) createPanel(kind panelKind, drag bool) {
 		a.floatMonitor = p
 		if a.prefs.NoSidebar {
 			a.prefs.NoSidebar = false
-			a.queueSample(50)
+			a.queueMonitorRefresh(50)
 		}
 	case panelFiles:
 		a.floatFiles = p

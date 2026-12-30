@@ -382,7 +382,7 @@ func (a *desktop) submitDialog(launch bool) {
 			}
 		}
 		a.dismiss()
-		a.queueSample(20)
+		a.queueMonitorRefresh(20)
 		a.prefsChanged()
 	case "name":
 		next := a.value("filename")
@@ -469,7 +469,7 @@ func (a *desktop) drawDialog() {
 	case "open-tab":
 		width, height = 710, min(a.h-38, 185+53*min(6, len(a.profiles)))
 	case "monitor-items":
-		width, height = 464, 350
+		width, height = 476, 434
 	case "edit":
 		if d.auth == "key" {
 			height = 546

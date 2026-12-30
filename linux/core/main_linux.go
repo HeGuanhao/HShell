@@ -31,13 +31,22 @@ type request struct {
 }
 
 type bridge struct {
-	book   *profiles.Store
-	m      *remote.Manager
-	writer sync.Mutex
-	out    *json.Encoder
-	slots  chan struct{}
-	wg     sync.WaitGroup
-	tabs   sync.Map // unique session ID -> *terminal
+	monitorErr error
+	book       *profiles.Store
+	m          *remote.Manager
+	writer     sync.Mutex
+	out        *json.Encoder
+	slots      chan struct{}
+	wg         sync.WaitGroup
+	tabs       sync.Map // unique session ID -> *terminal
+}
+
+type monitorSettings struct {
+	All bool `json:"all"`
+}
+
+func (b *bridge) monitorFile() string {
+	return filepath.Join(b.book.Directory(), "monitor.json")
 }
 
 func (b *bridge) write(v any) {
@@ -81,7 +90,19 @@ func (b *bridge) run(reader io.Reader) error {
 		b.m.Shutdown()
 		b.wg.Wait()
 	}()
-	b.write(map[string]any{"kind": "init", "version": update.History()[0].Version, "data": b.book.List(), "groups": b.book.Groups()})
+	init := map[string]any{"kind": "init", "version": update.History()[0].Version, "data": b.book.List(), "groups": b.book.Groups()}
+	var scope monitorSettings
+	legacy, err := profiles.ReadConfig(b.monitorFile(), &scope)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		// First launch defaults to monitoring just the current terminal.
+	case err != nil || legacy:
+		b.monitorErr = errors.New("无法读取监控范围，已保留原文件，本次仅监控当前终端")
+		init["monitorError"] = b.monitorErr.Error()
+	default:
+		init["monitorAll"] = scope.All
+	}
+	b.write(init)
 	in := bufio.NewScanner(reader)
 	in.Buffer(nil, 2<<20)
 	for in.Scan() {
@@ -168,6 +189,10 @@ func (b *bridge) control(r request) bool {
 		b.m.Activity(r.ID)
 	case "idle":
 		b.m.SetIdleTimeout(time.Duration(min(max(r.Number, 0), 1440)) * time.Minute)
+	case "monitor-scope":
+		if err = b.monitorErr; err == nil {
+			err = profiles.WriteConfig(b.monitorFile(), monitorSettings{All: r.Accept})
+		}
 	case "pause":
 		b.m.Pause(r.ID, r.Ref)
 	case "cancel":
