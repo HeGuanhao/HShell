@@ -55,6 +55,9 @@ class DeleteTree(unittest.TestCase):
                     if response != "disconnect":
                         proof = token if response == "correct" else b"x" * len(token)
                         p.stdin.write(b"DELETE " + proof + b"\n")
+                        # Edit confirmation keeps the pipe open for another
+                        # message. Deliver the first proof before waiting.
+                        p.stdin.flush()
                     if edits is None:
                         p.stdin.close()
                     self.assertTrue(select.select([p.stdout], [], [], 90)[0], "helper timed out")
