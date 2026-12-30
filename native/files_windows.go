@@ -788,6 +788,33 @@ func (a *desktop) applyDeleteFile(d *popup) {
 	a.submitDelete(d)
 }
 
+func (a *desktop) confirmTreeEdits(ctx context.Context, d *popup) bool {
+	answer := make(chan bool, 1)
+	a.post(func() {
+		ready := func() bool {
+			return ctx.Err() == nil && !a.closing && !a.hidden && a.modal == nil &&
+				a.active == d.tab && d.tab.online() && a.files.list.Path == d.dir
+		}
+		if !ready() {
+			answer <- false
+			return
+		}
+		message := login(d.tab.p) + "\n" + path.Join(d.dir, d.entry.Name) +
+			"\n\n目录中有 .hshell-edit-*.part 文件，可能保留了中断保存的内容。" +
+			"\n如需恢复，请选“否”，显示隐藏文件后先备份。" +
+			"\n\n确认永久删除整个目录和这些文件？此操作无法撤销。"
+		answer <- a.confirm("发现编辑临时文件", message) && ready()
+	})
+	select {
+	case yes := <-answer:
+		return yes
+	case <-ctx.Done():
+		return false
+	case <-a.done:
+		return false
+	}
+}
+
 // Only the named folder operation can remove children. The Delete key
 // never escalates to recursion, even when the directory isn't empty.
 func (a *desktop) submitDelete(d *popup) {
@@ -807,7 +834,9 @@ func (a *desktop) submitDelete(d *popup) {
 		title := "已删除远程文件 · "
 		if d.treeDelete {
 			title = "已删除整个远程目录 · "
-			err = a.remote.DeleteTree(d.tab.id, d.dir, d.entry)
+			err = a.remote.DeleteTreeWithEditConfirmation(d.tab.id, d.dir, d.entry, func(ctx context.Context) bool {
+				return a.confirmTreeEdits(ctx, d)
+			})
 		} else if d.entry.Kind == "dir" {
 			title = "已删除空文件夹 · "
 			err = a.remote.DeleteEmptyDir(d.tab.id, d.dir, d.entry)

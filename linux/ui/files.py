@@ -230,38 +230,75 @@ class Files:
             return alert(self.parent(), error)
         d, pane = dialog(self.parent(), name, "保存", 760)
         d.set_default_size(760, 510)
-        add(pane, label(data["format"] + "   " + data["readOnly"], "muted", True))
+        app = self.tab.app
+        status = add(pane, label(data["format"] + "   " + data["readOnly"], "muted"))
+        status.set_line_wrap(True)
+        status.set_max_width_chars(72)
         text = Gtk.TextView(monospace=True, editable=not data["readOnly"], wrap_mode=Gtk.WrapMode.NONE)
         buf = text.get_buffer()
         buf.set_text(data["text"])
         buf.set_modified(False)
         add(pane, scroll(text, True), True)
         d.set_response_sensitive(Gtk.ResponseType.OK, not data["readOnly"])
-        d.show_all()
-        while True:
-            if d.run() == Gtk.ResponseType.OK:
-                if not question(d, "确认保存到远程服务器？", name, "保存"):
+        saving = committed = failed = False
+
+        def state(busy, message):
+            nonlocal saving
+            saving = busy
+            status.set_text(message)
+            editable = not (busy or failed or data["readOnly"])
+            text.set_editable(editable)
+            d.set_response_sensitive(Gtk.ResponseType.OK, editable)
+            d.set_response_sensitive(Gtk.ResponseType.CANCEL, not busy)
+
+        def core_failed(reason):
+            nonlocal failed
+            failed = True
+            note = "保存结果未知，请重新连接后核对。" if saving else ""
+            state(False, f"{reason} {note}请先复制需要保留的内容，关闭编辑器后将退出 HShell。")
+            text.grab_focus()
+
+        def saved(_, err):
+            nonlocal committed
+            if err:
+                state(False, "未保存，编辑内容仍保留。 " + err)
+            else:
+                committed = True
+                d.response(Gtk.ResponseType.APPLY)
+
+        app.editors.add(core_failed)
+        try:
+            d.show_all()
+            if app.core.failed or app.core.closing:
+                core_failed("核心已停止。")
+            while not committed:
+                response = d.run()
+                if committed or saving:
                     continue
-
-                def saved(_, err):
-                    d.set_sensitive(True)
-                    if err:
-                        alert(d, err, "未保存，编辑内容仍保留")
-                        d.response(2)
-                    else:
-                        d.response(3)
-
-                d.set_sensitive(False)
-                self.tab.call("write", saved, token=data["token"], text=buf.get_text(*buf.get_bounds(), True))
-                if d.run() == 3:
-                    self.load()
-                    break
-                continue
-            if buf.get_modified() and not question(d, "放弃未保存的更改？", name, "放弃", True):
-                continue
-            self.tab.call("discardEdit", token=data["token"])
-            break
-        d.destroy()
+                if response == Gtk.ResponseType.OK:
+                    if failed or data["readOnly"] or not question(d, "确认保存到远程服务器？", name, "保存"):
+                        continue
+                    if failed or app.core.failed or app.core.closing or not self.tab.alive:
+                        if not failed:
+                            state(False, "会话已关闭，请先复制需要保留的内容。")
+                        continue
+                    # Keep one interactive dialog. Failure can be synchronous
+                    # (a full queue) or arrive later while waiting for a reply.
+                    state(True, "正在保存到远程服务器…")
+                    self.tab.call("write", saved, token=data["token"], text=buf.get_text(*buf.get_bounds(), True))
+                    continue
+                if buf.get_modified() and not question(d, "放弃未保存的更改？", name, "放弃", True):
+                    continue
+                if not failed:
+                    self.tab.call("discardEdit", token=data["token"])
+                break
+            if committed and not failed:
+                self.load()
+        finally:
+            app.editors.discard(core_failed)
+            d.destroy()
+            if failed and not app.editors:
+                app.quit()
 
     def upload(self, folder):
         if not self.path:

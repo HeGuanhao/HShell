@@ -19,6 +19,8 @@ const (
 	TreePartial
 	TreeFalseSuccess
 	TreeUnsupported
+	TreeRecentEdit
+	TreeConfirmEdits
 )
 
 // A protocol double, never a shell or a Python interpreter. The only paths
@@ -65,6 +67,17 @@ func (s *Server) treeFixture(ch ssh.Channel, mode int32, command string) {
 	if err != nil || reply != "DELETE "+token+"\n" {
 		return
 	}
+	if mode == TreeRecentEdit {
+		fmt.Fprintln(ch, "RECENT_EDIT")
+		return
+	}
+	if mode == TreeConfirmEdits {
+		fmt.Fprintln(ch, "CONFIRM_EDITS")
+		reply, err = reader.ReadString('\n')
+		if err != nil || reply != "INCLUDE_EDITS "+token+"\n" {
+			return
+		}
+	}
 	s.TreeCommits.Add(1)
 	switch mode {
 	case TreeLoseReply:
@@ -72,7 +85,7 @@ func (s *Server) treeFixture(ch ssh.Channel, mode int32, command string) {
 	case TreePartial:
 		fmt.Fprintln(ch, "PARTIAL")
 		return
-	case TreeConfirm:
+	case TreeConfirm, TreeConfirmEdits:
 		_ = s.fs.FileCmd.Filecmd(sftp.NewRequest("Remove", path.Join(target, "child.txt")))
 		if err = s.fs.FileCmd.Filecmd(sftp.NewRequest("Rmdir", target)); err != nil {
 			fmt.Fprintln(ch, "PARTIAL")

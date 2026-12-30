@@ -7,6 +7,9 @@ from monitor import Monitor
 from session import Session
 
 
+IDLE_PRESETS = (0, 1, 5, 10, 15, 30, 60, 120, 240)
+
+
 class HShell(Gtk.Application):
     def __init__(self):
         super().__init__(application_id="io.github.HeGuanhao.HShell")
@@ -15,6 +18,7 @@ class HShell(Gtk.Application):
         self.win = None
         self.core = None
         self.tabs = {}
+        self.editors = set()
         self.profiles = []
         self.groups = []
         self.version = ""
@@ -47,11 +51,13 @@ class HShell(Gtk.Application):
         self.tunnel = add(self.tools, button("", self.forward, "network-transmit-receive-symbolic", "本地端口转发"))
         add(self.tools, label("", "", True), True)
         self.idle = add(self.tools, Gtk.ComboBoxText())
-        for minutes in (0, 5, 10, 15, 30, 60, 120, 240):
+        for minutes in IDLE_PRESETS:
             self.idle.append(str(minutes), f"空闲 {minutes} 分钟断开" if minutes else "不自动断开")
-        self.idle.set_active_id("30")
+        self.idle.append("custom", "自定义分钟数…")
+        self.idle_minutes = 30
+        self.idle.set_active_id(str(self.idle_minutes))
         self.idle.set_tooltip_text("所有会话的空闲超时")
-        self.idle.connect("changed", self.set_idle)
+        self.idle_handler = self.idle.connect("changed", self.set_idle)
         add(self.tools, button("", self.theme, "weather-clear-night-symbolic", "切换白天与夜间外观"))
         add(self.tools, button("", self.about, "help-about-symbolic", "关于与诊断"))
         main = add(layout, Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL), True)
@@ -306,9 +312,37 @@ class HShell(Gtk.Application):
         if self.files_visible:
             tab.files.load_if_needed()
 
-    def set_idle(self, *_):
-        if self.core and self.version:
-            self.core.send("idle", number=int(self.idle.get_active_id()))
+    def set_idle(self, combo):
+        selected = combo.get_active_id()
+        if not selected or not self.version:
+            return
+        if selected == "custom":
+            # Restore the selection before running a modal prompt. Cancelling
+            # must not restart the idle clocks of existing sessions.
+            with combo.handler_block(self.idle_handler):
+                combo.set_active_id(str(self.idle_minutes))
+            value = str(self.idle_minutes or 30)
+            while True:
+                value = prompt(self.win, "自定义空闲超时", f"空闲多少分钟后断开会话（1–{self.max_idle}）", value)
+                if value is None:
+                    return
+                value = value.strip()
+                if (len(value) <= len(str(self.max_idle)) and value.isascii() and value.isdecimal()
+                        and 1 <= int(value) <= self.max_idle):
+                    break
+                alert(self.win, f"请输入 1 到 {self.max_idle} 之间的整数。")
+            minutes = int(value)
+            with combo.handler_block(self.idle_handler):
+                if not combo.set_active_id(str(minutes)):
+                    if len(combo.get_model()) > len(IDLE_PRESETS) + 1:
+                        combo.remove(len(IDLE_PRESETS))
+                    combo.insert(len(IDLE_PRESETS), str(minutes), f"空闲 {minutes} 分钟断开")
+                    combo.set_active_id(str(minutes))
+        else:
+            minutes = int(selected)
+        if minutes != self.idle_minutes:
+            self.idle_minutes = minutes
+            self.core.send("idle", number=minutes)
 
     def update_status(self):
         if self.closing:
@@ -350,11 +384,18 @@ class HShell(Gtk.Application):
             self.home.set_sensitive(True)
             self.fill_library()
             self.update_status()
-            self.set_idle()
+            self.max_idle = event["maxIdleMinutes"]
+            self.core.send("idle", number=self.idle_minutes)
             self.monitor.configure(event.get("monitorAll", False), event.get("monitorError"))
             if not self.core.diag:
                 self.notice("无法启用崩溃日志，请检查本机状态目录权限。")
         elif kind == "fatal":
+            if self.editors:
+                self.closing = True
+                self.monitor.stop_timer()
+                for failed in tuple(self.editors):
+                    failed(event["error"])
+                return  # Let the user copy their work before the last editor closes.
             alert(self.win, event["error"], "HShell 无法继续运行")
             self.quit()
         elif kind == "reply":

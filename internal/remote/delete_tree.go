@@ -72,6 +72,12 @@ func (s *session) protectPaused(target string) error {
 }
 
 func (m *Manager) DeleteTree(id, dir string, e Entry) error {
+	return m.DeleteTreeWithEditConfirmation(id, dir, e, nil)
+}
+
+// DeleteTreeWithEditConfirmation asks separately before including interrupted
+// saves. A missing confirmation, disconnection or timeout must keep the tree.
+func (m *Manager) DeleteTreeWithEditConfirmation(id, dir string, e Entry, confirm func(context.Context) bool) error {
 	if !e.CanDeleteTree(dir) {
 		return errTreeGuard
 	}
@@ -100,7 +106,7 @@ func (m *Manager) DeleteTree(id, dir string, e Entry) error {
 		if err = verifyCanonicalPath(ctx, fc.Client, target); err != nil {
 			return false, err
 		}
-		if err = s.removeOnServer(ctx, fc.Client, target, e); err != nil {
+		if err = s.removeOnServer(ctx, fc.Client, target, e, confirm); err != nil {
 			return false, err
 		}
 		if _, err = fc.Lstat(target); !errors.Is(err, fs.ErrNotExist) {
@@ -111,7 +117,7 @@ func (m *Manager) DeleteTree(id, dir string, e Entry) error {
 	return err
 }
 
-func (s *session) removeOnServer(ctx context.Context, c *sftp.Client, target string, e Entry) error {
+func (s *session) removeOnServer(ctx context.Context, c *sftp.Client, target string, e Entry, confirm func(context.Context) bool) error {
 	// Limit even a peer that never acknowledges SSH channel open or close.
 	select {
 	case s.streamSlots <- struct{}{}:
@@ -132,7 +138,7 @@ func (s *session) removeOnServer(ctx context.Context, c *sftp.Client, target str
 			}
 			result <- err
 		}()
-		err = s.runTreeRequest(ctx, c, target, e, state)
+		err = s.runTreeRequest(ctx, c, target, e, state, confirm)
 	}()
 	select {
 	case err := <-result:
@@ -142,7 +148,7 @@ func (s *session) removeOnServer(ctx context.Context, c *sftp.Client, target str
 	}
 }
 
-func (s *session) runTreeRequest(ctx context.Context, c *sftp.Client, target string, e Entry, state *requestState) error {
+func (s *session) runTreeRequest(ctx context.Context, c *sftp.Client, target string, e Entry, state *requestState, confirm func(context.Context) bool) error {
 	sh, err := s.client.NewSession()
 	if err != nil {
 		if channelUnavailable(err) {
@@ -196,7 +202,27 @@ func (s *session) runTreeRequest(ctx context.Context, c *sftp.Client, target str
 	if err != nil {
 		return ErrOutcomeUnknown
 	}
+	if string(line) == "CONFIRM_EDITS\n" {
+		// The helper has completed preflight and cannot proceed without a
+		// second, explicit response tied to this directory's challenge.
+		state.sent.Store(false)
+		ask, cancel := context.WithTimeout(ctx, 110*time.Second)
+		defer cancel()
+		if confirm == nil || !confirm(ask) || ask.Err() != nil {
+			return diag.New(diag.TreeGuard, "未确认删除编辑临时文件，已保留目录内容")
+		}
+		state.sent.Store(true)
+		if _, err = io.WriteString(stdin, "INCLUDE_EDITS "+token+"\n"); err != nil {
+			return ErrOutcomeUnknown
+		}
+		line, err = reader.ReadSlice('\n')
+		if err != nil {
+			return ErrOutcomeUnknown
+		}
+	}
 	switch string(line) {
+	case "RECENT_EDIT\n":
+		return diag.New(diag.Busy, "目录中有最近写入的编辑临时文件，请确认保存已结束，至少一分钟后再试")
 	case "REFUSED\n":
 		return errTreeGuard
 	case "PARTIAL\n":

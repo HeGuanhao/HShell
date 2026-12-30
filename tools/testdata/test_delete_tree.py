@@ -30,7 +30,8 @@ class DeleteTree(unittest.TestCase):
     def tearDown(self):
         self.assertEqual((self.outside / "keep").read_bytes(), b"outside")
 
-    def exercise(self, expected, *, name=None, stale=False, response="correct", change=None):
+    def exercise(self, expected, *, name=None, stale=False, response="correct", change=None,
+                 edits=None, change_edit=None):
         target = name or self.target
         self.assertIn(self.root, target.parents)
         stat = target.lstat()
@@ -54,16 +55,28 @@ class DeleteTree(unittest.TestCase):
                     if response != "disconnect":
                         proof = token if response == "correct" else b"x" * len(token)
                         p.stdin.write(b"DELETE " + proof + b"\n")
-                    p.stdin.close()
+                    if edits is None:
+                        p.stdin.close()
                     self.assertTrue(select.select([p.stdout], [], [], 90)[0], "helper timed out")
                     result = p.stdout.readline()
+                    if edits is not None:
+                        self.assertEqual(result, b"CONFIRM_EDITS\n")
+                        self.assertTrue((target / "keep-until-confirmed").is_file())
+                        if change_edit:
+                            change_edit()
+                        if edits != "disconnect":
+                            proof = token if edits == "yes" else b"x" * len(token)
+                            p.stdin.write(b"INCLUDE_EDITS " + proof + b"\n")
+                        p.stdin.close()
+                        self.assertTrue(select.select([p.stdout], [], [], 15)[0], "edit confirmation timed out")
+                        result = p.stdout.readline()
                 self.assertEqual(result, expected + b"\n")
                 self.assertEqual(p.wait(timeout=5), 0 if expected == b"REMOVED" else 1)
             finally:
                 if p.poll() is None:
                     p.kill()
         self.assertFalse((target / marker).exists())
-        if expected == b"REFUSED" and change is None:
+        if expected in (b"REFUSED", b"RECENT_EDIT") and change is None:
             self.assertEqual((self.target / "keep-until-confirmed").read_bytes(), b"inside")
 
     def test_nested_and_symlinks(self):
@@ -116,6 +129,47 @@ class DeleteTree(unittest.TestCase):
         staged.write_bytes(b"partial")
         self.exercise(b"REFUSED")
         self.assertEqual(staged.read_bytes(), b"partial")
+
+    def test_interrupted_edit(self):
+        nested = self.target / "nested"
+        nested.mkdir()
+        edit = nested / (".hshell-edit-" + "A2" * 13 + ".part")
+        edit.write_bytes(b"recover me")
+        self.exercise(b"RECENT_EDIT")
+        os.utime(edit, (1, 1))
+        self.exercise(b"REFUSED", edits="disconnect")
+        self.exercise(b"REFUSED", edits="wrong")
+        self.assertEqual(edit.read_bytes(), b"recover me")
+
+        def replace():
+            edit.unlink()
+            edit.write_bytes(b"replacement")
+            os.utime(edit, (1, 1))
+        self.exercise(b"REFUSED", edits="yes", change_edit=replace)
+        self.assertEqual(edit.read_bytes(), b"replacement")
+        upload = nested / (".hshell-" + "Z" * 26 + ".part")
+        self.exercise(b"REFUSED", edits="yes", change_edit=upload.touch)
+        self.assertTrue(upload.is_file())
+        upload.unlink()
+        self.exercise(b"REMOVED", edits="yes")
+        self.assertFalse(self.target.exists())
+
+    def test_edit_lookalikes_stay_protected(self):
+        for suffix in ("Z" * 25, "Z" * 27, "1" * 26, "z" * 26):
+            p = self.target / (".hshell-edit-" + suffix + ".part")
+            p.touch()
+            os.utime(p, (1, 1))
+            self.exercise(b"REFUSED")
+            p.unlink()
+        edit = self.target / (".hshell-edit-" + "Z" * 26 + ".part")
+        edit.symlink_to(self.outside / "keep")
+        self.exercise(b"REFUSED")
+        edit.unlink()
+        os.link(self.outside / "keep", edit)
+        self.exercise(b"REFUSED")
+        edit.unlink()
+        edit.mkdir()
+        self.exercise(b"REFUSED")
 
     def test_excess_depth(self):
         (self.target / Path(*(["d"] * 129))).mkdir(parents=True)

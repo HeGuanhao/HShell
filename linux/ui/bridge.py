@@ -134,6 +134,9 @@ class Core:
             return False
         if event["kind"] == "fatal":
             self.failed = True
+            # There will be no more replies. The desktop notifies open
+            # editors directly, without running unrelated success callbacks.
+            self.callbacks.clear()
         if event["kind"] == "init" and self.diag:
             print("HShell", event["version"], "core_pid", self.proc.pid, file=self.diag.log)
         cb = self.callbacks.pop(event.get("serial"), None)

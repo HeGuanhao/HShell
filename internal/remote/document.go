@@ -232,7 +232,7 @@ func (m *Manager) SaveDocument(id, dir string, d Document, text string) error {
 		committed := false
 		defer func() {
 			if !committed {
-				_ = c.Remove(tmp)
+				_ = c.RemoveFileOnly(tmp)
 			}
 		}()
 		// Write a private sibling. Only replace the original after every check

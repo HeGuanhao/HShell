@@ -12,7 +12,7 @@ import (
 
 const (
 	defaultIdleMinutes = 30
-	maxIdleMinutes     = 7 * 24 * 60
+	maxIdleMinutes     = remote.MaxIdleMinutes
 	cmdIdleBase        = 2700
 	cmdParallelBase    = 2750
 )

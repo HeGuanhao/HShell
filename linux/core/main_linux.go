@@ -91,6 +91,7 @@ func (b *bridge) run(reader io.Reader) error {
 		b.wg.Wait()
 	}()
 	init := map[string]any{"kind": "init", "version": update.History()[0].Version, "data": b.book.List(), "groups": b.book.Groups()}
+	init["maxIdleMinutes"] = remote.MaxIdleMinutes
 	var scope monitorSettings
 	legacy, err := profiles.ReadConfig(b.monitorFile(), &scope)
 	switch {
@@ -188,7 +189,9 @@ func (b *bridge) control(r request) bool {
 	case "activity":
 		b.m.Activity(r.ID)
 	case "idle":
-		b.m.SetIdleTimeout(time.Duration(min(max(r.Number, 0), 1440)) * time.Minute)
+		minutes := min(max(r.Number, 0), remote.MaxIdleMinutes)
+		b.m.SetIdleTimeout(time.Duration(minutes) * time.Minute)
+		data = minutes
 	case "monitor-scope":
 		if err = b.monitorErr; err == nil {
 			err = profiles.WriteConfig(b.monitorFile(), monitorSettings{All: r.Accept})

@@ -18,4 +18,5 @@ status=0
 dbus-run-session -- xvfb-run -a -s '-screen 0 1440x960x24' timeout 120s /usr/bin/python3 -I linux/test_ui.py "$qa" "$PWD/build/linux-shots" || status=$?
 go vet -mod=readonly ./internal/... ./linux/core
 go test -mod=readonly -count=1 -p 2 ./internal/... ./linux/core
+python3 -I -S tools/testdata/test_delete_tree.py
 exit "$status"

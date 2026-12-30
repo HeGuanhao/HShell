@@ -13,6 +13,7 @@
 static const wchar_t* const folder = L"INSTALLFOLDER";
 static const wchar_t* const appMutex = L"Local\\HShell.3d9045c6-8ba2-4517-9bf3-098439fa80d3";
 static const wchar_t* const badPath = L"HS1001 · 请选择当前用户可写的本地文件夹。";
+static const wchar_t* const pickerError = L"HS1003 · 无法打开文件夹选择器，请直接填写安装路径。";
 
 template<size_t N> static bool get(MSIHANDLE session, LPCWSTR key, wchar_t (&buf)[N]) {
     DWORD len = static_cast<DWORD>(N);
@@ -56,7 +57,7 @@ static LPCWSTR setFolder(MSIHANDLE session, LPCWSTR selected, bool fromPicker = 
 static LPCWSTR choose(MSIHANDLE session) {
     IFileOpenDialog* dialog = nullptr;
     HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
-    if (FAILED(hr)) return L"HS1003 · 无法打开文件夹选择器，请直接填写安装路径。";
+    if (FAILED(hr)) return pickerError;
     DWORD options = 0;
     dialog->GetOptions(&options);
     dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
@@ -93,8 +94,9 @@ static LPCWSTR choose(MSIHANDLE session) {
 extern "C" __declspec(dllexport) UINT __stdcall BrowseParent(MSIHANDLE session) {
     MsiSetPropertyW(session, L"HSPicked", L"");
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(hr)) return MsiSetPropertyW(session, L"HSProblem", pickerError);
     LPCWSTR error = choose(session);
-    if (SUCCEEDED(hr)) CoUninitialize();
+    CoUninitialize();
     return MsiSetPropertyW(session, L"HSProblem", error ? error : L"");
 }
 

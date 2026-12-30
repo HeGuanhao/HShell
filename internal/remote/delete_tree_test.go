@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"context"
 	"path"
 	"strings"
 	"testing"
@@ -56,6 +57,8 @@ func TestDeleteTreeProofAndResults(t *testing.T) {
 		{testssh.TreeUnsupported, diag.TreeSupport, 0},
 		{testssh.TreeRefuse, diag.TreeGuard, 0},
 		{testssh.TreeOtherNamespace, diag.TreeGuard, 0},
+		{testssh.TreeRecentEdit, diag.Busy, 0},
+		{testssh.TreeConfirmEdits, diag.TreeGuard, 0},
 		{testssh.TreePartial, diag.TreeIncomplete, 1},
 		{testssh.TreeLoseReply, diag.UnknownResult, 1},
 		{testssh.TreeFalseSuccess, diag.UnknownResult, 1},
@@ -80,6 +83,38 @@ func TestDeleteTreeProofAndResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.readUntil("live")
+}
+
+func TestDeleteTreeInterruptedEditNeedsApproval(t *testing.T) {
+	f, dir := remoteFixture(t)
+	f.server.TreeMode.Store(testssh.TreeConfirmEdits)
+	if err := f.m.Mkdir("tab", dir, "project"); err != nil {
+		t.Fatal(err)
+	}
+	target := path.Join(dir, "project")
+	if err := f.m.CreateFile("tab", target, "child.txt"); err != nil {
+		t.Fatal(err)
+	}
+	for _, approve := range []bool{false, true} {
+		e := lookupEntry(t, f, dir, "project")
+		asked := false
+		err := f.m.DeleteTreeWithEditConfirmation("tab", dir, e, func(ctx context.Context) bool {
+			_, bounded := ctx.Deadline()
+			asked = bounded && ctx.Err() == nil
+			return approve
+		})
+		if !asked {
+			t.Fatal("missing confirmation or deadline")
+		}
+		if !approve {
+			if diag.Of(err, diag.Other) != diag.TreeGuard || f.server.TreeCommits.Load() != 0 {
+				t.Fatal("declining must preserve the tree", err)
+			}
+			lookupEntry(t, f, target, "child.txt")
+		} else if err != nil || f.server.TreeCommits.Load() != 1 {
+			t.Fatal("confirmed removal failed", err)
+		}
+	}
 }
 
 func TestDeleteTreeNeedsSeparateCommandChannel(t *testing.T) {

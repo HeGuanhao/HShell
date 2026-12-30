@@ -2,14 +2,18 @@
 import json
 import faulthandler
 from pathlib import Path
+import queue
 import subprocess
 import sys
 import time
 import traceback
+from types import SimpleNamespace
 
 root, shots = map(Path, sys.argv[1:])
 sys.path.insert(0, str(root / "HShell"))
 from desktop import HShell
+from bridge import Core
+from files import Files
 from widgets import Gtk, GLib, Gdk, Vte
 import connections
 
@@ -62,11 +66,82 @@ def in_dialog(title, action):
     GLib.timeout_add(90, respond)
 
 
+def test_idle(app):
+    assert app.idle.get_active_id() == "30" and app.max_idle == 10080
+    for value in (1, 1441, 10080, 0, -1, 10081):
+        assert rpc(app.core, "idle", number=value) == min(max(value, 0), 10080)
+
+    def answer(d, value):
+        entry = next(w for w in d.get_content_area().get_children() if isinstance(w, Gtk.Entry))
+        entry.set_text(str(value))
+        d.response(Gtk.ResponseType.OK)
+
+    for value in (1441, 10080, 1):
+        in_dialog("自定义空闲超时", lambda d: answer(d, value))
+        app.idle.set_active_id("custom")
+        assert app.idle.get_active_id() == str(value) and app.idle_minutes == value
+    app.idle.set_active_id("0")
+    in_dialog("自定义空闲超时", lambda d: d.response(Gtk.ResponseType.CANCEL))
+    app.idle.set_active_id("custom")
+    assert app.idle.get_active_id() == "0" and app.idle_minutes == 0
+    app.idle.set_active_id("30")
+    print("Idle timeout bounds, presets and cancelled custom setting passed", flush=True)
+
+
+def test_editor_failure(parent, full):
+    # Real GTK dialogs and bridge delivery, without stopping the test SSH server.
+    core = Core.__new__(Core)
+    core.closing = core.failed = False
+    core.callbacks, core.serial, core.commands = {}, 0, queue.Queue(1)
+    if full:
+        core.commands.put_nowait(b"occupied")
+    events = []
+    app = SimpleNamespace(core=core, win=parent, editors=set(), monitor=SimpleNamespace(stop_timer=lambda: None),
+                          quit=lambda: events.append("quit"))
+    core.notify = lambda e: HShell.event(app, e)
+    files = Files.__new__(Files)
+    files.window = None
+    files.tab = SimpleNamespace(alive=True, app=app, call=core.send)
+
+    def edit(d):
+        view = next(w for w in d.get_content_area().get_children() if isinstance(w, Gtk.ScrolledWindow)).get_child()
+        buf = view.get_buffer()
+        buf.set_text("保留这份未保存的内容")
+        buf.set_modified(True)
+
+        def check():
+            if not core.failed:
+                if not core.callbacks:
+                    return True
+                core._deliver({"kind": "fatal", "error": "测试核心退出"})
+            try:
+                assert not core.callbacks and d.get_sensitive() and not view.get_editable()
+                assert not d.get_widget_for_response(Gtk.ResponseType.OK).get_sensitive()
+                assert d.get_widget_for_response(Gtk.ResponseType.CANCEL).get_sensitive()
+                assert buf.get_text(*buf.get_bounds(), True) == "保留这份未保存的内容"
+                assert any(isinstance(w, Gtk.Label) and "保存结果未知" in w.get_text()
+                           for w in d.get_content_area().get_children())
+                events.append("recovered")
+            finally:
+                d.response(Gtk.ResponseType.CANCEL)
+            return False
+        GLib.timeout_add(40, check)
+        d.response(Gtk.ResponseType.OK)
+
+    in_dialog("下载.txt", edit)
+    files.edit("下载.txt", dict(format="UTF-8", readOnly="", token="fixture", text="initial"), None)
+    assert events == ["recovered", "quit"] and not app.editors and core.failed
+    print("Editor recovered from", "full command queue" if full else "lost core during save", flush=True)
+
+
 def test(app, server):
     wait(lambda: app.version, "initialization")
     faulthandler.enable()
     print("Linux desktop started", app.version, "VTE", Vte.get_minor_version(), flush=True)
     assert not app.profiles
+    test_idle(app)
+    test_editor_failure(app.win, False)
+    test_editor_failure(app.win, True)
     assert connections.parse_target("demo@[::1]:2222") == {"host": "::1", "user": "demo", "port": 2222}
     shot("home", app.win)
     app.theme()
@@ -277,7 +352,7 @@ def run():
         def close_dialog():
             for w in Gtk.Window.list_toplevels():
                 if isinstance(w, Gtk.MessageDialog) and w.get_visible():
-                    if w.props.text == "确认保存到远程服务器？" and w.props.secondary_text == "下载.txt":
+                    if w.props.text in ("确认保存到远程服务器？", "放弃未保存的更改？") and w.props.secondary_text == "下载.txt":
                         w.response(Gtk.ResponseType.OK)
                         continue
                     print("unexpected dialog:", w.props.text, w.props.secondary_text, flush=True)

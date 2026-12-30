@@ -7,6 +7,9 @@ import (
 	"github.com/HeGuanhao/HShell/internal/diag"
 )
 
+// MaxIdleMinutes is the common desktop limit. Zero disables idle expiry.
+const MaxIdleMinutes = 7 * 24 * 60
+
 // Each shell has its own deadline. A quiet, minimised desktop still expires
 // even inside a native dialog. Keepalives, monitor samples and server output
 // (including terminal-generated DSR replies) are not user input.

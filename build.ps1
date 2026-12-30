@@ -31,7 +31,8 @@ try {
         if ($TrayTests) {
             $env:HSHELL_TRAY_TEST = '1'
         }
-        go test -p 1 -mod=readonly -count=1 ./...
+        # Build output may contain standalone demos, even after cleaning build/go.mod.
+        go test -p 1 -mod=readonly -count=1 ./internal/... ./native/... ./tools/...
         if ($LASTEXITCODE -ne 0) { throw 'HShell tests failed' }
     }
 
